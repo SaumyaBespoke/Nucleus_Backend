@@ -1,0 +1,21 @@
+# FastAPI and ASGI server
+fastapi==0.115.0
+uvicorn[standard]==0.32.0
+python-multipart==0.0.12
+
+# Database
+sqlalchemy==2.0.36
+psycopg2-binary==2.9.10
+
+# Authentication & Security
+pyjwt==2.9.0
+passlib[bcrypt]==1.7.4
+cryptography==43.0.1
+
+# Data Validation
+pydantic==2.9.2
+pydantic[email]==2.9.2
+
+# Utilities
+python-dotenv==1.0.1
+
