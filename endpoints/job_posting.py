@@ -11,9 +11,13 @@ from models.user import nc_user
 from schemas.job_posting import jobPosting, inactivatePosting, activatePosting
 import uuid
 import os
+import shutil
 from pathlib import Path
 
 router = APIRouter()
+
+
+UPLOAD_DIR = "uploads"
 
 
 
@@ -53,12 +57,12 @@ def postNewJob(
     try:
         
         
-        user = db.query(nc_user).filter(nc_user.emailID == current_user["member_id"]).first()
+        user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
 
         if user.accessLevel !=2 :
             raise HTTPException(
                 status_code=403,
-                detail=f"You don't have access to create a new job posting."
+                detail=f"You don't have access to create a job posting."
             )
 
 
@@ -127,7 +131,7 @@ def inactivePosting(
 
 
 
-        user = db.query(nc_user).filter(nc_user.emailID == current_user["member_id"]).first()
+        user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
 
         if user.accessLevel !=2 :
             raise HTTPException(
@@ -177,14 +181,7 @@ def activatePosting(
                 detail=f"Posting with job_id {postingDetails.job_id} not found"
             )
         
-        if posting.accessLevel != 2:
-            return {
-                "status": "failure",
-                "message": "Only recruiters can update Posting status",
-                "job_id": str(postingDetails.job_id)
-            }
         
-
         if posting.status == 1:
             return {
                 "status": "failure",
@@ -193,7 +190,7 @@ def activatePosting(
             }
         
 
-        user = db.query(nc_user).filter(nc_user.emailID == current_user["member_id"]).first()
+        user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
 
         if user.accessLevel !=2 :
             raise HTTPException(
@@ -223,3 +220,92 @@ def activatePosting(
             status_code=500,
             detail=f"Error activating job posting: {str(e)}"
         )
+    
+
+
+
+@router.post("/uploadJD")
+async def uploadJD(
+    document: UploadFile = File(..., description="PDF file to upload"),
+    job_id: Optional[str] = Form(None, description="Job ID"),
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Upload a PDF job description document.
+    Requires authentication and access level 2 (recruiter).
+    """
+    try:
+        # Get user email from token
+        user_email = current_user.get("member_email")
+        if not user_email:
+            user_email = current_user.get("member_id")  # Fallback
+        
+        user = db.query(nc_user).filter(nc_user.emailID == user_email).first()
+        if not user:
+            raise HTTPException(
+                status_code=401,
+                detail="User not found"
+            )
+
+        if user.accessLevel != 2:
+            raise HTTPException(
+                status_code=403,
+                detail="You don't have access to upload job descriptions."
+            )
+
+        # Validate file type
+        if document.content_type != "application/pdf":
+            raise HTTPException(
+                status_code=400,
+                detail="Only PDF files are allowed"
+            )
+
+        # Generate filename if not provided
+        qry = (update(nc_job_posting).where(nc_job_posting.job_id == job_id).values(pdf_file_path = job_id))
+        db.execute(qry)
+        db.commit()
+
+
+
+    
+        # Ensure .pdf extension if custom filename provided
+        if not job_id.lower().endswith(".pdf"):
+            filename = f"{job_id}.pdf"
+
+        # Create uploads directory if it doesn't exist
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        
+        file_path = os.path.join(UPLOAD_DIR, filename)
+
+
+
+        # Save file
+        with open(file_path, "wb") as buffer:
+            content = await document.read()
+            buffer.write(content)
+
+        return {
+            "status": "success",
+            "message": "PDF uploaded successfully",
+            "file_name": filename,
+            "file_path": file_path
+        }
+
+
+
+
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error activating job posting: {str(e)}"
+        )
+    
+
+
+
+
