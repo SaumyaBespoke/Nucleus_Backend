@@ -1,0 +1,41 @@
+from sqlalchemy import create_engine
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker
+import os
+
+
+# Database connection
+DATABASE_URL = "postgresql://anshuanshu:anshu1406@localhost:5432/nucleus"
+
+# JWT Configuration
+JWT_SECRET = os.getenv("JWT_SECRET", "NucleusSoftware")
+JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+JWT_EXP_MINUTES = os.getenv("JWT_EXP_MINUTES", "30")
+
+engine = create_engine(DATABASE_URL)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+
+def get_db():
+    """Dependency to get database session"""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def init_db():
+    from models.user import nc_user
+    from models.job_posting import nc_job_posting
+    from models.referral import nc_referral
+
+
+
+    # Create all tables
+    Base.metadata.create_all(bind=engine)
+    print("All database tables created successfully!")
+
+
+
