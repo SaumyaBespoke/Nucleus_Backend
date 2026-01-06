@@ -5,7 +5,11 @@ import os
 
 
 # Database connection
-DATABASE_URL = "postgresql://anshuanshu:anshu1406@localhost:5432/nucleus"
+# Use environment variable for deployment, fallback to local for development
+DATABASE_URL = os.getenv(
+    "DATABASE_URL", 
+    "postgresql://anshuanshu:anshu1406@localhost:5432/nucleus"
+)
 
 # JWT Configuration
 JWT_SECRET = os.getenv("JWT_SECRET", "NucleusSoftware")
