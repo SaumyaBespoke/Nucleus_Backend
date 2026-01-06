@@ -18,6 +18,12 @@ def get_events(member: memberLogin, db: Session = Depends(get_db)):
             status_code=404,
             detail=f"User with email {member.member_email} not found"
         )
+    if user_record.accessLevel == 1:
+        access = "user"
+    elif user_record.accessLevel == 2:
+        access = "recruiter"
+    else:
+        access = "admin"    
     
     print(user_record)
     # creating token for further use.
@@ -27,6 +33,7 @@ def get_events(member: memberLogin, db: Session = Depends(get_db)):
     return {
             "status": "success",
             "member_email": str(member.member_email),
+            "access": access,
             "member_id": str(user_record.user_id),
             "access_token": jwtToken
         }

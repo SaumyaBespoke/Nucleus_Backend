@@ -43,19 +43,23 @@ def getJobPosting(
         )
 
 
-@router.post("/jobPosting")
-def postNewJob(
-    postingDetails: jobPosting,
+
+
+
+@router.post("/createJobposting")
+async def create_job(
+    postingName: str = Form(...),
+    postingLocation: str = Form(...),
+    expRequired: int = Form(...),
+    lowestSalaryRange: int = Form(...),
+    highestSalaryRange: int = Form(...),
+    postedBy: str = Form(...),
+    document: UploadFile = File(...),    
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
 ):
     
-    """
-    Create a new job posting.
-    Requires authentication via JWT token.
-    """
     try:
-        
         
         user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
 
@@ -65,24 +69,34 @@ def postNewJob(
                 detail=f"You don't have access to create a job posting."
             )
 
-
-
+        # 1. Generate the Job ID (or get it from your DB insert)
+        job_id = str(uuid.uuid4())
 
         # Get the user_id (UUID) from the database record
         user_id = user.user_id
 
         # Creating new job posting
         new_job = nc_job_posting(
-            postingName = postingDetails.postingName,
-            postingLocation = postingDetails.postingLocation,
-            experienceRequired = postingDetails.expRequired,
+            job_id = job_id,
+            postingName = postingName,
+            postingLocation = postingLocation,
+            experienceRequired = expRequired,
             resource_type="JD",  
-            LowestSalaryRange=postingDetails.lowestSalaryRange,
-            HighestSalaryRange=postingDetails.highestSalaryRange,
+            LowestSalaryRange= lowestSalaryRange,
+            HighestSalaryRange= highestSalaryRange,
             status=1,  
             created_by=user_id
         )
         
+        # 2. Rename the file using the job_id
+        file_extension = document.filename.split(".")[-1]
+        final_filename = f"{job_id}.{file_extension}"
+        
+        # 3. Save the file to your uploads folder
+        save_path = f"./uploads/{final_filename}"
+        with open(save_path, "wb") as buffer:
+            shutil.copyfileobj(document.file, buffer)
+
         
         db.add(new_job)
         db.commit()
@@ -92,6 +106,7 @@ def postNewJob(
             "status": "success",
             "message": "Job posting created successfully",
             "job_id": str(new_job.job_id),
+            "file_saved_as": final_filename,
             "created_at": new_job.created_at.isoformat() if new_job.created_at else None
         }
         
@@ -103,6 +118,17 @@ def postNewJob(
             status_code=500,
             detail=f"Error creating job posting: {str(e)}"
         )
+
+
+
+
+
+
+
+
+
+
+
 
 
 @router.put("/inactivatePosting")
