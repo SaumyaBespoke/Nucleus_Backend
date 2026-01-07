@@ -35,8 +35,10 @@ def get_user(member: memberLogin, db: Session = Depends(get_db)):
         # returning member_id, org_id and accesstoken
         return {
                 "status": "success",
-                "member_email": str(member.member_email),
+                "member_email": str(user_record.emailID),
                 "access": access,
+                "firstName": str(user_record.firstName),
+                "lastName": str(user_record.lastName),
                 "member_id": str(user_record.user_id),
                 "access_token": jwtToken
             }
@@ -44,13 +46,6 @@ def get_user(member: memberLogin, db: Session = Depends(get_db)):
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-
-
-
-
-
-
-
 
 
 
@@ -84,6 +79,8 @@ def getUserDetails(member: LoginWithPassword, db: Session = Depends(get_db)):
                 "status": "success",
                 "member_email": str(memberDetails.emailID),
                 "access": access,
+                "firstName": str(memberDetails.firstName),
+                "lastName": str(memberDetails.lastName),
                 "member_id": str(memberDetails.user_id),
                 "access_token": jwtToken
             }
@@ -96,24 +93,21 @@ def getUserDetails(member: LoginWithPassword, db: Session = Depends(get_db)):
 
 
 
-# Working
+# Working.  
 # --------------------------------------Creating user------------------------------------------
 @router.post("/create-user")
 def createUser(member: createUser,current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
 
     try:
-        # print(current_user["member_id"])
         # checking if the member trying to give access is an organization admin or not?
         member_details = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
         if member_details:
             if member_details.accessLevel != 3:
-                # print(current_user["member_id"])
                 raise HTTPException(status_code=403, detail="Access denied: only organization admin can create new users")
         else:
-            # print(current_user["member_id"])
             raise HTTPException(status_code=403, detail="Access denied: only organization admin can create new users")
 
-        print(current_user["member_id"])
+
         # checking if the member trying to get access already has access?
         memberCheck = db.query(nc_user).filter(nc_user.emailID == member.member_email, nc_user.deleted == False).all()
         if memberCheck:
@@ -122,14 +116,16 @@ def createUser(member: createUser,current_user: dict = Depends(get_current_user)
         # getting UUID and hashed password of the new member.
  
         hashed_password = hash_password(member.member_password)
-        print(hashed_password)
-        print(current_user["member_id"])
+        
+        
 
         # creating data for sqlAlchemy
         NewMember = nc_user(
             accessLevel = member.accessLevel,
             emailID = member.member_email,
             password = hashed_password,
+            firstName = member.firstName,
+            lastName = member.lastName,
             status = 1,
             created_by = current_user["member_id"],
             created_at = datetime.utcnow(),

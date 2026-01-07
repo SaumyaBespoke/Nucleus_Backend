@@ -13,6 +13,8 @@ class nc_user(Base):
     accessLevel = Column(Integer, default = 1, nullable=False)
     emailID = Column("emailID", String(50))
     password = Column(String(200))
+    firstName = Column(String(50))
+    lastName = Column(String(50))
     status = Column(Integer, default = 1)
     created_by = Column(UUID(as_uuid=True), ForeignKey("nc_user.user_id"))
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)

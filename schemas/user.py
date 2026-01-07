@@ -10,6 +10,8 @@ class createUser(BaseModel):
     accessLevel: int
     member_email: EmailStr
     member_password: str  # Password should be a string (will be hashed before storing)
+    firstName: str
+    lastName: str
     status: int
     crby: Optional[UUID4] = None 
     deleted: bool = False
