@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, JSON
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, JSON, Boolean
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -22,6 +22,12 @@ class nc_job_posting(Base):
     created_by = Column(UUID(as_uuid=True), ForeignKey("nc_user.user_id"))
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_by = Column(UUID(as_uuid=True), ForeignKey("nc_user.user_id"))
-
     user = relationship("nc_user", foreign_keys=[created_by])
+    f1 = Column(Integer)
+    f2 = Column(Boolean)
+    f3 = Column(String(50))
+    f4 = Column(Integer)
+    f5 = Column(Boolean)
+    f6 = Column(String(50))
+
 

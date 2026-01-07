@@ -28,14 +28,14 @@ def getJobPosting(
 ):
   
     try:
-
+        # getting the postings from DB
         jobs = db.query(nc_job_posting).all()
-        
         return jobs
 
     except HTTPException:
         raise
     except Exception as e:
+
         db.rollback()
         raise HTTPException(
             status_code=500,
@@ -62,7 +62,7 @@ async def create_job(
     try:
         
         user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
-
+        # checking if member has access to create job posting
         if user.accessLevel !=2 :
             raise HTTPException(
                 status_code=403,
@@ -97,7 +97,7 @@ async def create_job(
         with open(save_path, "wb") as buffer:
             shutil.copyfileobj(document.file, buffer)
 
-        
+        # inserting into the database.
         db.add(new_job)
         db.commit()
         db.refresh(new_job)
@@ -139,7 +139,7 @@ def inactivePosting(
 ):
     
     try:
-        
+        # checking if the posting exists?
         posting = db.query(nc_job_posting).filter(nc_job_posting.job_id == postingDetails.job_id).first()
         if not posting:
             raise HTTPException(
@@ -147,7 +147,7 @@ def inactivePosting(
                 detail=f"Posting with job_id {postingDetails.job_id} not found"
             )
         
-
+        # checking if the posting is already inactive?
         if posting.status == 0:
             return {
                 "status": "failure",
@@ -157,6 +157,7 @@ def inactivePosting(
 
 
 
+        # checking if member can inactivate job posting?
         user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
 
         if user.accessLevel !=2 :
@@ -182,6 +183,7 @@ def inactivePosting(
     except HTTPException:
         raise
     except Exception as e:
+        # rollback to be done if there is any exception...
         db.rollback()
         raise HTTPException(
             status_code=500,
@@ -200,6 +202,7 @@ def activatePosting(
     
     try:
         
+        # checking if the posting exists?
         posting = db.query(nc_job_posting).filter(nc_job_posting.job_id == postingDetails.job_id).first()
         if not posting:
             raise HTTPException(
@@ -207,7 +210,7 @@ def activatePosting(
                 detail=f"Posting with job_id {postingDetails.job_id} not found"
             )
         
-        
+        # checking if the posting is already active?
         if posting.status == 1:
             return {
                 "status": "failure",
@@ -218,6 +221,7 @@ def activatePosting(
 
         user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
 
+        # checking if member can inactivate job posting?
         if user.accessLevel !=2 :
             raise HTTPException(
                 status_code=403,
@@ -225,7 +229,7 @@ def activatePosting(
             )
 
 
-
+        # executing querry
         qry = (update(nc_job_posting).where(nc_job_posting.job_id == postingDetails.job_id).values(status=1, updated_by = current_user["member_id"]))
         db.execute(qry)
         db.commit()
@@ -241,97 +245,11 @@ def activatePosting(
     except HTTPException:
         raise
     except Exception as e:
+        # bd rollback to be done incase of any exception.
         db.rollback()
         raise HTTPException(
             status_code=500,
             detail=f"Error activating job posting: {str(e)}"
         )
     
-
-
-
-@router.post("/uploadJD")
-async def uploadJD(
-    document: UploadFile = File(..., description="PDF file to upload"),
-    job_id: Optional[str] = Form(None, description="Job ID"),
-    current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Upload a PDF job description document.
-    Requires authentication and access level 2 (recruiter).
-    """
-    try:
-        # Get user email from token
-        user_email = current_user.get("member_email")
-        if not user_email:
-            user_email = current_user.get("member_id")  # Fallback
-        
-        user = db.query(nc_user).filter(nc_user.emailID == user_email).first()
-        if not user:
-            raise HTTPException(
-                status_code=401,
-                detail="User not found"
-            )
-
-        if user.accessLevel != 2:
-            raise HTTPException(
-                status_code=403,
-                detail="You don't have access to upload job descriptions."
-            )
-
-        # Validate file type
-        if document.content_type != "application/pdf":
-            raise HTTPException(
-                status_code=400,
-                detail="Only PDF files are allowed"
-            )
-
-        # Generate filename if not provided
-        qry = (update(nc_job_posting).where(nc_job_posting.job_id == job_id).values(pdf_file_path = job_id))
-        db.execute(qry)
-        db.commit()
-
-
-
-    
-        # Ensure .pdf extension if custom filename provided
-        if not job_id.lower().endswith(".pdf"):
-            filename = f"{job_id}.pdf"
-
-        # Create uploads directory if it doesn't exist
-        os.makedirs(UPLOAD_DIR, exist_ok=True)
-        
-        file_path = os.path.join(UPLOAD_DIR, filename)
-
-
-
-        # Save file
-        with open(file_path, "wb") as buffer:
-            content = await document.read()
-            buffer.write(content)
-
-        return {
-            "status": "success",
-            "message": "PDF uploaded successfully",
-            "file_name": filename,
-            "file_path": file_path
-        }
-
-
-
-
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error activating job posting: {str(e)}"
-        )
-    
-
-
-
 

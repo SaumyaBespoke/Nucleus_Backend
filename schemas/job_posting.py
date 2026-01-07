@@ -15,7 +15,5 @@ class jobPosting(BaseModel):
 class inactivatePosting(BaseModel):
     job_id: UUID4
 
-
-
 class activatePosting(BaseModel):
     job_id: UUID4
