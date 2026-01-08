@@ -53,7 +53,6 @@ async def create_job(
     expRequired: int = Form(...),
     lowestSalaryRange: int = Form(...),
     highestSalaryRange: int = Form(...),
-    postedBy: str = Form(...),
     document: UploadFile = File(...),    
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
@@ -93,7 +92,7 @@ async def create_job(
         final_filename = f"{job_id}.{file_extension}"
         
         # 3. Save the file to your uploads folder
-        save_path = f"./uploads/{final_filename}"
+        save_path = f"./JD/{final_filename}"
         with open(save_path, "wb") as buffer:
             shutil.copyfileobj(document.file, buffer)
 

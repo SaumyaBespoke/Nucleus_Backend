@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, JSON, Boolean
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, JSON, Boolean, Sequence
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -8,7 +8,7 @@ import uuid
 class nc_job_posting(Base):
     __tablename__ = "nc_job_posting"
 
-    job_code = Column(Integer, index=True)
+    job_code = Column(Integer, Sequence('user_code_seq', start=1, increment=1), index=True, nullable=False)
     postingName = Column(String(255))
     postingLocation = Column(String(255))
     experienceRequired = Column(Integer)
