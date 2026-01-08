@@ -28,8 +28,8 @@ def get_referred(
     familiarity: str = Form(...),
     duration: int = Form(...),
     comments: Optional[str] = Form(""),
-    document: Optional[UploadFile] = File(None),  
-    current_user:  dict = Depends(security.get_current_user),
+    document: Optional[UploadFile] = File(None),
+    current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
     ):
 
@@ -49,7 +49,7 @@ def get_referred(
             duration = duration,
             comments = comments,
             referred_by = current_user["member_id"],
-            referred_byEmail = current_user["member_email"]
+            referred_byEmail = current_user["member_email"],
         )
 
         if document:

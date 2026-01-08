@@ -1,14 +1,27 @@
+# OS
+.DS_Store
+**/.DS_Store
+
+# Python
+**/__pycache__/
+__pycache__/
+*.py[cod]
+*.pyc
+*.pyo
+
+# Environment
 .env
 .venv/
 venv/
+
+# IDE / editor
 .cursor/
+.vscode/
+.idea/
 
-# Python cache/build artifacts
-**/__pycache__/
-*.py[cod]
-
-# OS/editor noise
-**/.DS_Store
+# Files / uploads
+resumes/
+JD/
 
 # Generated payslip outputs
 payslips/output/
