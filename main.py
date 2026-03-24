@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from database import init_db
-from endpoints import user, job_posting, referral
+from endpoints import employeeDetails, user, job_posting, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip
 
 
 
@@ -17,7 +17,12 @@ async def startup_event():
     """Initialize database on startup"""
     init_db()
 
-
+app.include_router(familyDetails.router, prefix = "/api/1.0", tags=["familyDetails"])
+app.include_router(contactinfo.router, prefix="/api/1.0", tags=["employeeContactInfo"])
+app.include_router(employeeDetails.router, prefix="/api/1.0", tags=["employeeProfile"])
 app.include_router(referral.router, prefix="/api/1.0", tags=["referrals"])
 app.include_router(job_posting.router, prefix="/api/1.0", tags=["jobPosting"])
 app.include_router(user.router, prefix="/api/1.0", tags=["users"])
+app.include_router(bankDetails.router, prefix="/api/1.0", tags=["bankDetails"])
+app.include_router(compensationDetails.router, prefix="/api/1.0", tags=["compensationDetails"])
+app.include_router(payslip.router, prefix="/api/1.0", tags=["getAllPayslips"])

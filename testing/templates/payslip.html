@@ -1,0 +1,191 @@
+{# 
+  Payslip template (dummy fields).
+
+  Supported template variables:
+  - employer: { name, address_lines[] }
+  - employee: { full_name, employee_code, department, designation, location, pan, uan, bank_name, bank_account_masked }
+  - period: { label, start_date, end_date, paid_days, lop_days, payment_date }
+  - earnings_rows: [{ label, amount_formatted }]
+  - deductions_rows: [{ label, amount_formatted }]
+  - totals: { gross_formatted, deductions_formatted, net_formatted, net_in_words }
+  - meta: { generated_at }
+#}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Payslip - {{ period.label }}</title>
+  </head>
+  <body>
+    <div class="page">
+      <header class="header">
+        <div class="brand">
+          <div class="logoBox">
+            <div class="logoMark">N</div>
+          </div>
+          <div class="brandText">
+            <div class="employerName">{{ employer.name }}</div>
+            <div class="employerAddress">
+              {% for line in employer.address_lines %}
+                <div>{{ line }}</div>
+              {% endfor %}
+            </div>
+          </div>
+        </div>
+
+        <div class="docMeta">
+          <div class="docTitle">Payslip</div>
+          <div class="docSubtitle">Pay Period: <span class="mono">{{ period.label }}</span></div>
+          <div class="docSmall">Generated: <span class="mono">{{ meta.generated_at }}</span></div>
+        </div>
+      </header>
+
+      <section class="panel grid2">
+        <div class="kv">
+          <div class="k">Employee</div>
+          <div class="v">{{ employee.full_name }}</div>
+        </div>
+        <div class="kv">
+          <div class="k">Employee Code</div>
+          <div class="v mono">{{ employee.employee_code }}</div>
+        </div>
+        <div class="kv">
+          <div class="k">Department</div>
+          <div class="v">{{ employee.department }}</div>
+        </div>
+        <div class="kv">
+          <div class="k">Designation</div>
+          <div class="v">{{ employee.designation }}</div>
+        </div>
+        <div class="kv">
+          <div class="k">Location</div>
+          <div class="v">{{ employee.location }}</div>
+        </div>
+        <div class="kv">
+          <div class="k">Payment Date</div>
+          <div class="v mono">{{ period.payment_date }}</div>
+        </div>
+      </section>
+
+      <section class="panel grid3">
+        <div class="kv">
+          <div class="k">Paid Days</div>
+          <div class="v mono">{{ period.paid_days }}</div>
+        </div>
+        <div class="kv">
+          <div class="k">LOP Days</div>
+          <div class="v mono">{{ period.lop_days }}</div>
+        </div>
+        <div class="kv">
+          <div class="k">Pay Period Dates</div>
+          <div class="v mono">{{ period.start_date }} – {{ period.end_date }}</div>
+        </div>
+      </section>
+
+      <section class="panel split">
+        <div>
+          <div class="sectionTitle">Earnings</div>
+          <table class="moneyTable">
+            <thead>
+              <tr>
+                <th>Description</th>
+                <th class="amount">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in earnings_rows %}
+                <tr>
+                  <td>{{ row.label }}</td>
+                  <td class="amount mono">{{ row.amount_formatted }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td class="totalLabel">Gross Earnings</td>
+                <td class="amount mono">{{ totals.gross_formatted }}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        <div>
+          <div class="sectionTitle">Deductions</div>
+          <table class="moneyTable">
+            <thead>
+              <tr>
+                <th>Description</th>
+                <th class="amount">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in deductions_rows %}
+                <tr>
+                  <td>{{ row.label }}</td>
+                  <td class="amount mono">{{ row.amount_formatted }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td class="totalLabel">Total Deductions</td>
+                <td class="amount mono">{{ totals.deductions_formatted }}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel netPay">
+        <div class="netPayRow">
+          <div>
+            <div class="sectionTitle">Net Pay</div>
+            <div class="netWords">{{ totals.net_in_words }}</div>
+          </div>
+          <div class="netAmount mono">{{ totals.net_formatted }}</div>
+        </div>
+      </section>
+
+      <section class="panel grid2 smallPrint">
+        <div>
+          <div class="sectionTitle">Bank & Statutory</div>
+          <div class="miniGrid">
+            <div class="kv">
+              <div class="k">Bank</div>
+              <div class="v">{{ employee.bank_name }}</div>
+            </div>
+            <div class="kv">
+              <div class="k">Account</div>
+              <div class="v mono">{{ employee.bank_account_masked }}</div>
+            </div>
+            <div class="kv">
+              <div class="k">PAN</div>
+              <div class="v mono">{{ employee.pan }}</div>
+            </div>
+            <div class="kv">
+              <div class="k">UAN</div>
+              <div class="v mono">{{ employee.uan }}</div>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="sectionTitle">Notes</div>
+          <ul class="notes">
+            <li>This is a system-generated payslip and does not require a signature.</li>
+            <li>Amounts are shown in local currency and are for the pay period indicated.</li>
+            <li>For discrepancies, contact HR/Payroll within 7 days of receipt.</li>
+          </ul>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <div class="divider"></div>
+        <div class="footerRow">
+          <div class="muted">Confidential • For intended recipient only</div>
+          <div class="muted">Generated by Nucleus HRMS</div>
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>

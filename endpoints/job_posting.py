@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query, File, Uplo
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import update
+from sqlalchemy import literal
+from sqlalchemy import cast, String, literal
 from fastapi.encoders import jsonable_encoder
 from typing import Optional
 import security
@@ -9,7 +11,8 @@ from database import get_db
 from models.job_posting import nc_job_posting
 from models.user import nc_user
 from schemas.job_posting import jobPosting, inactivatePosting, activatePosting
-import uuid
+import uuid        
+from sqlalchemy import func
 import os
 import shutil
 from pathlib import Path
@@ -29,6 +32,7 @@ def getJobPosting(
   
     try:
         # getting the postings from DB
+
         jobs = db.query(nc_job_posting).all()
         return jobs
 
@@ -83,18 +87,20 @@ async def create_job(
             resource_type="JD",  
             LowestSalaryRange= lowestSalaryRange,
             HighestSalaryRange= highestSalaryRange,
+            pdf_file_path = "./JD/"+job_id+".pdf",
             status=1,  
             created_by=user_id
         )
-        
-        # 2. Rename the file using the job_id
-        file_extension = document.filename.split(".")[-1]
-        final_filename = f"{job_id}.{file_extension}"
-        
-        # 3. Save the file to your uploads folder
-        save_path = f"./JD/{final_filename}"
-        with open(save_path, "wb") as buffer:
-            shutil.copyfileobj(document.file, buffer)
+            
+        if document:
+            # 2. Rename the file using the job_id
+            file_extension = document.filename.split(".")[-1]
+            final_filename = f"{job_id}.{file_extension}"
+            
+            # 3. Save the file to your uploads folder
+            save_path = f"./JD/{final_filename}"
+            with open(save_path, "wb") as buffer:
+                shutil.copyfileobj(document.file, buffer)
 
         # inserting into the database.
         db.add(new_job)
@@ -105,7 +111,6 @@ async def create_job(
             "status": "success",
             "message": "Job posting created successfully",
             "job_id": str(new_job.job_id),
-            "file_saved_as": final_filename,
             "created_at": new_job.created_at.isoformat() if new_job.created_at else None
         }
         
