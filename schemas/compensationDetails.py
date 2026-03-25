@@ -55,3 +55,7 @@ class updateCompensationDetails(BaseModel):
     professional_tax : int
     tds : int
     net_pay : int 
+
+
+class getMemberCompensationDetails(BaseModel):
+    job_code: str

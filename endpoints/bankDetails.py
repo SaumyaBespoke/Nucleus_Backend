@@ -99,17 +99,19 @@ def updateBankDetails(
     try:
 
         checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        checkPresence = db.query(nc_BankDetails).filter(nc_BankDetails.job_code == checkExistance.job_code).all()
+        checkPresence = db.query(nc_BankDetails).filter(nc_BankDetails.job_code == nc_BankDetails.job_code).all()
         
-        if not checkExistance:
+        if checkExistance.accessLevel !=2 :
             # check if the member is a valid user?
-            return {
-                "message": "member details does not exist"
-            }
+            raise HTTPException(
+                status_code=403,
+                detail=f"You don't have access to update bank details of other members."
+            )
+            
         elif not checkPresence:
             # check if the member details already exist
             return {
-                "message": "member bank details doesnot exist",
+                "message": "member compensation details doesnot exist",
                 "member_id": current_user["member_id"],
                 "job_code":  checkExistance.job_code
             }
@@ -160,7 +162,10 @@ def getBankDetails(
         # getting the bank details from DB
 
         bankDetails = db.query(nc_BankDetails).filter(user_id = current_user.current_user["member_id"]).all()
-        return bankDetails
+        return {
+                "status": "success",
+                "bankDetails":bankDetails
+        }
 
     except HTTPException:
         raise
@@ -183,13 +188,15 @@ def getAllBankDetails(
 ):
   
     try:
+
         checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
         
-        if not checkExistance:
+        if checkExistance.accessLevel !=2:
             # check if the member is a valid user?
-            return {
-                "message": "member details does not exist"
-            }
+            raise HTTPException(
+                status_code=403,
+                detail=f"You don't have access to view bank details of other members."
+            )
         
         result = (
             db.query(nc_BankDetails)
@@ -204,7 +211,7 @@ def getAllBankDetails(
         return {
             "status": "success",
             "message": "bank details are as follows",
-            "compensationDetails": result
+            "bankDetails": result
         }
 
     except HTTPException:

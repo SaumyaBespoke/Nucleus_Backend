@@ -13,7 +13,7 @@ from models.employeeDetails import nc_EmployeeDetails
 from models.bankDetails import nc_BankDetails
 from models.user import nc_user
 from models.compensationDetails import nc_CompensationDetails
-from schemas.compensationDetails import addCompensationDetails, updateCompensationDetails
+from schemas.compensationDetails import addCompensationDetails, updateCompensationDetails, getMemberCompensationDetails
 import uuid
 import os
 import shutil
@@ -45,7 +45,7 @@ def addCompensationDetails(
             )
 
         checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        checkPresence = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.job_code == checkExistance.job_code).all()
+        checkPresence = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.job_code == postCompensationDetails.employee_code).all()
         
         if not checkExistance:
             # check if the member is a valid user?
@@ -63,7 +63,7 @@ def addCompensationDetails(
 
             compensationDetails = nc_CompensationDetails(
                 employee_code = postCompensationDetails.employee_code,
-                job_code = checkExistance.job_code,
+                job_code = checkPresence.job_code,
                 basic_salary = postCompensationDetails.basic_salary,
                 hra = postCompensationDetails.hra,
                 special_allowance = postCompensationDetails.special_allowance,
@@ -112,12 +112,12 @@ def updateCompensationDetails(
     try:
 
         checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        checkPresence = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.job_code == checkExistance.job_code).all()
+        checkPresence = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.job_code == postCompensationDetails.job_code).all()
         
-        if not checkExistance:
+        if checkExistance.accessLevel !=2 :
             # check if the member is a valid user?
             return {
-                "message": "member details does not exist"
+                "message": "you don't have access to update compensation details."
             }
         elif not checkPresence:
             # check if the member details already exist
@@ -143,7 +143,7 @@ def updateCompensationDetails(
                 "status": "success",
                 "message": "Member Compensation details updated successfully",
                 "member_id": current_user["member_id"],
-                "job_code":  checkExistance.job_code
+                "job_code":  postCompensationDetails.job_code
             }
 
     # if you face any exception then return the exception error.
@@ -162,7 +162,7 @@ def updateCompensationDetails(
 
 
 @router.get("/getCompensationDetails")
-def getompensationDetails(
+def getCompensationDetails(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -170,7 +170,7 @@ def getompensationDetails(
     try:
         # getting the bank details from DB
 
-        compensationDetails = db.query(nc_CompensationDetails).filter(user_id = current_user.current_user["member_id"]).all()
+        compensationDetails = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.job_code == current_user.job_code).all()
         return {
             "status":"Success",
             "compensationDetails": compensationDetails
@@ -185,4 +185,39 @@ def getompensationDetails(
             status_code=500,
             detail=f"Error getting compensation details: {str(e)}"
         )
+
+
+
+
+
+# --------------------get compensation details ------------------------------
+
+
+@router.get("/getMemberCompensationDetails")
+def getMemberCompensationDetails(
+    memberDetails: getMemberCompensationDetails,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db)
+):
+  
+    try:
+        # getting the bank details from DB
+
+        compensationDetails = db.query(nc_CompensationDetails).filter(user_id = memberDetails.job_code).all()
+        return {
+            "status":"Success",
+            "compensationDetails": compensationDetails
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error getting compensation details: {str(e)}"
+        )
+
+
 

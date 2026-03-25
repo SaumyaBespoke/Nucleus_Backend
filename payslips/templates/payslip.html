@@ -1,78 +1,89 @@
+{# 
+  Payslip template (dummy fields).
 
+  Supported template variables:
+  - employer: { name, address_lines[] }
+  - employee: { full_name, employee_code, department, designation, location, pan, uan, bank_name, bank_account_masked }
+  - period: { label, start_date, end_date, paid_days, lop_days, payment_date }
+  - earnings_rows: [{ label, amount_formatted }]
+  - deductions_rows: [{ label, amount_formatted }]
+  - totals: { gross_formatted, deductions_formatted, net_formatted, net_in_words }
+  - meta: { generated_at }
+#}
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Payslip - 2026-03</title>
+    <title>Payslip - {{ period.label }}</title>
   </head>
   <body>
     <div class="page">
       <header class="header">
         <div class="brand">
           <div class="logoBox">
-            <div class="logoMark">N</div>
+            {% if logo_uri %}
+              <img class="logoImage" src="{{ logo_uri }}" alt="Bespoke Technology logo" />
+            {% else %}
+              <div class="logoMark">N</div>
+            {% endif %}
           </div>
           <div class="brandText">
-            <div class="employerName">Nucleus Software Pvt. Ltd.</div>
+            <div class="employerName">{{ employer.name }}</div>
             <div class="employerAddress">
-              
-                <div>4th Floor, Testing Park</div>
-              
-                <div>Test nagar Phase 1, Bangalore, KA 560062</div>
-              
-                <div>India</div>
-              
+              {% for line in employer.address_lines %}
+                <div>{{ line }}</div>
+              {% endfor %}
             </div>
           </div>
         </div>
 
         <div class="docMeta">
           <div class="docTitle">Payslip</div>
-          <div class="docSubtitle">Pay Period: <span class="mono">2026-03</span></div>
-          <div class="docSmall">Generated: <span class="mono">2026-03-17 17:57:01</span></div>
+          <div class="docSubtitle">Pay Period: <span class="mono">{{ period.label }}</span></div>
+          <div class="docSmall">Generated: <span class="mono">{{ meta.generated_at }}</span></div>
         </div>
       </header>
 
       <section class="panel grid2">
         <div class="kv">
           <div class="k">Employee</div>
-          <div class="v">Varun H</div>
+          <div class="v">{{ employee.full_name }}</div>
         </div>
         <div class="kv">
           <div class="k">Employee Code</div>
-          <div class="v mono">EMP-000123</div>
+          <div class="v mono">{{ employee.employee_code }}</div>
         </div>
         <div class="kv">
           <div class="k">Department</div>
-          <div class="v">Engineering</div>
+          <div class="v">{{ employee.department }}</div>
         </div>
         <div class="kv">
           <div class="k">Designation</div>
-          <div class="v">Software Engineer</div>
+          <div class="v">{{ employee.designation }}</div>
         </div>
         <div class="kv">
           <div class="k">Location</div>
-          <div class="v">Bangalore</div>
+          <div class="v">{{ employee.location }}</div>
         </div>
         <div class="kv">
           <div class="k">Payment Date</div>
-          <div class="v mono">2026-03-31</div>
+          <div class="v mono">{{ period.payment_date }}</div>
         </div>
       </section>
 
       <section class="panel grid3">
         <div class="kv">
           <div class="k">Paid Days</div>
-          <div class="v mono">30.0</div>
+          <div class="v mono">{{ period.paid_days }}</div>
         </div>
         <div class="kv">
           <div class="k">LOP Days</div>
-          <div class="v mono">0.0</div>
+          <div class="v mono">{{ period.lop_days }}</div>
         </div>
         <div class="kv">
           <div class="k">Pay Period Dates</div>
-          <div class="v mono">2026-03-01 – 2026-03-30</div>
+          <div class="v mono">{{ period.start_date }} – {{ period.end_date }}</div>
         </div>
       </section>
 
@@ -87,32 +98,17 @@
               </tr>
             </thead>
             <tbody>
-              
+              {% for row in earnings_rows %}
                 <tr>
-                  <td>Basic</td>
-                  <td class="amount mono">₹40,000.00</td>
+                  <td>{{ row.label }}</td>
+                  <td class="amount mono">{{ row.amount_formatted }}</td>
                 </tr>
-              
-                <tr>
-                  <td>HRA</td>
-                  <td class="amount mono">₹20,000.00</td>
-                </tr>
-              
-                <tr>
-                  <td>Special Allowance</td>
-                  <td class="amount mono">₹20,000.00</td>
-                </tr>
-              
-                <tr>
-                  <td>Bonus</td>
-                  <td class="amount mono">₹5,000.00</td>
-                </tr>
-              
+              {% endfor %}
             </tbody>
             <tfoot>
               <tr>
                 <td class="totalLabel">Gross Earnings</td>
-                <td class="amount mono">₹85,000.00</td>
+                <td class="amount mono">{{ totals.gross_formatted }}</td>
               </tr>
             </tfoot>
           </table>
@@ -128,27 +124,17 @@
               </tr>
             </thead>
             <tbody>
-              
+              {% for row in deductions_rows %}
                 <tr>
-                  <td>PF (Employee)</td>
-                  <td class="amount mono">₹4,800.00</td>
+                  <td>{{ row.label }}</td>
+                  <td class="amount mono">{{ row.amount_formatted }}</td>
                 </tr>
-              
-                <tr>
-                  <td>Professional Tax</td>
-                  <td class="amount mono">₹200.00</td>
-                </tr>
-              
-                <tr>
-                  <td>TDS</td>
-                  <td class="amount mono">₹4,500.00</td>
-                </tr>
-              
+              {% endfor %}
             </tbody>
             <tfoot>
               <tr>
                 <td class="totalLabel">Total Deductions</td>
-                <td class="amount mono">₹9,500.00</td>
+                <td class="amount mono">{{ totals.deductions_formatted }}</td>
               </tr>
             </tfoot>
           </table>
@@ -159,9 +145,9 @@
         <div class="netPayRow">
           <div>
             <div class="sectionTitle">Net Pay</div>
-            <div class="netWords">₹75,500.00 only</div>
+            <div class="netWords">{{ totals.net_in_words }}</div>
           </div>
-          <div class="netAmount mono">₹75,500.00</div>
+          <div class="netAmount mono">{{ totals.net_formatted }}</div>
         </div>
       </section>
 
@@ -171,19 +157,19 @@
           <div class="miniGrid">
             <div class="kv">
               <div class="k">Bank</div>
-              <div class="v">HDFC Bank</div>
+              <div class="v">{{ employee.bank_name }}</div>
             </div>
             <div class="kv">
               <div class="k">Account</div>
-              <div class="v mono">XXXX-XXXX-XXXX-0420</div>
+              <div class="v mono">{{ employee.bank_account_masked }}</div>
             </div>
             <div class="kv">
               <div class="k">PAN</div>
-              <div class="v mono">ABCDE1234F</div>
+              <div class="v mono">{{ employee.pan }}</div>
             </div>
             <div class="kv">
               <div class="k">UAN</div>
-              <div class="v mono">123456789012</div>
+              <div class="v mono">{{ employee.uan }}</div>
             </div>
           </div>
         </div>
