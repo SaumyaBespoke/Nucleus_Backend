@@ -46,7 +46,7 @@ def addCompensationDetails(
             return {
                 "message": "member details does not exist"
             }
-        member_details = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.employee_code == postCompensationDetails.employee_code).all()
+        member_details = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.employee_code == postCompensationDetails.employee_code).first()
         checkPresence = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.employee_code == postCompensationDetails.employee_code).all()
         if checkPresence:
             # check if the member details already exist

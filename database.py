@@ -10,7 +10,7 @@ load_dotenv()
 # Use environment variable for deployment, fallback to local for development
 DATABASE_URL = os.getenv(
     "DATABASE_URL", 
-    "postgresql://varun:varun@localhost:5432/nucleus"
+    "postgresql://anshuanshu:anshu1406@localhost:5432/nucleus"
 )
 
 # JWT Configuration

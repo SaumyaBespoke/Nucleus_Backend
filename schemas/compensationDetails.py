@@ -45,7 +45,6 @@ class addCompensationDetails(BaseModel):
 
 
 class updateCompensationDetails(BaseModel):
-    employee_code : str
     job_code : UUID4
     basic_salary : int
     hra : int
