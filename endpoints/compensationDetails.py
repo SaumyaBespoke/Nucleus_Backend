@@ -37,23 +37,19 @@ def addCompensationDetails(
         # recruiter/admin can add compensation details
         security.require_roles(current_user, db, (2, 3))
 
-        checkExistance = db.query(nc_EmployeeDetails).filter(
-            nc_EmployeeDetails.user_id == current_user["member_id"]
+        member_details = db.query(nc_EmployeeDetails).filter(
+            nc_EmployeeDetails.job_code == postCompensationDetails.job_code,
+            nc_EmployeeDetails.deleted == False
         ).first()
-        
-        if not checkExistance:
-            # check if the member is a valid user?
-            return {
-                "message": "member details does not exist"
-            }
-        member_details = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.employee_code == postCompensationDetails.employee_code).first()
-        checkPresence = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.employee_code == postCompensationDetails.employee_code).all()
+        checkPresence = db.query(nc_CompensationDetails).filter(
+            nc_CompensationDetails.job_code == postCompensationDetails.job_code
+        ).all()
         if checkPresence:
             # check if the member details already exist
             return {
                 "message": "compensation details already exist",
                 "member_id": current_user["member_id"],
-                "job_code":  checkExistance.job_code
+                "job_code":  str(postCompensationDetails.job_code)
             }
         elif not member_details:
             return {
@@ -83,7 +79,7 @@ def addCompensationDetails(
                 "status": "success",
                 "message": "Member compensation details added successfully",
                 "updated_by_member_id": current_user["member_id"],
-                "updated_details_for_job_code":  member_details.job_code
+                "updated_details_for_job_code":  str(member_details.job_code)
             }
 
     # if you face any exception then return the exception error.
@@ -111,21 +107,24 @@ def updateCompensationDetails(
     try:
         security.require_roles(current_user, db, (2, 3))
 
-        checkExistance = db.query(nc_EmployeeDetails).filter(
-            nc_EmployeeDetails.user_id == current_user["member_id"]
+        member_details = db.query(nc_EmployeeDetails).filter(
+            nc_EmployeeDetails.job_code == postCompensationDetails.job_code,
+            nc_EmployeeDetails.deleted == False
         ).first()
-        
-        if not checkExistance:
+        if not member_details:
             return {
                 "message": "member details does not exist"
             }
-        checkPresence = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.job_code == checkExistance.job_code).all()
+
+        checkPresence = db.query(nc_CompensationDetails).filter(
+            nc_CompensationDetails.job_code == postCompensationDetails.job_code
+        ).all()
         if not checkPresence:
             # check if the member details already exist
             return {
                 "message": "member compensation details doesnot exist",
                 "member_id": current_user["member_id"],
-                "job_code":  checkExistance.job_code
+                "job_code":  str(postCompensationDetails.job_code)
             }
         else:
 
@@ -148,7 +147,7 @@ def updateCompensationDetails(
                 "status": "success",
                 "message": "Member Compensation details updated successfully",
                 "member_id": current_user["member_id"],
-                "job_code":  checkExistance.job_code
+                "job_code":  str(postCompensationDetails.job_code)
             }
 
     # if you face any exception then return the exception error.
