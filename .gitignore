@@ -1,6 +1,7 @@
 .env
 .venv/
 venv/
+.cursor/
 
 # Python cache/build artifacts
 **/__pycache__/
