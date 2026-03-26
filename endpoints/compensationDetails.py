@@ -26,7 +26,6 @@ router = APIRouter()
 
 
 # ------------------------  add compensation details -------------------------
-
 @router.post("/addCompensationDetails")
 def addCompensationDetails(
     postCompensationDetails: addCompensationDetails,
@@ -47,7 +46,8 @@ def addCompensationDetails(
             return {
                 "message": "member details does not exist"
             }
-        checkPresence = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.job_code == checkExistance.job_code).all()
+        member_details = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.employee_code == postCompensationDetails.employee_code).all()
+        checkPresence = db.query(nc_CompensationDetails).filter(nc_CompensationDetails.employee_code == postCompensationDetails.employee_code).all()
         if checkPresence:
             # check if the member details already exist
             return {
@@ -55,11 +55,15 @@ def addCompensationDetails(
                 "member_id": current_user["member_id"],
                 "job_code":  checkExistance.job_code
             }
+        elif member_details:
+            return {
+                "message": "member is not an employee and details does not exist"
+            }    
         else:
 
             compensationDetails = nc_CompensationDetails(
                 employee_code = postCompensationDetails.employee_code,
-                job_code = checkExistance.job_code,
+                job_code = member_details.job_code,
                 basic_salary = postCompensationDetails.basic_salary,
                 hra = postCompensationDetails.hra,
                 special_allowance = postCompensationDetails.special_allowance,
@@ -80,7 +84,7 @@ def addCompensationDetails(
                 "status": "success",
                 "message": "Member compensation details added successfully",
                 "updated_by_member_id": current_user["member_id"],
-                "updated_details_for_job_code":  checkExistance.job_code
+                "updated_details_for_job_code":  member_details.job_code
             }
 
     # if you face any exception then return the exception error.
