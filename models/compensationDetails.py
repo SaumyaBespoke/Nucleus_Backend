@@ -22,11 +22,7 @@ class nc_CompensationDetails(Base):
         index=True
     )
 
-    employee_code = Column(
-        Integer,
-        ForeignKey("nc_employee_details.employee_code"),
-        nullable=False
-    )
+
 
     job_code = Column(
         UUID(as_uuid=True),

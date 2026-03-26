@@ -13,8 +13,6 @@ from typing_extensions import Annotated
 
 
 class compensationDetails(BaseModel):
-    
-    employee_code : str
 
     basic_salary : int
     hra : int
@@ -32,7 +30,6 @@ class compensationDetails(BaseModel):
 
 
 class addCompensationDetails(BaseModel):
-    employee_code : int
     basic_salary : int
     hra : int
     special_allowance : int

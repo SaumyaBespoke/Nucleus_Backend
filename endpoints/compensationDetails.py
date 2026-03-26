@@ -62,7 +62,6 @@ def addCompensationDetails(
         else:
 
             compensationDetails = nc_CompensationDetails(
-                employee_code = postCompensationDetails.employee_code,
                 job_code = member_details.job_code,
                 basic_salary = postCompensationDetails.basic_salary,
                 hra = postCompensationDetails.hra,
