@@ -55,7 +55,7 @@ def addCompensationDetails(
                 "member_id": current_user["member_id"],
                 "job_code":  checkExistance.job_code
             }
-        elif member_details:
+        elif not member_details:
             return {
                 "message": "member is not an employee and details does not exist"
             }    
