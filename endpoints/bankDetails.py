@@ -33,14 +33,14 @@ def addBankDetails(
     try:
 
         checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        checkPresence = db.query(nc_BankDetails).filter(nc_BankDetails.job_code == checkExistance.job_code).all()
         
         if not checkExistance:
             # check if the member is a valid user?
             return {
                 "message": "member details does not exist"
             }
-        elif checkPresence:
+        checkPresence = db.query(nc_BankDetails).filter(nc_BankDetails.job_code == checkExistance.job_code).all()
+        if checkPresence:
             # check if the member details already exist
             return {
                 "message": "bank details already exist",
@@ -98,26 +98,26 @@ def updateBankDetails(
     
     try:
 
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        checkPresence = db.query(nc_BankDetails).filter(nc_BankDetails.job_code == nc_BankDetails.job_code).all()
+        checkExistance = db.query(nc_EmployeeDetails).filter(
+            nc_EmployeeDetails.user_id == current_user["member_id"]
+        ).first()
         
-        if checkExistance.accessLevel !=2 :
-            # check if the member is a valid user?
-            raise HTTPException(
-                status_code=403,
-                detail=f"You don't have access to update bank details of other members."
-            )
-            
-        elif not checkPresence:
+        if not checkExistance:
+            return {
+                "message": "member details does not exist"
+            }
+        checkPresence = db.query(nc_BankDetails).filter(nc_BankDetails.job_code == checkExistance.job_code).all()
+        if not checkPresence:
+        
             # check if the member details already exist
             return {
-                "message": "member compensation details doesnot exist",
+                "message": "member bank details doesnot exist",
                 "member_id": current_user["member_id"],
                 "job_code":  checkExistance.job_code
             }
         else:
 
-            qry = (update(nc_BankDetails).where(nc_BankDetails.job_id == postBankDetails.job_id).values(
+            qry = (update(nc_BankDetails).where(nc_BankDetails.job_code == checkExistance.job_code).values(
                 bankName = postBankDetails.bankName,
                 accountNumber = postBankDetails.accountNumber,
                 uan_number = postBankDetails.uan_number,
@@ -159,12 +159,19 @@ def getBankDetails(
 ):
   
     try:
-        # getting the bank details from DB
+        employee = db.query(nc_EmployeeDetails).filter(
+            nc_EmployeeDetails.user_id == current_user["member_id"],
+            nc_EmployeeDetails.deleted == False
+        ).first()
+        if not employee:
+            return {"message": "member details does not exist"}
 
-        bankDetails = db.query(nc_BankDetails).filter(user_id = current_user.current_user["member_id"]).all()
+        bankDetails = db.query(nc_BankDetails).filter(
+            nc_BankDetails.job_code == employee.job_code
+        ).all()
         return {
-                "status": "success",
-                "bankDetails":bankDetails
+            "status": "success",
+            "bankDetails": bankDetails
         }
 
     except HTTPException:
@@ -189,14 +196,7 @@ def getAllBankDetails(
   
     try:
 
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        
-        if checkExistance.accessLevel !=2:
-            # check if the member is a valid user?
-            raise HTTPException(
-                status_code=403,
-                detail=f"You don't have access to view bank details of other members."
-            )
+        security.require_roles(current_user, db, (2, 3))
         
         result = (
             db.query(nc_BankDetails)

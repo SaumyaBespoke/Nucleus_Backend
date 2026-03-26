@@ -2,13 +2,15 @@ from sqlalchemy import create_engine
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 import os
+from dotenv import load_dotenv
 
+load_dotenv()
 
 # Database connection
 # Use environment variable for deployment, fallback to local for development
 DATABASE_URL = os.getenv(
     "DATABASE_URL", 
-    "postgresql://anshuanshu:anshu1406@localhost:5432/nucleus"
+    "postgresql://varun:varun@localhost:5432/nucleus"
 )
 
 # JWT Configuration

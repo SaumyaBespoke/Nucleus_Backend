@@ -9,7 +9,7 @@ from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 # Get database URL from environment or use default
 database_url = os.getenv(
     "DATABASE_URL", 
-    "postgresql://anshuanshu:anshu1406@localhost:5432/postgres"
+    "postgresql://varun:varun@localhost:5432/postgres"
 )
 
 # Extract database name from URL

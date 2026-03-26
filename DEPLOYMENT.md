@@ -7,7 +7,7 @@
 The database "nucleus" should already exist. If not, create it:
 
 ```bash
-psql -U anshuanshu -d postgres -c "CREATE DATABASE nucleus;"
+psql -U varun -d postgres -c "CREATE DATABASE nucleus;"
 ```
 
 ### For Production/Deployment:

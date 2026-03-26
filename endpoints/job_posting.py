@@ -63,14 +63,8 @@ async def create_job(
 ):
     
     try:
-        
-        user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
-        # checking if member has access to create job posting
-        if user.accessLevel !=2 :
-            raise HTTPException(
-                status_code=403,
-                detail=f"You don't have access to create a job posting."
-            )
+        # recruiter/admin can create job postings
+        user = security.require_roles(current_user, db, (2, 3))
 
         # 1. Generate the Job ID (or get it from your DB insert)
         job_id = str(uuid.uuid4())
@@ -161,14 +155,8 @@ def inactivePosting(
 
 
 
-        # checking if member can inactivate job posting?
-        user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
-
-        if user.accessLevel !=2 :
-            raise HTTPException(
-                status_code=403,
-                detail=f"You don't have access to change status of any job posting."
-            )
+        # recruiter/admin can update posting status
+        security.require_roles(current_user, db, (2, 3))
 
 
 
@@ -223,14 +211,8 @@ def activatePosting(
             }
         
 
-        user = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
-
-        # checking if member can inactivate job posting?
-        if user.accessLevel !=2 :
-            raise HTTPException(
-                status_code=403,
-                detail=f"You don't have access to change status of any job posting."
-            )
+        # recruiter/admin can update posting status
+        security.require_roles(current_user, db, (2, 3))
 
 
         # executing querry

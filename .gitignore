@@ -1,0 +1,14 @@
+.env
+.venv/
+venv/
+
+# Python cache/build artifacts
+**/__pycache__/
+*.py[cod]
+
+# OS/editor noise
+**/.DS_Store
+
+# Generated payslip outputs
+payslips/output/
+testing/output/

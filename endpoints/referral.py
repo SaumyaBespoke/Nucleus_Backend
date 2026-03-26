@@ -97,13 +97,8 @@ def getReferred(
     db: Session = Depends(get_db)
 ):
     try:
-        user = db.query(nc_user).filter(nc_user.user_id == current_user["member_id"]).first()
-        # checking if member can inactivate job posting?
-        if user.accessLevel !=2 :
-            raise HTTPException(
-                status_code=403,
-                detail=f"You don't have access to view referred members."
-            )
+        # recruiter/admin can view referred members
+        security.require_roles(current_user, db, (2, 3))
 
         posting = db.query(nc_job_posting).filter(nc_job_posting.job_id == job_id).first()
         if not posting:
@@ -148,13 +143,8 @@ def updateReferralStatus(
     db: Session = Depends(get_db)
 ):
     try:
-        user = db.query(nc_user).filter(nc_user.user_id == current_user["member_id"]).first()
-        # checking if member can change status of application?
-        if user.accessLevel !=2:
-            raise HTTPException(
-                status_code=403,
-                detail=f"You don't have access to change member status."
-            )
+        # recruiter/admin can change referral status
+        security.require_roles(current_user, db, (2, 3))
 
 
 
