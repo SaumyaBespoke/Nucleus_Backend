@@ -30,6 +30,7 @@ class compensationDetails(BaseModel):
 
 
 class addCompensationDetails(BaseModel):
+    job_code : UUID4
     basic_salary : int
     hra : int
     special_allowance : int
@@ -54,4 +55,4 @@ class updateCompensationDetails(BaseModel):
 
 
 class getMemberCompensationDetails(BaseModel):
-    job_code: str
+    job_code: UUID4

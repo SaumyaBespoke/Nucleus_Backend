@@ -13,7 +13,11 @@ from models.employeeDetails import nc_EmployeeDetails
 from models.bankDetails import nc_BankDetails
 from models.user import nc_user
 from models.compensationDetails import nc_CompensationDetails
-from schemas.compensationDetails import addCompensationDetails, updateCompensationDetails, getMemberCompensationDetails
+from schemas.compensationDetails import (
+    addCompensationDetails as AddCompensationDetailsRequest,
+    updateCompensationDetails as UpdateCompensationDetailsRequest,
+    getMemberCompensationDetails as GetMemberCompensationDetailsRequest,
+)
 import uuid
 import os
 import shutil
@@ -28,7 +32,7 @@ router = APIRouter()
 # ------------------------  add compensation details -------------------------
 @router.post("/addCompensationDetails")
 def addCompensationDetails(
-    postCompensationDetails: addCompensationDetails,
+    postCompensationDetails: AddCompensationDetailsRequest,
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -99,7 +103,7 @@ def addCompensationDetails(
 
 @router.post("/updateCompensationDetails")
 def updateCompensationDetails(
-    postCompensationDetails: updateCompensationDetails,
+    postCompensationDetails: UpdateCompensationDetailsRequest,
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -200,7 +204,7 @@ def getCompensationDetails(
 
 @router.get("/getMemberCompensationDetails")
 def getMemberCompensationDetails(
-    memberDetails: getMemberCompensationDetails,
+    memberDetails: GetMemberCompensationDetailsRequest,
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
 ):
