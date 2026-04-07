@@ -1,10 +1,12 @@
 from fastapi import FastAPI
 from database import init_db
 from endpoints import employeeDetails, user, job_posting, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip, client, project, jobDetails
+from error_handling import register_exception_handlers
 
 
 
 app = FastAPI()
+register_exception_handlers(app)
 
 @app.get("/")
 def read_root():
