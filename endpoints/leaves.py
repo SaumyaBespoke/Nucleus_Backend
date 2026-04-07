@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import update
 from datetime import datetime
 from fastapi.encoders import jsonable_encoder
-from typing import Optional
+from typing import Optional, Union
 import security
 from database import get_db
 from models.leaves import nc_leave_balance, nc_leave_request
@@ -12,6 +12,12 @@ from models.project import nc_project
 from models.jobDetails import nc_job_role
 from schemas.jobDetails import jobDetails, inactivateJobRole, activateJobRole, updateJobCode
 from schemas.leaves import leaveDetails, updateLeaveDetails
+from schemas.apiResponses import (
+    MessageResponse,
+    CreateLeavesResponse,
+    LeavesCountResponse,
+    UpdateLeavesResponse,
+)
 from models.user import nc_user
 from models.employeeDetails import nc_EmployeeDetails
 import uuid
@@ -24,7 +30,7 @@ router = APIRouter()
 
 
 # -------------- create leaves ----------------------
-@router.post("/createLeaves")
+@router.post("/createLeaves", response_model=CreateLeavesResponse)
 def createLeaves(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
@@ -99,7 +105,7 @@ def createLeaves(
 # ----------------------- get leaves count --------------------------
 
 
-@router.get("/getLeavesCount")
+@router.get("/getLeavesCount", response_model=Union[LeavesCountResponse, MessageResponse])
 def getLeavesCount(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
@@ -142,7 +148,7 @@ def getLeavesCount(
 
 
 # ----------------- Apply Leaves ---------------------
-@router.post("/getApplyLeaves")
+@router.post("/getApplyLeaves", response_model=CreateLeavesResponse)
 def postApplyLeaves(
     leaveDetails: leaveDetails,
     current_user: dict = Depends(security.get_current_user),
@@ -195,7 +201,7 @@ def postApplyLeaves(
 
 
 #  ------------------ approve/reject leaves ---------------------------
-@router.post("/updateLeaves")
+@router.post("/updateLeaves", response_model=UpdateLeavesResponse)
 def updateLeaves(
     updateLeaveDetails: updateLeaveDetails,
     current_user: dict = Depends(security.get_current_user),

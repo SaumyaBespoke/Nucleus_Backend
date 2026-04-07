@@ -4,12 +4,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy import update
 from datetime import datetime
 from fastapi.encoders import jsonable_encoder
-from typing import Optional
+from typing import Optional, Union
 import security
 from database import get_db
 from models.job_posting import nc_job_posting
 from models.employeeDetails import nc_EmployeeDetails
 from schemas.employeeDetails import employeeDetails
+from schemas.apiResponses import MessageResponse, EmployeeUpsertResponse, ViewPersonalDetailsResponse
 import uuid
 import os
 import shutil
@@ -21,7 +22,7 @@ router = APIRouter()
 
 # -------------- to add personal details of memebers ----------------------
 
-@router.post("/addEmployeeDetails")
+@router.post("/addEmployeeDetails", response_model=Union[EmployeeUpsertResponse, MessageResponse])
 def addEmployeeDetails(
     employeeDetails: employeeDetails,
     current_user: dict = Depends(security.get_current_user),
@@ -81,7 +82,7 @@ def addEmployeeDetails(
 
 # -------------- to get personal details of memebers ----------------------
 
-@router.get("/viewPersonalDetails")
+@router.get("/viewPersonalDetails", response_model=ViewPersonalDetailsResponse)
 def viewPersonalDetails(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
@@ -145,7 +146,7 @@ def viewPersonalDetails(
 # -------------- to update personal details of memebers ----------------------
 
 
-@router.put("/updatePersonalDetails")
+@router.put("/updatePersonalDetails", response_model=Union[EmployeeUpsertResponse, MessageResponse])
 def updatePersonalDetails(
     employeeDetails: employeeDetails,
     current_user: dict = Depends(security.get_current_user),

@@ -1,0 +1,98 @@
+from typing import Any, List, Optional
+from pydantic import BaseModel
+
+
+class MessageResponse(BaseModel):
+    message: str
+
+
+class CreateLeavesResponse(BaseModel):
+    status: str
+    message: str
+
+
+class LeaveBalanceItem(BaseModel):
+    leave_balance_code: str
+    leave_type: str
+    leave_per_year: int
+    carry_forward: int
+    leave_used: int
+    status: int
+
+
+class LeavesCountResponse(BaseModel):
+    status: str
+    member_user_id: str
+    leavesDetails: List[LeaveBalanceItem]
+
+
+class UpdateLeavesResponse(BaseModel):
+    status: str
+    leave_code: str
+    updatedLeaveStatus: str
+
+
+class AddJobDetailsResponse(BaseModel):
+    status: str
+    message: str
+    member_id: str
+    job_TID: str
+
+
+class JobRoleStatusResponse(BaseModel):
+    status: str
+    message: str
+    job_id: str
+    updated_by: Optional[str] = None
+
+
+class UpdateJobCodeResponse(BaseModel):
+    status: str
+    message: str
+    job_id: str
+    updated_by: str
+
+
+class EmployeeUpsertResponse(BaseModel):
+    status: str
+    message: str
+    member_id: str
+    job_code: Optional[str] = None
+
+
+class EmployeePersonalData(BaseModel):
+    job_code: str
+    employee_code: int
+    first_name: Optional[str] = None
+    middle_name: Optional[str] = None
+    last_name: Optional[str] = None
+    full_name: Optional[str] = None
+    dob: Optional[str] = None
+    gender: Optional[str] = None
+    blood_group: Optional[str] = None
+    marital_status: Optional[str] = None
+    nationality: Optional[str] = None
+    profile_photograph: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class ViewPersonalDetailsResponse(BaseModel):
+    status: str
+    data: EmployeePersonalData
+
+
+class PayslipListItem(BaseModel):
+    id: str
+    period: str
+    file_name: str
+    generated_at: Optional[str] = None
+    employeeDetails: dict[str, Any]
+    compensation: dict[str, Any]
+    bank: dict[str, Any]
+
+
+class GetAllPayslipsResponse(BaseModel):
+    status: str
+    message: str
+    response: List[PayslipListItem]

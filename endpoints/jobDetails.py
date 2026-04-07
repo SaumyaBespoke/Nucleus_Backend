@@ -4,11 +4,17 @@ from sqlalchemy.orm import Session
 from sqlalchemy import update
 from datetime import datetime
 from fastapi.encoders import jsonable_encoder
-from typing import Optional
+from typing import Optional, Union
 import security
 from database import get_db
 from models.jobDetails import nc_job_role
 from schemas.jobDetails import jobDetails, inactivateJobRole, activateJobRole, updateJobCode
+from schemas.apiResponses import (
+    MessageResponse,
+    AddJobDetailsResponse,
+    JobRoleStatusResponse,
+    UpdateJobCodeResponse,
+)
 from models.employeeDetails import nc_EmployeeDetails
 import uuid
 import os
@@ -20,7 +26,7 @@ router = APIRouter()
 
 
 # -------------- to add family details of memebers ----------------------
-@router.post("/addJobDetails")
+@router.post("/addJobDetails", response_model=Union[AddJobDetailsResponse, MessageResponse])
 def addJobDetails(
     jobDetails: jobDetails,
     current_user: dict = Depends(security.get_current_user),
@@ -79,7 +85,7 @@ def addJobDetails(
 
 
 
-@router.put("/inactivateJobRole")
+@router.put("/inactivateJobRole", response_model=JobRoleStatusResponse)
 def inactivateJobRole(
     postingDetails: inactivateJobRole,
     current_user: dict = Depends(security.get_current_user),
@@ -135,7 +141,7 @@ def inactivateJobRole(
 
 
 
-@router.put("/activateJobRole")
+@router.put("/activateJobRole", response_model=JobRoleStatusResponse)
 def activateJobRole(
     postingDetails: activateJobRole,
     current_user: dict = Depends(security.get_current_user),
@@ -196,7 +202,7 @@ def activateJobRole(
 
 
 
-@router.put("/updateJobCode")
+@router.put("/updateJobCode", response_model=Union[UpdateJobCodeResponse, JobRoleStatusResponse])
 def updateJobCode(
     postingDetails: updateJobCode,
     current_user: dict = Depends(security.get_current_user),

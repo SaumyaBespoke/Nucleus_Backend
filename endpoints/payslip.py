@@ -1,20 +1,21 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from datetime import datetime
-from typing import Optional
+from typing import Optional, List, Union
 import security
 from database import get_db
 from models.employeeDetails import nc_EmployeeDetails
 from models.bankDetails import nc_BankDetails
 from models.compensationDetails import nc_CompensationDetails
 from models.user import nc_user
+from schemas.apiResponses import GetAllPayslipsResponse, MessageResponse, PayslipListItem
 
 router = APIRouter()
 
 
 # -------------------- get payslip details ------------------------------
 
-@router.get("/getAllPayslips")
+@router.get("/getAllPayslips", response_model=Union[GetAllPayslipsResponse, MessageResponse])
 def getAllPayslips(
     employee_id: Optional[str] = Query(None),
     current_user: dict = Depends(security.get_current_user),
@@ -88,7 +89,7 @@ def getAllPayslips(
         )
 
 
-@router.get("/payslips")
+@router.get("/payslips", response_model=List[PayslipListItem])
 def list_payslips(
     employee_id: Optional[str] = Query(None),
     current_user: dict = Depends(security.get_current_user),
