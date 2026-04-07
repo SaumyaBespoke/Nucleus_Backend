@@ -10,6 +10,7 @@ class familyDetails(BaseModel):
     dob: datetime
     gender: str
     dependent: bool
+    
 
 
 class updateFamilyDetails(BaseModel):

@@ -43,7 +43,9 @@ def init_db():
     from models.onlinePresence import nc_OnlinePresence
     from models.bankDetails import nc_BankDetails
     from models.compensationDetails import nc_CompensationDetails
-
+    from models.project import nc_project
+    from models.client import nc_client
+    from models.jobDetails import nc_job_role
 
     # Create all tables
     Base.metadata.create_all(bind=engine)

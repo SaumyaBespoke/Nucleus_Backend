@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from database import init_db
-from endpoints import employeeDetails, user, job_posting, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip
+from endpoints import employeeDetails, user, job_posting, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip, client, project, jobDetails
 
 
 
@@ -26,3 +26,6 @@ app.include_router(user.router, prefix="/api/1.0", tags=["users"])
 app.include_router(bankDetails.router, prefix="/api/1.0", tags=["bankDetails"])
 app.include_router(compensationDetails.router, prefix="/api/1.0", tags=["compensationDetails"])
 app.include_router(payslip.router, prefix="/api/1.0", tags=["getAllPayslips"])
+app.include_router(client.router, prefix="/api/1.0", tags= ["clients"])
+app.include_router(project.router, prefix="/api/1.0", tags=["projects"])
+app.include_router(jobDetails.router, prefix="/api/1.0", tags=["jobCodeDetails"])
