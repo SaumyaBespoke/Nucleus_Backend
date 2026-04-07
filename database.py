@@ -10,7 +10,7 @@ load_dotenv()
 # Use environment variable for deployment, fallback to local for development
 DATABASE_URL = os.getenv(
     "DATABASE_URL", 
-    "postgresql://varun:varun@localhost:5432/nucleus"
+    "postgresql://anshuanshu:anshu1406@localhost:5432/nucleus"
 )
 
 # JWT Configuration
@@ -46,6 +46,7 @@ def init_db():
     from models.project import nc_project
     from models.client import nc_client
     from models.jobDetails import nc_job_role
+    from models.leaves import nc_leave_balance, nc_leave_request
 
     # Create all tables
     Base.metadata.create_all(bind=engine)

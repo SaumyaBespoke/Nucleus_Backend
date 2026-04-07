@@ -1,7 +1,5 @@
-from pydantic import BaseModel, EmailStr, UUID4
+from pydantic import BaseModel, UUID4
 from datetime import datetime
-from typing import Optional
-
 
 class jobDetails(BaseModel):
     

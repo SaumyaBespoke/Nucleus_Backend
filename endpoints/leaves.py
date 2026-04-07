@@ -31,12 +31,20 @@ def createLeaves(
 ):  
     try:
         # recruiter/admin can add compensation details
-        security.require_roles(current_user, db, (3))
+        security.require_roles(current_user, db, (3,))
 
         allMembers = db.query(nc_user).filter(nc_user.status == 1 ).all()
 
         for members in allMembers:
             members.user_id
+
+            employee = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == members.user_id).first()
+            if not employee:
+                continue
+
+            existing_leaves = db.query(nc_leave_balance).filter(nc_leave_balance.job_code == employee.job_code).first()
+            if existing_leaves:
+                continue
 
             get_casual = nc_leave_balance(
                 job_code = members.user_id,
@@ -48,7 +56,7 @@ def createLeaves(
             )
             get_sick = nc_leave_balance(
                 job_code = members.user_id,
-                leave_type = "sick",
+                leave_type = "Sick",
                 leave_per_year = 7,
                 carry_forward = 7,
                 leave_used = 0,
@@ -63,11 +71,11 @@ def createLeaves(
                 status = 1 #1 = Active, 2 = Inactive
             )
 
-            nc_leave_balance.add(get_casual)
-            nc_leave_balance.add(get_earnedLeaves)
-            nc_leave_balance.add(get_sick)
+            db.add(get_casual)
+            db.add(get_earnedLeaves)
+            db.add(get_sick)
 
-        nc_leave_balance.commit()
+        db.commit()
 
         return {
             "status": "Success",
@@ -149,18 +157,24 @@ def postApplyLeaves(
                 "message": "member does not exist"
             }
         else:
-            getProject = db.query(nc_job_role.project_code).filter(nc_job_role.job_code == current_user["member_id"]).first()
-            getManager = db.query(nc_project.project_lead).filter(nc_project.project_code == getProject).first()
+            job_role = db.query(nc_job_role).filter(nc_job_role.job_code == checkExistance.job_code).first()
+            if not job_role:
+                raise HTTPException(status_code=404, detail="No job role found for member")
+
+            project = db.query(nc_project).filter(nc_project.project_code == job_role.project_code).first()
+            if not project:
+                raise HTTPException(status_code=404, detail="No project found for member")
+
             applyLeaves = nc_leave_request(
                 job_code = current_user["member_id"],
                 leave_type = leaveDetails.leave_type,
                 leave_count = leaveDetails.leave_count,
-                approvedBy = getManager,
+                approvedBy = project.project_lead,
                 leave_comment = leaveDetails.leave_comment,
                 status = 1 #1 = Applied, 2 = Approved, 0 = Rejected
             )
-            nc_leave_request.add(applyLeaves)
-            nc_leave_request.commit()
+            db.add(applyLeaves)
+            db.commit()
 
             return {
                 "status": "Success",
@@ -181,7 +195,7 @@ def postApplyLeaves(
 
 
 #  ------------------ approve/reject leaves ---------------------------
-@router.pust("/updateLeaves")
+@router.post("/updateLeaves")
 def updateLeaves(
     updateLeaveDetails: updateLeaveDetails,
     current_user: dict = Depends(security.get_current_user),

@@ -10,6 +10,8 @@ class nc_leave_balance(Base):
 
     leave_balance_code = Column(
         UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
         nullable=False
     )
     job_code = Column(
@@ -17,7 +19,7 @@ class nc_leave_balance(Base):
         ForeignKey("nc_employee_details.job_code"),
         nullable=False
     )
-    leave_type = Column(Integer)
+    leave_type = Column(String(50))
     leave_per_year = Column(Integer)
     carry_forward = Column(Integer)
     leave_used = Column(Integer)
@@ -34,6 +36,8 @@ class nc_leave_request(Base):
 
     leave_request_code = Column(
         UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
         nullable=False
     )
     job_code = Column(
@@ -41,7 +45,7 @@ class nc_leave_request(Base):
         ForeignKey("nc_employee_details.job_code"),
         nullable=False
     )
-    leave_type = Column(Integer)
+    leave_type = Column(String(50))
     leave_count = Column(Integer)
     approvedBy = Column(UUID(as_uuid=True),ForeignKey("nc_user.user_id"))
     leave_comment = Column(String(50))

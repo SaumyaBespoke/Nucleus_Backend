@@ -161,25 +161,6 @@ def updatePersonalDetails(
             }
         else:
             # if details are present then update the details
-            job_code = str(uuid.uuid4())
-            
-            newEmpDetails = nc_EmployeeDetails(
-                job_code =  job_code,
-                user_id = current_user["member_id"],
-                first_name = employeeDetails.firstName,
-                middle_name = employeeDetails.middleName,
-                last_name = employeeDetails.lastName,
-                full_name = str(employeeDetails.firstName) +" "+ str(employeeDetails.middleName) +" "+ str(employeeDetails.lastName),
-                dob = employeeDetails.dob,
-                gender = employeeDetails.gender,
-                blood_group = employeeDetails.bloodGroup,
-                marital_status = employeeDetails.maritalStatus,
-                nationality = employeeDetails.nationality,
-                profile_photograph = employeeDetails.profilephotograph,
-                created_by = current_user["member_id"],
-                deleted = False,
-
-            )
             # update current entry and mark it as deleted.
             RowUpdate = (
                 db.query(nc_EmployeeDetails)
@@ -190,16 +171,20 @@ def updatePersonalDetails(
                 .first()
                 )
 
+            if not RowUpdate:
+                raise HTTPException(status_code=404, detail="member details doesnot exist")
+
             if RowUpdate:
-                RowUpdate.first_name = employeeDetails.firstName,
-                RowUpdate.middle_name = employeeDetails.middleName,
-                RowUpdate.last_name = employeeDetails.lastName,
-                RowUpdate.full_name = str(employeeDetails.firstName) +" "+ str(employeeDetails.middleName) +" "+ str(employeeDetails.lastName),
-                RowUpdate.dob = employeeDetails.dob,
-                RowUpdate.gender = employeeDetails.gender,
-                RowUpdate.blood_group = employeeDetails.bloodGroup,
-                RowUpdate.marital_status = employeeDetails.maritalStatus,
-                RowUpdate.nationality = employeeDetails.nationality,
+                RowUpdate.first_name = employeeDetails.firstName
+                RowUpdate.middle_name = employeeDetails.middleName
+                RowUpdate.last_name = employeeDetails.lastName
+                RowUpdate.full_name = str(employeeDetails.firstName) + " " + str(employeeDetails.middleName) + " " + str(employeeDetails.lastName)
+                RowUpdate.dob = employeeDetails.dob
+                RowUpdate.gender = employeeDetails.gender
+                RowUpdate.blood_group = employeeDetails.bloodGroup
+                RowUpdate.marital_status = employeeDetails.maritalStatus
+                RowUpdate.nationality = employeeDetails.nationality
+                RowUpdate.profile_photograph = employeeDetails.profilephotograph
                 RowUpdate.updated_by = current_user["member_id"]
                 RowUpdate.update_time = datetime.now()
                 db.commit()
@@ -212,7 +197,7 @@ def updatePersonalDetails(
                 "status": "success",
                 "message": "Member details updated successfully",
                 "member_id": current_user["member_id"],
-                "job_code": job_code 
+                "job_code": str(RowUpdate.job_code) if RowUpdate else None
             }
 
     # if you face any exception then return the exception error.

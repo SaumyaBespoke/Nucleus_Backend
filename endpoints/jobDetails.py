@@ -7,7 +7,7 @@ from fastapi.encoders import jsonable_encoder
 from typing import Optional
 import security
 from database import get_db
-from models.jobDetails import nc_job_details
+from models.jobDetails import nc_job_role
 from schemas.jobDetails import jobDetails, inactivateJobRole, activateJobRole, updateJobCode
 from models.employeeDetails import nc_EmployeeDetails
 import uuid
@@ -31,7 +31,7 @@ def addJobDetails(
         # check if member family details already exist or not.
         checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
         # print(checkExistance)
-        job_allocation = db.query(nc_job_details).filter(nc_job_details.job_code == jobDetails.job_code).first()
+        job_allocation = db.query(nc_job_role).filter(nc_job_role.job_code == jobDetails.job_code, nc_job_role.status == 1).first()
         if not checkExistance:
             return {
                 "message": "member details does not exist"
@@ -43,14 +43,14 @@ def addJobDetails(
         else:
             tid = str(uuid.uuid4())
             
-            newJobRole = nc_job_details(
+            newJobRole = nc_job_role(
                 job_code = jobDetails.job_code,
                 job_role = jobDetails.job_role,
                 job_responsiblities = jobDetails.job_responsiblities,
                 tid = tid,
                 project_code = jobDetails.project_code,
-                client_name = jobDetails.client_name,
-                status = True,
+                client_code = jobDetails.client_code,
+                status = 1,
                 created_by = current_user["member_id"]        
             )
 
@@ -88,7 +88,7 @@ def inactivateJobRole(
     
     try:
         # checking if the posting exists?
-        posting = db.query(nc_job_details).filter(nc_job_details.tid == postingDetails.tid).first()
+        posting = db.query(nc_job_role).filter(nc_job_role.tid == postingDetails.tid).first()
         if not posting:
             raise HTTPException(
                 status_code=404,
@@ -100,7 +100,7 @@ def inactivateJobRole(
             return {
                 "status": "failure",
                 "message": "Job Role already inactive",
-                "job_id": str(postingDetails.job_id)
+                "job_id": str(postingDetails.tid)
             }
 
 
@@ -110,7 +110,7 @@ def inactivateJobRole(
 
 
 
-        qry = (update(nc_job_details).where(nc_job_details.tid == postingDetails.tid).values(status=0, updated_by = current_user["member_id"]))
+        qry = (update(nc_job_role).where(nc_job_role.tid == postingDetails.tid).values(status=0, updated_by = current_user["member_id"]))
         db.execute(qry)
         db.commit()
 
@@ -144,7 +144,7 @@ def activateJobRole(
     
     try:
         # checking if the posting exists?
-        posting = db.query(nc_job_details).filter(nc_job_details.tid == postingDetails.tid).first()
+        posting = db.query(nc_job_role).filter(nc_job_role.tid == postingDetails.tid).first()
         if not posting:
             raise HTTPException(
                 status_code=404,
@@ -156,7 +156,7 @@ def activateJobRole(
             return {
                 "status": "failure",
                 "message": "Job Role already active",
-                "job_id": str(postingDetails.job_id)
+                "job_id": str(postingDetails.tid)
             }
 
 
@@ -166,7 +166,7 @@ def activateJobRole(
 
 
 
-        qry = (update(nc_job_details).where(nc_job_details.tid == postingDetails.tid).values(status=1, updated_by = current_user["member_id"]))
+        qry = (update(nc_job_role).where(nc_job_role.tid == postingDetails.tid).values(status=1, updated_by = current_user["member_id"]))
         db.execute(qry)
         db.commit()
 
@@ -205,7 +205,7 @@ def updateJobCode(
     
     try:
         # checking if the posting exists?
-        posting = db.query(nc_job_details).filter(nc_job_details.tid == postingDetails.tid).first()
+        posting = db.query(nc_job_role).filter(nc_job_role.tid == postingDetails.tid).first()
         if not posting:
             raise HTTPException(
                 status_code=404,
@@ -217,7 +217,7 @@ def updateJobCode(
             return {
                 "status": "failure",
                 "message": "Job code already assigned to a job role",
-                "job_id": str(postingDetails.job_id)
+                "job_id": str(postingDetails.tid)
             }
 
 
@@ -227,7 +227,7 @@ def updateJobCode(
 
 
 
-        qry = (update(nc_job_details).where(nc_job_details.tid == postingDetails.tid).values(job_code = postingDetails.job_code, updated_by = current_user["member_id"]))
+        qry = (update(nc_job_role).where(nc_job_role.tid == postingDetails.tid).values(job_code = postingDetails.job_code, updated_by = current_user["member_id"]))
         db.execute(qry)
         db.commit()
 
