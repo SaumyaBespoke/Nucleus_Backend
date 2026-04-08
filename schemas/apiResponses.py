@@ -53,6 +53,12 @@ class UpdateJobCodeResponse(BaseModel):
     updated_by: str
 
 
+class GetJobDetailsResponse(BaseModel):
+    status: str
+    message: str
+    jobDetails: Optional[dict[str, Any]] = None
+
+
 class EmployeeUpsertResponse(BaseModel):
     status: str
     message: str

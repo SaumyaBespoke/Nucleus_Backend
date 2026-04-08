@@ -14,6 +14,7 @@ from schemas.apiResponses import (
     AddJobDetailsResponse,
     JobRoleStatusResponse,
     UpdateJobCodeResponse,
+    GetJobDetailsResponse,
 )
 from models.employeeDetails import nc_EmployeeDetails
 import uuid
