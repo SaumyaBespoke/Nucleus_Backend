@@ -9,6 +9,7 @@ from models.bankDetails import nc_BankDetails
 from models.compensationDetails import nc_CompensationDetails
 from models.payslip import nc_payslip
 from models.user import nc_user
+from schemas.payslip import Payslip
 from schemas.apiResponses import GetAllPayslipsResponse, MessageResponse, PayslipListItem
 
 router = APIRouter()
