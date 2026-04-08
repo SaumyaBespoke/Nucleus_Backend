@@ -266,11 +266,17 @@ def getJobDetails(
 ):
     try:
         checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
+        if not checkExistance:
+            return {
+                "status": "success",
+                "message": "Employee profile not found",
+                "jobDetails": None,
+            }
         jobDetailsData = db.query(nc_job_role).filter(nc_job_role.job_code == checkExistance.job_code).first()
         return {
             "status": "success",
             "message": "Job details fetched successfully",
-            "jobDetails": jobDetailsData
+            "jobDetails": jsonable_encoder(jobDetailsData) if jobDetailsData else None,
         }
     except HTTPException:
         raise

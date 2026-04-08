@@ -31,7 +31,6 @@ def addFamilyDetails(
     try:
         # check if member family details already exist or not.
         checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        print(checkExistance)
         if not checkExistance:
             return {
                 "message": "member details does not exist"
@@ -85,13 +84,25 @@ def getFamilyDetails(
     db: Session = Depends(get_db)
 ):
     try:
-        # get all the details to view
         checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        familyDetailsData = db.query(nc_FamilyDetails).filter(nc_FamilyDetails.job_code == checkExistance.job_code, nc_FamilyDetails.deleted == False)
+        if not checkExistance:
+            return {
+                "status": "success",
+                "message": "Employee profile not found",
+                "familyDetails": [],
+            }
+        rows = (
+            db.query(nc_FamilyDetails)
+            .filter(
+                nc_FamilyDetails.job_code == checkExistance.job_code,
+                nc_FamilyDetails.deleted.is_(False),
+            )
+            .all()
+        )
         return {
             "status": "success",
             "message": "Family details fetched successfully",
-            "familyDetails": familyDetailsData
+            "familyDetails": jsonable_encoder(rows),
         }
 
     except HTTPException:
@@ -100,7 +111,7 @@ def getFamilyDetails(
         db.rollback()
         raise HTTPException(
             status_code=500,
-            detail=f"Error adding employee profile: {str(e)}"
+            detail=f"Error fetching family details: {str(e)}"
         )
 
 
@@ -121,56 +132,66 @@ def updateFamilyDetails(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
 ):
-    
     try:
-        # check if there is any details persent or not to update.
-        checkExistance = db.query(nc_FamilyDetails).filter(nc_FamilyDetails.tid == FamilyDetails.tid).first()
-        if not checkExistance:
-            return {
-                "message": "member details doesnot exist"
-            }
-        else:
-            # if details are present then update the details
-            tid = str(uuid.uuid4())
-            
-            newFamilyDetails = nc_FamilyDetails(
-                tid = FamilyDetails.tid,
-                job_code = current_user["member_id"],
-                full_name = FamilyDetails.full_name,
-                dob = FamilyDetails.dob,
-                gender = FamilyDetails.gender,
-                relation_type = FamilyDetails.relation_type,
-                created_by = current_user["member_id"],
-                deleted = False
+        employee = db.query(nc_EmployeeDetails).filter(
+            nc_EmployeeDetails.user_id == current_user["member_id"]
+        ).first()
+        if not employee:
+            raise HTTPException(status_code=404, detail="Employee profile not found")
+
+        try:
+            tid_uuid = uuid.UUID(str(FamilyDetails.tid))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid tid")
+
+        existing = (
+            db.query(nc_FamilyDetails)
+            .filter(
+                nc_FamilyDetails.tid == tid_uuid,
+                nc_FamilyDetails.deleted.is_(False),
             )
+            .first()
+        )
+        if not existing:
+            return {"message": "Family record not found"}
 
-            # update current entry and mark it as deleted.
-            RowUpdate = db.query(nc_FamilyDetails).filter_by(nc_FamilyDetails.deleted == False, nc_FamilyDetails.tid == FamilyDetails.tid,  nc_FamilyDetails.updated_by == current_user["member_id"]).one()
-            if RowUpdate:
-                RowUpdate.deleted = True
-                RowUpdate.updated_by = current_user["member_id"]
-                RowUpdate.update_time = datetime.now()
+        if existing.job_code != employee.job_code:
+            raise HTTPException(status_code=403, detail="Not allowed to update this record")
 
+        existing.deleted = True
+        existing.updated_by = current_user["member_id"]
+        existing.update_time = datetime.now()
 
-            # make a new entry with the updated details.
-            db.add(newFamilyDetails).filter_by(user_id=current_user["member_id"])
-            db.commit()
-            # commit and return
-            return {
-                "status": "success",
-                "message": "Member details updated successfully",
-                "member_id": current_user["member_id"],
-                "fd_id": tid 
-            }
+        new_tid = str(uuid.uuid4())
+        new_row = nc_FamilyDetails(
+            tid=new_tid,
+            employee_code=employee.employee_code,
+            job_code=employee.job_code,
+            full_name=FamilyDetails.full_name,
+            relation_type=FamilyDetails.relation_type,
+            dob=FamilyDetails.dob,
+            gender=FamilyDetails.gender,
+            dependent=FamilyDetails.dependent,
+            created_by=current_user["member_id"],
+            deleted=False,
+        )
+        db.add(new_row)
+        db.commit()
 
-    # if you face any exception then return the exception error.
+        return {
+            "status": "success",
+            "message": "Member details updated successfully",
+            "member_id": str(current_user["member_id"]),
+            "fd_id": new_tid,
+        }
+
     except HTTPException:
         raise
     except Exception as e:
         db.rollback()
         raise HTTPException(
             status_code=500,
-            detail=f"Error adding employee profile: {str(e)}"
+            detail=f"Error updating family details: {str(e)}"
         )
 
 
