@@ -86,11 +86,12 @@ def getFamilyDetails(
 ):
     try:
         # get all the details to view
-        checkExistance = db.query(nc_FamilyDetails).filter(nc_FamilyDetails.job_code == current_user["member_id"], nc_FamilyDetails.deleted == False)
+        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
+        familyDetailsData = db.query(nc_FamilyDetails).filter(nc_FamilyDetails.job_code == checkExistance.job_code, nc_FamilyDetails.deleted == False)
         return {
             "status": "success",
             "message": "Family details fetched successfully",
-            "familyDetails": checkExistance
+            "familyDetails": familyDetailsData
         }
 
     except HTTPException:

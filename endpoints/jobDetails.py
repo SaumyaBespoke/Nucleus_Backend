@@ -265,11 +265,12 @@ def getJobDetails(
     db: Session = Depends(get_db)
 ):
     try:
-        checkExistance = db.query(nc_job_role).filter(nc_job_role.job_code == current_user["member_id"]).first()
+        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
+        jobDetailsData = db.query(nc_job_role).filter(nc_job_role.job_code == checkExistance.job_code).first()
         return {
             "status": "success",
             "message": "Job details fetched successfully",
-            "jobDetails": checkExistance
+            "jobDetails": jobDetailsData
         }
     except HTTPException:
         raise
