@@ -10,7 +10,6 @@ from typing_extensions import Annotated
 
 # # ---------------------------Contact information-------------
 
-
 PhoneNumber = Annotated[
     str,
     StringConstraints(pattern=r"^(\+91)?[6-9]\d{9}$")
