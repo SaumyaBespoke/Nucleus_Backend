@@ -47,7 +47,8 @@ def init_db():
     from models.client import nc_client
     from models.jobDetails import nc_job_role
     from models.leaves import nc_leave_balance, nc_leave_request
-
+    from models.payslip import nc_payslip
+    
     # Create all tables
     Base.metadata.create_all(bind=engine)
     print("All database tables created successfully!")

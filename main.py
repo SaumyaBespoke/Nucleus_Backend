@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from database import init_db
-from endpoints import employeeDetails, user, job_posting, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip, client, project, jobDetails
+from endpoints import employeeDetails, user, job_posting,leaves, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip, client, project, jobDetails
 from error_handling import register_exception_handlers
 
 
@@ -31,3 +31,5 @@ app.include_router(payslip.router, prefix="/api/1.0", tags=["getAllPayslips"])
 app.include_router(client.router, prefix="/api/1.0", tags= ["clients"])
 app.include_router(project.router, prefix="/api/1.0", tags=["projects"])
 app.include_router(jobDetails.router, prefix="/api/1.0", tags=["jobCodeDetails"])
+app.include_router(leaves.router, prefix="/api/1.0", tags=["leaves"])
+app.include_router(payslip.router, prefix="/api/1.0", tags=["payslip"])
