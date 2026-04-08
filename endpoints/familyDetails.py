@@ -144,7 +144,7 @@ def updateFamilyDetails(
             )
 
             # update current entry and mark it as deleted.
-            RowUpdate = db.query(nc_FamilyDetails).filter_by(nc_FamilyDetails.deleted == False, nc_FamilyDetails.tid == FamilyDetails.tid,  nc_FamilyDetails.user_id == current_user["member_id"]).one()
+            RowUpdate = db.query(nc_FamilyDetails).filter_by(nc_FamilyDetails.deleted == False, nc_FamilyDetails.tid == FamilyDetails.tid,  nc_FamilyDetails.updated_by == current_user["member_id"]).one()
             if RowUpdate:
                 RowUpdate.deleted = True
                 RowUpdate.updated_by = current_user["member_id"]

@@ -87,7 +87,7 @@ def build_dummy_context(period_label: str) -> dict:
         "deductions_rows": [
             {"label": "PF (Employee)", "amount_formatted": money(4800.00)},
             {"label": "Professional Tax", "amount_formatted": money(200.00)},
-            {"label": "TDS", "amount_formatted": money(4500.00)},
+            {"label": "Income tax", "amount_formatted": money(4500.00)},
         ],
         "totals": {
             "gross_formatted": money(gross),

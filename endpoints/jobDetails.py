@@ -258,4 +258,23 @@ def updateJobCode(
 
 
     
-    
+@router.get("/getJobDetails", response_model=Union[GetJobDetailsResponse, MessageResponse])
+def getJobDetails(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        checkExistance = db.query(nc_job_role).filter(nc_job_role.job_code == current_user["member_id"]).first()
+        return {
+            "status": "success",
+            "message": "Job details fetched successfully",
+            "jobDetails": checkExistance
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error fetching job details: {str(e)}"
+        )
