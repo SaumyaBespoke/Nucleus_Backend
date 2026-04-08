@@ -201,3 +201,23 @@ def updatecontactInfo(
 
 
 
+@router.get("/getcontactInfo")
+def getcontactInfo(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
+        checkPresence = db.query(nc_ContactDetails).filter(nc_ContactDetails.deleted.is_(False), nc_ContactDetails.job_code == checkExistance.job_code).all()
+        return {
+            "status": "success",
+            "message": "Contact information fetched successfully",
+            "contactInfo": checkPresence
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error fetching contact information: {str(e)}"
+        )

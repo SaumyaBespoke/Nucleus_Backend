@@ -77,26 +77,30 @@ def addFamilyDetails(
 
 
 
-# # -------------- to get family details of memebers ----------------------
+# -------------- to get family details of memebers ----------------------
 
-# @router.post("/viewFamilyDetails")
-# def viewFamilyDetails(
-#     current_user: dict = Depends(security.get_current_user),
-#     db: Session = Depends(get_db)
-# ):
-#     try:
-#         # get all the details to view
-#         checkExistance = db.query(nc_FamilyDetails).filter(nc_FamilyDetails.user_id == current_user["member_id"], nc_FamilyDetails.deleted == False)
-#         return checkExistance
+@router.get("/getFamilyDetails")
+def getFamilyDetails(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        # get all the details to view
+        checkExistance = db.query(nc_FamilyDetails).filter(nc_FamilyDetails.job_code == current_user["member_id"], nc_FamilyDetails.deleted == False)
+        return {
+            "status": "success",
+            "message": "Family details fetched successfully",
+            "familyDetails": checkExistance
+        }
 
-#     except HTTPException:
-#         raise
-#     except Exception as e:
-#         db.rollback()
-#         raise HTTPException(
-#             status_code=500,
-#             detail=f"Error adding employee profile: {str(e)}"
-#         )
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error adding employee profile: {str(e)}"
+        )
 
 
 
