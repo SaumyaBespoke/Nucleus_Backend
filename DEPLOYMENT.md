@@ -4,11 +4,13 @@
 
 ### For Local Development:
 
-The database "nucleus" should already exist. If not, create it:
+Start the development database from the repository root:
 
-```bash
-psql -U varun -d postgres -c "CREATE DATABASE nucleus;"
+```powershell
+docker compose -f compose.dev.yml up -d
 ```
+
+Copy `.env.example` to `.env` first. `compose.dev.yml` creates the `nucleus` database from `POSTGRES_DB` and stores it in a Docker volume. The API runs on the host and connects through `DATABASE_URL` at `localhost`.
 
 ### For Production/Deployment:
 
@@ -50,15 +52,7 @@ export DATABASE_URL="postgresql://username:password@host:port/nucleus"
 
 **Docker:**
 
-1. In your `docker-compose.yml` or Dockerfile, set:
-   ```yaml
-   environment:
-     - DATABASE_URL=postgresql://user:pass@db:5432/nucleus
-   ```
-2. Or use `.env` file:
-   ```
-   DATABASE_URL=postgresql://user:pass@db:5432/nucleus
-   ```
+Local development uses `compose.dev.yml` for PostgreSQL only. Set `DATABASE_URL` in `.env` to `localhost` and the port in `POSTGRES_PORT`. Do not put a real password in Compose or in this document. A production host supplies its own `DATABASE_URL`; this Compose file is not a production deployment.
 
 **Railway/Render/Fly.io:**
 

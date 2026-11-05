@@ -1,1 +1,107 @@
-This project is the backend of Nucleus HRMS.
+# Nucleus HRMS Backend
+
+FastAPI and PostgreSQL backend for Nucleus HRMS.
+
+## Local prerequisites
+
+- Python 3.12
+- Docker Desktop
+- Git
+
+PostgreSQL does not need to be installed directly. The development database runs in Docker, and the API runs on the host.
+
+## First-time setup on Windows
+
+Run these commands from the repository root in PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+Edit `.env` and replace the example PostgreSQL password and JWT secret. The password in `POSTGRES_PASSWORD` must match the password inside `DATABASE_URL`.
+
+Start Docker Desktop, then run:
+
+```powershell
+docker compose -f compose.dev.yml up -d
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+`compose.dev.yml` reads `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_PORT` from `.env`. The database port is published on `127.0.0.1` only.
+
+## Local URLs
+
+- API health check: <http://127.0.0.1:8000/>
+- Swagger API documentation: <http://127.0.0.1:8000/docs>
+- OpenAPI JSON: <http://127.0.0.1:8000/openapi.json>
+- ReDoc: <http://127.0.0.1:8000/redoc>
+
+## Everyday startup
+
+After the first-time setup:
+
+```powershell
+docker compose -f compose.dev.yml up -d
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Stop the API with `Ctrl+C`. Stop PostgreSQL with:
+
+```powershell
+docker compose -f compose.dev.yml down
+```
+
+The database is stored in the Docker volume `nucleus_postgres_data` and remains available after `down`. To remove all local database data, use `docker compose -f compose.dev.yml down -v`. That command deletes the local database.
+
+## Configuration
+
+The application and the development database read these values from `.env`:
+
+- `DATABASE_URL`
+- `JWT_SECRET`
+- `JWT_ALGORITHM`
+- `JWT_EXP_MINUTES`
+- `POSTGRES_DB`
+- `POSTGRES_USER`
+- `POSTGRES_PASSWORD`
+- `POSTGRES_PORT`
+
+`.env` is ignored by Git. Commit `.env.example`, and keep real credentials and secrets out of Git.
+
+## Troubleshooting
+
+### Docker connection fails
+
+Start Docker Desktop and wait until the Docker engine is running:
+
+```powershell
+docker info
+```
+
+### Compose reports a missing variable
+
+`compose.dev.yml` refuses to start when `POSTGRES_DB`, `POSTGRES_USER`, or `POSTGRES_PASSWORD` is missing. Copy `.env.example` to `.env` and set those values.
+
+### Port 5432 is already in use
+
+Change `POSTGRES_PORT` in `.env`, and update the port in `DATABASE_URL` to match.
+
+### Port 8000 is already in use
+
+Run Uvicorn on another port:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8001 --reload
+```
+
+### Reset the local database
+
+This deletes all local backend data:
+
+```powershell
+docker compose -f compose.dev.yml down -v
+docker compose -f compose.dev.yml up -d
+```
