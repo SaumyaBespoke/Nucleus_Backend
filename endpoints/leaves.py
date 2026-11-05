@@ -36,8 +36,8 @@ def createLeaves(
     db: Session = Depends(get_db)
 ):  
     try:
-        # recruiter/admin can add compensation details
-        security.require_roles(current_user, db, (3,))
+        # recruiter/admin can add leaves details
+        security.require_roles(current_user, db, (3,2))
 
         allMembers = db.query(nc_user).filter(nc_user.status == 1 ).all()
 
@@ -117,19 +117,33 @@ def getLeavesCount(
             return {
                 "message": "member does not exist"
             }
-        else:
-        
-            leaves = db.query(nc_leave_balance).filter(nc_leave_balance.job_code == current_user["member_id"])
-            if not leaves:
-                return {
+        leaves = (
+            db.query(nc_leave_balance)
+            .filter(nc_leave_balance.job_code == current_user["member_id"])
+            .all()
+        )
+        if not leaves:
+            return {
                 "message": "No leaves exist for member."
             }
-            else:
-                return {
-                "status": "success",
-                "member_user_id": current_user["member_id"],
-                "leavesDetails": leaves
-                    }
+
+        serialized_leaves = [
+            {
+                "leave_balance_code": str(leave.leave_balance_code),
+                "leave_type": leave.leave_type,
+                "leave_per_year": leave.leave_per_year,
+                "carry_forward": leave.carry_forward,
+                "leave_used": leave.leave_used,
+                "status": leave.status,
+            }
+            for leave in leaves
+        ]
+
+        return {
+            "status": "success",
+            "member_user_id": str(current_user["member_id"]),
+            "leavesDetails": serialized_leaves
+        }
 
 
 

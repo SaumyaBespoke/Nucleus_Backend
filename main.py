@@ -1,23 +1,26 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+
 from database import init_db
 from endpoints import employeeDetails, user, job_posting,leaves, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip, client, project, jobDetails
 from error_handling import register_exception_handlers
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Run startup logic once before serving requests."""
+    init_db()
+    yield
 
-app = FastAPI()
+
+app = FastAPI(lifespan=lifespan)
 register_exception_handlers(app)
+
 
 @app.get("/")
 def read_root():
     return {"message": "FastAPI is working!"}
-
-
-
-@app.on_event("startup")
-async def startup_event():
-    """Initialize database on startup"""
-    init_db()
 
 app.include_router(familyDetails.router, prefix = "/api/1.0", tags=["familyDetails"])
 app.include_router(contactinfo.router, prefix="/api/1.0", tags=["employeeContactInfo"])

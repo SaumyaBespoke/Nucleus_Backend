@@ -38,7 +38,8 @@ class nc_CompensationDetails(Base):
     pf = Column(Integer)
     professional_tax = Column(Integer)
     tds = Column(Integer)
-    net_pay = Column(Integer)    
+    net_pay = Column(Integer)  
+    deleted = Column(Boolean, default=False)
 
     # uuid of user who created the entry in the table.
     created_by = Column(UUID(as_uuid=True), ForeignKey("nc_user.user_id"))

@@ -16,7 +16,7 @@ class nc_leave_balance(Base):
     )
     job_code = Column(
         UUID(as_uuid=True),
-        ForeignKey("nc_employee_details.job_code"),
+        ForeignKey("nc_user.user_id"),
         nullable=False
     )
     leave_type = Column(String(50))

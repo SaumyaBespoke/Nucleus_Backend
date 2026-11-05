@@ -19,3 +19,34 @@ pydantic[email]==2.9.2
 # Utilities
 python-dotenv==1.0.1
 
+# Langchain
+langchain
+langchain-core
+
+# OpenAI integration
+langchain-openai
+
+# anthropic integration
+langchain-anthropic
+
+# Google Gemini (PaLM) integration
+langchain-google-genai
+google-generativeai
+
+# Hugging Face integration
+langchain-huggingface
+huggingface-hub
+
+# Azure OpenAI integration
+langchain-azure
+azure-ai-openai
+
+# Ollama integration
+langchain-huggingface
+transformers
+huggingface-hub
+
+# machine learning
+numpy
+scikit-learn
+
