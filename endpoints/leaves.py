@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status, Query, File, UploadFile, Form
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -15,6 +16,7 @@ from schemas.leaves import leaveDetails, updateLeaveDetails
 from schemas.apiResponses import (
     MessageResponse,
     CreateLeavesResponse,
+    ApplyLeavesResponse,
     LeavesCountResponse,
     UpdateLeavesResponse,
 )
@@ -26,6 +28,7 @@ import shutil
 from pathlib import Path
 
 router = APIRouter()
+logger = logging.getLogger("nucleus.api")
 
 
 
@@ -162,53 +165,70 @@ def getLeavesCount(
 
 
 # ----------------- Apply Leaves ---------------------
-@router.post("/getApplyLeaves", response_model=CreateLeavesResponse)
+@router.post("/getApplyLeaves", response_model=ApplyLeavesResponse)
 def postApplyLeaves(
     leaveDetails: leaveDetails,
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
 ): 
-    try: 
-
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        # print(checkExistance)
-        if not checkExistance:
-            return {
-                "message": "member does not exist"
-            }
-        else:
-            job_role = db.query(nc_job_role).filter(nc_job_role.job_code == checkExistance.job_code).first()
-            if not job_role:
-                raise HTTPException(status_code=404, detail="No job role found for member")
-
-            project = db.query(nc_project).filter(nc_project.project_code == job_role.project_code).first()
-            if not project:
-                raise HTTPException(status_code=404, detail="No project found for member")
-
-            applyLeaves = nc_leave_request(
-                job_code = current_user["member_id"],
-                leave_type = leaveDetails.leave_type,
-                leave_count = leaveDetails.leave_count,
-                approvedBy = project.project_lead,
-                leave_comment = leaveDetails.leave_comment,
-                status = 1 #1 = Applied, 2 = Approved, 0 = Rejected
+    try:
+        # Active means deleted is false. A null deleted flag is not an active record.
+        employees = (
+            db.query(nc_EmployeeDetails)
+            .filter(
+                nc_EmployeeDetails.user_id == current_user["member_id"],
+                nc_EmployeeDetails.deleted == False,
             )
-            db.add(applyLeaves)
-            db.commit()
+            .limit(2)
+            .all()
+        )
+        if not employees:
+            raise HTTPException(
+                status_code=404,
+                detail="No active employee record exists for this user",
+            )
+        if len(employees) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Multiple active employee records exist for this user",
+            )
+        employee = employees[0]
 
-            return {
-                "status": "Success",
-                "message": "All members have been asigned Leaves"
-            }
+        job_role = db.query(nc_job_role).filter(nc_job_role.job_code == employee.job_code).first()
+        if not job_role:
+            raise HTTPException(status_code=404, detail="No job role found for member")
 
+        project = db.query(nc_project).filter(nc_project.project_code == job_role.project_code).first()
+        if not project:
+            raise HTTPException(status_code=404, detail="No project found for member")
+
+        request_code = uuid.uuid4()
+        apply_leave = nc_leave_request(
+            leave_request_code=request_code,
+            job_code=employee.job_code,
+            leave_type=leaveDetails.leave_type,
+            leave_count=leaveDetails.leave_count,
+            approvedBy=project.project_lead,
+            leave_comment=leaveDetails.leave_comment,
+            status=1,  # 1 = Applied, 2 = Approved, 0 = Rejected
+        )
+        db.add(apply_leave)
+        db.commit()
+
+        return {
+            "status": "Success",
+            "message": "Leave application submitted",
+            "leave_request_code": str(request_code),
+        }
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         db.rollback()
+        logger.exception("Leave application failed")
         raise HTTPException(
             status_code=500,
-            detail=f"Error applying for leaves: {str(e)}"
+            detail="Error applying for leave",
         )
     
 

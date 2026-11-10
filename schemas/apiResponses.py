@@ -11,6 +11,12 @@ class CreateLeavesResponse(BaseModel):
     message: str
 
 
+class ApplyLeavesResponse(BaseModel):
+    status: str
+    message: str
+    leave_request_code: str
+
+
 class LeaveBalanceItem(BaseModel):
     leave_balance_code: str
     leave_type: str
