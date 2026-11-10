@@ -2,15 +2,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from database import init_db
 from endpoints import employeeDetails, user, job_posting,leaves, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip, client, project, jobDetails
 from error_handling import register_exception_handlers
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Run startup logic once before serving requests."""
-    init_db()
+    """Start and stop the application. Schema changes are not applied here."""
     yield
 
 

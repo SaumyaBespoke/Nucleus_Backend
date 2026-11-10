@@ -71,16 +71,19 @@ JWT_ALGORITHM=HS256
 JWT_EXP_MINUTES=30
 ```
 
-## Database Initialization
+## Database schema
 
-The database tables will be created automatically when the application starts (via `init_db()` in `main.py`).
+Alembic owns schema changes. Starting the API does not create, alter, or drop tables.
 
-If you need to create tables manually:
+This repository does not contain a deployment pipeline. Before starting a new application version, run migrations explicitly from the repository root with `DATABASE_URL` pointing at the target database:
 
-```python
-from database import init_db
-init_db()
+```bash
+python -m alembic upgrade head
 ```
+
+`python -m alembic upgrade head` applies only revisions that the target database has not recorded. Run it on a new or reset database before the API starts. A database already stamped at revision `6653aefa3eac` already has the initial schema, so that command does not run the initial migration again. Do not downgrade a database that already contains application data.
+
+There is no automatic migration step in this repository. Whatever starts the application in production has to run the command above as a separate step first.
 
 ## Troubleshooting
 

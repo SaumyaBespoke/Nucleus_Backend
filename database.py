@@ -31,27 +31,3 @@ def get_db():
     finally:
         db.close()
 
-
-def init_db():
-    from models.user import nc_user
-    from models.job_posting import nc_job_posting
-    from models.referral import nc_referral
-    from models.employeeDetails import nc_EmployeeDetails
-    from models.contactinfo import nc_ContactDetails
-    from models.familyDetails import nc_FamilyDetails
-    from models.identificationDetails import nc_Identification
-    from models.onlinePresence import nc_OnlinePresence
-    from models.bankDetails import nc_BankDetails
-    from models.compensationDetails import nc_CompensationDetails
-    from models.project import nc_project
-    from models.client import nc_client
-    from models.jobDetails import nc_job_role
-    from models.leaves import nc_leave_balance, nc_leave_request
-    from models.payslip import nc_payslip
-    
-    # Create all tables
-    Base.metadata.create_all(bind=engine)
-    print("All database tables created successfully!")
-
-
-

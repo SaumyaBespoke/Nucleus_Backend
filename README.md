@@ -23,14 +23,17 @@ Copy-Item .env.example .env
 
 Edit `.env` and replace the example PostgreSQL password and JWT secret. The password in `POSTGRES_PASSWORD` must match the password inside `DATABASE_URL`.
 
-Start Docker Desktop, then run:
+Start Docker Desktop, then run these commands from the repository root:
 
 ```powershell
 docker compose -f compose.dev.yml up -d
+.\.venv\Scripts\python.exe -m alembic upgrade head
 .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 `compose.dev.yml` reads `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_PORT` from `.env`. The database port is published on `127.0.0.1` only.
+
+Alembic owns schema changes. The API does not create tables when it starts. `alembic upgrade head` applies revisions that the target database has not recorded. On a new database this creates the schema. A database already stamped at revision `6653aefa3eac` already has that initial schema, so the command does not run the initial migration again.
 
 ## Local URLs
 
@@ -41,12 +44,14 @@ docker compose -f compose.dev.yml up -d
 
 ## Everyday startup
 
-After the first-time setup:
+After the first-time setup, start PostgreSQL and the API:
 
 ```powershell
 docker compose -f compose.dev.yml up -d
 .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
+
+Run `.\.venv\Scripts\python.exe -m alembic upgrade head` before the API when the database is new, the volume was reset, or new migration files have been added. That command does not reapply a revision the database has already recorded. Do not downgrade a database that contains application data, and do not stamp `6653aefa3eac` again on a database that already has it.
 
 Stop the API with `Ctrl+C`. Stop PostgreSQL with:
 
@@ -54,7 +59,7 @@ Stop the API with `Ctrl+C`. Stop PostgreSQL with:
 docker compose -f compose.dev.yml down
 ```
 
-The database is stored in the Docker volume `nucleus_postgres_data` and remains available after `down`. To remove all local database data, use `docker compose -f compose.dev.yml down -v`. That command deletes the local database.
+The database is stored in the Docker volume `nucleus_postgres_data` and remains available after `docker compose -f compose.dev.yml down`. `docker compose -f compose.dev.yml down -v` deletes the local PostgreSQL volume and all data stored in it.
 
 ## Configuration
 
@@ -99,9 +104,12 @@ Run Uvicorn on another port:
 
 ### Reset the local database
 
-This deletes all local backend data:
+`docker compose -f compose.dev.yml down -v` deletes the local PostgreSQL volume and all data stored in it.
 
 ```powershell
 docker compose -f compose.dev.yml down -v
 docker compose -f compose.dev.yml up -d
+.\.venv\Scripts\python.exe -m alembic upgrade head
 ```
+
+The reset leaves an empty database. Apply migrations before starting the API. Startup will not create the tables.
