@@ -7,11 +7,11 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Database connection
-# Use environment variable for deployment, fallback to local for development
-DATABASE_URL = os.getenv(
-    "DATABASE_URL", 
-    "postgresql://anshuanshu:anshu1406@localhost:5432/nucleus"
-)
+# DATABASE_URL must be configured in the environment or .env file.
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+if not DATABASE_URL:
+    raise RuntimeError("DATABASE_URL is not configured. Set it in the environment or .env file.")
 
 # JWT Configuration
 JWT_SECRET = os.getenv("JWT_SECRET", "NucleusSoftware")
