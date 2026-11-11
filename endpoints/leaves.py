@@ -5,7 +5,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy import update
 from datetime import datetime
 from fastapi.encoders import jsonable_encoder
-from typing import Optional, Union
 import security
 from database import get_db
 from models.leaves import nc_leave_balance, nc_leave_request
@@ -14,7 +13,6 @@ from models.jobDetails import nc_job_role
 from schemas.jobDetails import jobDetails, inactivateJobRole, activateJobRole, updateJobCode
 from schemas.leaves import leaveDetails, updateLeaveDetails
 from schemas.apiResponses import (
-    MessageResponse,
     CreateLeavesResponse,
     ApplyLeavesResponse,
     LeaveHistoryResponse,
@@ -109,27 +107,39 @@ def createLeaves(
 # ----------------------- get leaves count --------------------------
 
 
-@router.get("/getLeavesCount", response_model=Union[LeavesCountResponse, MessageResponse])
+@router.get("/getLeavesCount", response_model=LeavesCountResponse)
 def getLeavesCount(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db)
 ): 
-    try: 
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        # print(checkExistance)
-        if not checkExistance:
-            return {
-                "message": "member does not exist"
-            }
+    try:
+        # Active means deleted is false. A null deleted flag is not an active record.
+        employees = (
+            db.query(nc_EmployeeDetails)
+            .filter(
+                nc_EmployeeDetails.user_id == current_user["member_id"],
+                nc_EmployeeDetails.deleted == False,
+            )
+            .limit(2)
+            .all()
+        )
+        if not employees:
+            raise HTTPException(
+                status_code=404,
+                detail="No active employee record exists for this user",
+            )
+        if len(employees) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Multiple active employee records exist for this user",
+            )
+
+        # Balance rows are stored under the login id, which is also the foreign key.
         leaves = (
             db.query(nc_leave_balance)
             .filter(nc_leave_balance.job_code == current_user["member_id"])
             .all()
         )
-        if not leaves:
-            return {
-                "message": "No leaves exist for member."
-            }
 
         serialized_leaves = [
             {
@@ -146,19 +156,17 @@ def getLeavesCount(
         return {
             "status": "success",
             "member_user_id": str(current_user["member_id"]),
-            "leavesDetails": serialized_leaves
+            "leavesDetails": serialized_leaves,
         }
-
-
-
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         db.rollback()
+        logger.exception("Leave balance retrieval failed")
         raise HTTPException(
             status_code=500,
-            detail=f"Error creating leaves: {str(e)}"
+            detail="Error retrieving leave balance",
         )
     
 

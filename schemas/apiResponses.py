@@ -39,11 +39,11 @@ class LeaveHistoryResponse(BaseModel):
 
 class LeaveBalanceItem(BaseModel):
     leave_balance_code: str
-    leave_type: str
-    leave_per_year: int
-    carry_forward: int
-    leave_used: int
-    status: int
+    leave_type: Optional[str] = None
+    leave_per_year: Optional[int] = None
+    carry_forward: Optional[int] = None
+    leave_used: Optional[int] = None
+    status: Optional[int] = None
 
 
 class LeavesCountResponse(BaseModel):
