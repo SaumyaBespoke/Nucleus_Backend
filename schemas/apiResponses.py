@@ -17,6 +17,26 @@ class ApplyLeavesResponse(BaseModel):
     leave_request_code: str
 
 
+class AssignedApprover(BaseModel):
+    user_id: str
+    firstName: Optional[str] = None
+    lastName: Optional[str] = None
+
+
+class LeaveHistoryItem(BaseModel):
+    leave_request_code: str
+    leave_type: Optional[str] = None
+    leave_count: Optional[int] = None
+    leave_comment: Optional[str] = None
+    status: Optional[int] = None
+    assigned_approver: Optional[AssignedApprover] = None
+
+
+class LeaveHistoryResponse(BaseModel):
+    status: str
+    leaveHistory: List[LeaveHistoryItem]
+
+
 class LeaveBalanceItem(BaseModel):
     leave_balance_code: str
     leave_type: str

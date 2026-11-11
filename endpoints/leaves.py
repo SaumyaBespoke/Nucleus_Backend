@@ -17,6 +17,7 @@ from schemas.apiResponses import (
     MessageResponse,
     CreateLeavesResponse,
     ApplyLeavesResponse,
+    LeaveHistoryResponse,
     LeavesCountResponse,
     UpdateLeavesResponse,
 )
@@ -230,7 +231,86 @@ def postApplyLeaves(
             status_code=500,
             detail="Error applying for leave",
         )
-    
+
+
+
+# ----------------- Leave history ---------------------
+@router.get("/getLeaveHistory", response_model=LeaveHistoryResponse)
+def getLeaveHistory(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        # Active means deleted is false. A null deleted flag is not an active record.
+        employees = (
+            db.query(nc_EmployeeDetails)
+            .filter(
+                nc_EmployeeDetails.user_id == current_user["member_id"],
+                nc_EmployeeDetails.deleted == False,
+            )
+            .limit(2)
+            .all()
+        )
+        if not employees:
+            raise HTTPException(
+                status_code=404,
+                detail="No active employee record exists for this user",
+            )
+        if len(employees) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Multiple active employee records exist for this user",
+            )
+        employee = employees[0]
+
+        rows = (
+            db.query(
+                nc_leave_request.leave_request_code.label("leave_request_code"),
+                nc_leave_request.leave_type.label("leave_type"),
+                nc_leave_request.leave_count.label("leave_count"),
+                nc_leave_request.leave_comment.label("leave_comment"),
+                nc_leave_request.status.label("status"),
+                nc_user.user_id.label("approver_user_id"),
+                nc_user.firstName.label("approver_first_name"),
+                nc_user.lastName.label("approver_last_name"),
+            )
+            .outerjoin(nc_user, nc_leave_request.approvedBy == nc_user.user_id)
+            .filter(nc_leave_request.job_code == employee.job_code)
+            .all()
+        )
+
+        leave_history = []
+        for row in rows:
+            assigned_approver = None
+            if row.approver_user_id is not None:
+                assigned_approver = {
+                    "user_id": str(row.approver_user_id),
+                    "firstName": row.approver_first_name,
+                    "lastName": row.approver_last_name,
+                }
+            leave_history.append({
+                "leave_request_code": str(row.leave_request_code),
+                "leave_type": row.leave_type,
+                "leave_count": row.leave_count,
+                "leave_comment": row.leave_comment,
+                "status": row.status,
+                "assigned_approver": assigned_approver,
+            })
+
+        return {
+            "status": "success",
+            "leaveHistory": leave_history,
+        }
+
+    except HTTPException:
+        raise
+    except Exception:
+        db.rollback()
+        logger.exception("Leave history retrieval failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Error retrieving leave history",
+        )
 
 
 
