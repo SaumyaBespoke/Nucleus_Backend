@@ -3,7 +3,29 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from database import init_db
-from endpoints import employeeDetails, user, job_posting,leaves, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip, client, project, jobDetails
+from endpoints import (
+    bankDetails,
+    client,
+    compensationDetails,
+    contactinfo,
+    education,
+    emergencyContact,
+    employeeDetails,
+    employeeDocument,
+    familyDetails,
+    identification,
+    job_posting,
+    jobDetails,
+    leaves,
+    nominee,
+    onlinePresence,
+    payslip,
+    previousEmployment,
+    profileCompleteness,
+    project,
+    referral,
+    user,
+)
 from error_handling import register_exception_handlers
 
 
@@ -36,3 +58,11 @@ app.include_router(project.router, prefix="/api/1.0", tags=["projects"])
 app.include_router(jobDetails.router, prefix="/api/1.0", tags=["jobCodeDetails"])
 app.include_router(leaves.router, prefix="/api/1.0", tags=["leaves"])
 app.include_router(payslip.router, prefix="/api/1.0", tags=["payslip"])
+app.include_router(identification.router, prefix="/api/1.0", tags=["identification"])
+app.include_router(onlinePresence.router, prefix="/api/1.0", tags=["onlinePresence"])
+app.include_router(emergencyContact.router, prefix="/api/1.0", tags=["emergencyContact"])
+app.include_router(education.router, prefix="/api/1.0", tags=["education"])
+app.include_router(previousEmployment.router, prefix="/api/1.0", tags=["previousEmployment"])
+app.include_router(nominee.router, prefix="/api/1.0", tags=["nominee"])
+app.include_router(employeeDocument.router, prefix="/api/1.0", tags=["employeeDocuments"])
+app.include_router(profileCompleteness.router, prefix="/api/1.0", tags=["profileCompleteness"])

@@ -48,7 +48,13 @@ def init_db():
     from models.jobDetails import nc_job_role
     from models.leaves import nc_leave_balance, nc_leave_request
     from models.payslip import nc_payslip
-    
+    from models.emergencyContact import nc_EmergencyContact
+    from models.education import nc_Education
+    from models.previousEmployment import nc_PreviousEmployment
+    from models.nominee import nc_Nominee
+    from models.employeeDocument import nc_EmployeeDocument
+    from models.profileChange import nc_ProfileChange
+
     # Create all tables
     Base.metadata.create_all(bind=engine)
     print("All database tables created successfully!")

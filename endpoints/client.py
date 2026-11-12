@@ -7,7 +7,6 @@ from fastapi.encoders import jsonable_encoder
 from typing import Optional
 import security
 from database import get_db
-from schemas.contactinfo import contactinfo
 from schemas.compensationDetails import compensationDetails
 from models.employeeDetails import nc_EmployeeDetails
 from models.bankDetails import nc_BankDetails

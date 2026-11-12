@@ -18,6 +18,8 @@ pydantic[email]==2.9.2
 
 # Utilities
 python-dotenv==1.0.1
+alembic==1.14.0
+pytest==8.3.4
 
 # Langchain
 langchain

@@ -35,7 +35,8 @@ class nc_CompensationDetails(Base):
     hra = Column(Integer)
     special_allowance = Column(Integer)
     bonus = Column(Integer)
-    pf = Column(Integer)
+
+    
     professional_tax = Column(Integer)
     tds = Column(Integer)
     net_pay = Column(Integer)  
