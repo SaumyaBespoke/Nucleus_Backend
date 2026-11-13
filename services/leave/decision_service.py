@@ -1,0 +1,709 @@
+"""Leave approval, rejection, and HR reversal of an approval.
+
+A decision runs in one savepoint. The caller owns the surrounding
+transaction. This module does not commit or roll that transaction back,
+and it does not insert ``nc_notification``.
+
+The conditional status update lets one decision win. A later approve or
+reject sees the persisted status and posts nothing. HR reversal applies
+only to an approved request. It appends ``hr_reverse`` and restores the
+original allocations. A rejection is not reopened.
+
+Usage, release, and restoration stay on the allocation's original bucket.
+``expiry_processed_at`` decides whether released or restored quantity
+expires instead of becoming available.
+"""
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from models.employeeDetails import nc_EmployeeDetails
+from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
+from models.leave_ledger import nc_leave_allocation
+from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox
+from models.leave_request import (
+    nc_leave_request,
+    nc_leave_request_action,
+    nc_leave_request_day,
+)
+from services.leave.identity import is_active_hr_reviewer
+from services.leave.ledger import LedgerPost, post_transaction
+
+_ZERO = Decimal("0.0000")
+_TEXT_LIMIT = 500
+_DECISIONS = frozenset({"approve", "reject"})
+_ACTORS = frozenset({"manager", "hr"})
+
+
+class DecisionError(ValueError):
+    """The decision was refused before it changed the request."""
+
+    status_code = 422
+
+
+class DecisionNotFound(DecisionError):
+    """The leave request does not exist."""
+
+    status_code = 404
+
+
+class DecisionForbidden(DecisionError):
+    """The actor cannot decide this request."""
+
+    status_code = 403
+
+
+class DecisionConflict(DecisionError):
+    """The request is not in the state this operation can change."""
+
+    status_code = 409
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionResult:
+    """The persisted request after a decision attempt.
+
+    ``applied`` is true only when this call changed the status. A false
+    result is the current row and means another decision already won.
+    """
+
+    leave_request_code: uuid.UUID
+    status: str
+    applied: bool
+    actor_kind: str | None
+    action_type: str | None
+    decided_at: datetime | None
+    leave_request_action_id: uuid.UUID | None
+
+
+def decide(
+    session: Session,
+    *,
+    leave_request_code: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+    decision: str,
+    comment: str | None = None,
+    reason: str | None = None,
+) -> DecisionResult:
+    """Approve or reject a pending request as the assigned manager or as HR.
+
+    ``actor_kind`` ``manager`` must be the snapshotted approver of a
+    manager-routed request. ``actor_kind`` ``hr`` must be an active
+    reviewer and may decide either route. A request that is no longer
+    pending is returned unchanged.
+    """
+
+    actor_kind = _actor_kind(actor_kind)
+    decision = _decision(decision)
+    actor_user_id = _uuid(actor_user_id, "actor_user_id")
+    request = _request(session, leave_request_code)
+    _authorize(session, request, actor_user_id, actor_kind)
+    stored_comment = _optional_text(comment, "comment")
+    if decision == "reject":
+        stored_reason = _required_text(reason, "reason")
+    else:
+        stored_reason = _optional_text(reason, "reason")
+    with session.begin_nested():
+        return _apply_pending(
+            session,
+            request=request,
+            actor_user_id=actor_user_id,
+            actor_kind=actor_kind,
+            decision=decision,
+            comment=stored_comment,
+            reason=stored_reason,
+        )
+
+
+def reverse_approval(
+    session: Session,
+    *,
+    leave_request_code: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    reason: str,
+) -> DecisionResult:
+    """Reverse an approval into a rejection.
+
+    The caller must be an active HR reviewer. The original approval action
+    stays. A request that is not approved is refused.
+    """
+
+    actor_user_id = _uuid(actor_user_id, "actor_user_id")
+    stored_reason = _required_text(reason, "reason")
+    request = _request(session, leave_request_code)
+    if not is_active_hr_reviewer(session, actor_user_id):
+        raise DecisionForbidden("an active HR reviewer is required")
+    with session.begin_nested():
+        return _apply_reversal(
+            session,
+            request=request,
+            actor_user_id=actor_user_id,
+            reason=stored_reason,
+        )
+
+
+def _apply_pending(
+    session: Session,
+    *,
+    request: nc_leave_request,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+    decision: str,
+    comment: str | None,
+    reason: str | None,
+) -> DecisionResult:
+    locked = _lock_request(session, request.leave_request_code)
+    if locked.status != "pending":
+        return _unchanged(locked)
+    new_status = "approved" if decision == "approve" else "rejected"
+    decided_at = _now()
+    if _claim(session, locked, expected="pending", status=new_status, decided_at=decided_at) == 0:
+        session.refresh(locked)
+        return _unchanged(locked)
+    session.refresh(locked)
+    if new_status == "rejected":
+        _unblock(session, locked)
+    action = _action(
+        session,
+        request=locked,
+        action_type=decision,
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+        comment=comment,
+        reason=reason,
+    )
+    _post_allocations(
+        session,
+        request=locked,
+        action=action,
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+        movement="usage" if decision == "approve" else "reservation_release",
+        reason=reason,
+    )
+    _outbox(
+        session,
+        request=locked,
+        action=action,
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    session.refresh(locked)
+    return _changed(locked, actor_kind=actor_kind, action=action)
+
+
+def _apply_reversal(
+    session: Session,
+    *,
+    request: nc_leave_request,
+    actor_user_id: uuid.UUID,
+    reason: str,
+) -> DecisionResult:
+    locked = _lock_request(session, request.leave_request_code)
+    if locked.status != "approved":
+        raise DecisionConflict("only an approved request can be reversed")
+    decided_at = _now()
+    if _claim(session, locked, expected="approved", status="rejected", decided_at=decided_at) == 0:
+        session.refresh(locked)
+        raise DecisionConflict("only an approved request can be reversed")
+    session.refresh(locked)
+    _unblock(session, locked)
+    action = _action(
+        session,
+        request=locked,
+        action_type="hr_reverse",
+        actor_user_id=actor_user_id,
+        actor_kind="hr",
+        comment=None,
+        reason=reason,
+    )
+    _post_allocations(
+        session,
+        request=locked,
+        action=action,
+        actor_user_id=actor_user_id,
+        actor_kind="hr",
+        movement="restoration",
+        reason=reason,
+    )
+    _outbox(
+        session,
+        request=locked,
+        action=action,
+        actor_user_id=actor_user_id,
+        actor_kind="hr",
+    )
+    session.refresh(locked)
+    return _changed(locked, actor_kind="hr", action=action)
+
+
+def _post_allocations(
+    session: Session,
+    *,
+    request: nc_leave_request,
+    action: nc_leave_request_action,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+    movement: str,
+    reason: str | None,
+) -> None:
+    days = {
+        day.leave_request_day_id: day
+        for day in session.scalars(
+            select(nc_leave_request_day).where(
+                nc_leave_request_day.leave_request_code == request.leave_request_code
+            )
+        ).all()
+    }
+    if not days:
+        raise DecisionError("leave request has no sessions")
+    allocations = list(
+        session.scalars(
+            select(nc_leave_allocation).where(
+                nc_leave_allocation.leave_request_day_id.in_(tuple(days)),
+                nc_leave_allocation.reservation_cycle == request.reservation_cycle,
+            )
+        ).all()
+    )
+    _require_session_coverage(days, allocations)
+    buckets = _lock_buckets(session, request, allocations)
+    ordered = sorted(
+        allocations,
+        key=lambda allocation: (
+            buckets[allocation.leave_balance_bucket_id].credit_date,
+            allocation.leave_balance_bucket_id,
+            days[allocation.leave_request_day_id].leave_date,
+            days[allocation.leave_request_day_id].session,
+            allocation.leave_allocation_id,
+        ),
+    )
+    for allocation in ordered:
+        bucket = buckets[allocation.leave_balance_bucket_id]
+        day = days[allocation.leave_request_day_id]
+        quantity = _quantity(allocation.quantity)
+        post_transaction(
+            session,
+            _movement(
+                movement,
+                quantity=quantity,
+                expired=_expired(bucket, quantity, movement),
+                bucket_id=bucket.leave_balance_bucket_id,
+                allocation_id=allocation.leave_allocation_id,
+                action_id=action.leave_request_action_id,
+                request_code=request.leave_request_code,
+                day_id=day.leave_request_day_id,
+                actor_user_id=actor_user_id,
+                actor_kind=actor_kind,
+                reason=reason,
+            ),
+        )
+
+
+def _movement(
+    movement: str,
+    *,
+    quantity: Decimal,
+    expired: Decimal,
+    bucket_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    action_id: uuid.UUID,
+    request_code: uuid.UUID,
+    day_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+    reason: str | None,
+) -> LedgerPost:
+    if movement == "usage":
+        return LedgerPost(
+            entry_type="usage",
+            idempotency_key=f"usage:{allocation_id}",
+            leave_balance_bucket_id=bucket_id,
+            actor_kind=actor_kind,
+            actor_user_id=actor_user_id,
+            reserved_delta=-quantity,
+            used_delta=quantity,
+            leave_allocation_id=allocation_id,
+            leave_request_action_id=action_id,
+            leave_request_code=request_code,
+            leave_request_day_id=day_id,
+            reason=reason,
+        )
+    if movement == "reservation_release":
+        return LedgerPost(
+            entry_type="reservation_release",
+            idempotency_key=f"release-reserved:{allocation_id}",
+            leave_balance_bucket_id=bucket_id,
+            actor_kind=actor_kind,
+            actor_user_id=actor_user_id,
+            reserved_delta=-quantity,
+            expired_delta=expired,
+            leave_allocation_id=allocation_id,
+            leave_request_action_id=action_id,
+            leave_request_code=request_code,
+            leave_request_day_id=day_id,
+            reason=reason,
+        )
+    return LedgerPost(
+        entry_type="restoration",
+        idempotency_key=f"restore-used:{allocation_id}",
+        leave_balance_bucket_id=bucket_id,
+        actor_kind=actor_kind,
+        actor_user_id=actor_user_id,
+        used_delta=-quantity,
+        expired_delta=expired,
+        leave_allocation_id=allocation_id,
+        leave_request_action_id=action_id,
+        leave_request_code=request_code,
+        leave_request_day_id=day_id,
+        reason=reason,
+    )
+
+
+def _require_session_coverage(
+    days: dict[uuid.UUID, nc_leave_request_day],
+    allocations: list[nc_leave_allocation],
+) -> None:
+    """Require each session's current-cycle allocations to sum to its quantity.
+
+    This runs before any ledger post. A missing session, a short total, or a
+    total above the session quantity is refused.
+    """
+
+    covered = {day_id: _ZERO for day_id in days}
+    count = {day_id: 0 for day_id in days}
+    for allocation in allocations:
+        day_id = allocation.leave_request_day_id
+        if day_id not in covered:
+            raise DecisionError("allocation does not belong to a request session")
+        count[day_id] += 1
+        covered[day_id] += _quantity(allocation.quantity)
+    for day_id, day in days.items():
+        if count[day_id] == 0:
+            raise DecisionError("a request session has no allocation")
+        if covered[day_id] != _quantity(day.quantity):
+            raise DecisionError("allocation quantities do not match the session")
+
+
+def _expired(bucket: nc_leave_balance_bucket, quantity: Decimal, movement: str) -> Decimal:
+    if movement == "usage" or bucket.expiry_processed_at is None:
+        return _ZERO
+    return quantity
+
+
+def _lock_buckets(
+    session: Session,
+    request: nc_leave_request,
+    allocations: list[nc_leave_allocation],
+) -> dict[uuid.UUID, nc_leave_balance_bucket]:
+    statement = (
+        select(nc_leave_balance)
+        .where(
+            nc_leave_balance.job_code == request.job_code,
+            nc_leave_balance.type_code == request.type_code,
+            nc_leave_balance.leave_year == request.leave_year,
+        )
+        .execution_options(populate_existing=True)
+    )
+    bucket_ids = {allocation.leave_balance_bucket_id for allocation in allocations}
+    bucket_statement = (
+        select(nc_leave_balance_bucket)
+        .where(nc_leave_balance_bucket.leave_balance_bucket_id.in_(bucket_ids))
+        .order_by(
+            nc_leave_balance_bucket.credit_date,
+            nc_leave_balance_bucket.leave_balance_bucket_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    if _postgresql(session):
+        statement = statement.with_for_update()
+        bucket_statement = bucket_statement.with_for_update()
+    balance = session.scalars(statement).one_or_none()
+    if balance is None:
+        raise DecisionError("leave balance does not exist")
+    buckets = list(session.scalars(bucket_statement).all())
+    if len(buckets) != len(bucket_ids):
+        raise DecisionError("reservation bucket does not exist")
+    if any(bucket.leave_balance_id != balance.leave_balance_id for bucket in buckets):
+        raise DecisionError("reservation bucket belongs to a different balance")
+    return {bucket.leave_balance_bucket_id: bucket for bucket in buckets}
+
+
+def _outbox(
+    session: Session,
+    *,
+    request: nc_leave_request,
+    action: nc_leave_request_action,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+) -> None:
+    employee = session.get(nc_EmployeeDetails, request.job_code)
+    if employee is None:
+        raise DecisionError("employee does not exist")
+    event_type, idempotency_key = _event(request, action)
+    recipients, reviewers = _recipients(session, request, employee, action)
+    payload = {
+        "leave_request_code": str(request.leave_request_code),
+        "job_code": str(request.job_code),
+        "user_id": str(employee.user_id),
+        "type_code": request.type_code,
+        "leave_year": request.leave_year,
+        "status": request.status,
+        "routed_to": request.routed_to,
+        "assigned_approver_user_id": None
+        if request.assigned_approver_user_id is None
+        else str(request.assigned_approver_user_id),
+        "actor_user_id": str(actor_user_id),
+        "actor_kind": actor_kind,
+        "action_type": action.action_type,
+        "leave_request_action_id": str(action.leave_request_action_id),
+        "recipient_user_ids": [str(value) for value in recipients],
+    }
+    if reviewers is not None:
+        payload["hr_reviewer_user_ids"] = [str(value) for value in reviewers]
+    session.add(
+        nc_leave_outbox(
+            event_type=event_type,
+            idempotency_key=idempotency_key,
+            job_code=request.job_code,
+            leave_request_code=request.leave_request_code,
+            payload=payload,
+            status="pending",
+        )
+    )
+    session.flush()
+
+
+def _event(
+    request: nc_leave_request, action: nc_leave_request_action
+) -> tuple[str, str]:
+    if action.action_type == "hr_reverse":
+        return (
+            "leave_hr_override",
+            f"leave_hr_override:{action.leave_request_action_id}",
+        )
+    if action.action_type == "approve":
+        return ("leave_approved", f"leave_approved:{request.leave_request_code}")
+    return ("leave_rejected", f"leave_rejected:{request.leave_request_code}")
+
+
+def _recipients(
+    session: Session,
+    request: nc_leave_request,
+    employee: nc_EmployeeDetails,
+    action: nc_leave_request_action,
+) -> tuple[tuple[uuid.UUID, ...], tuple[uuid.UUID, ...] | None]:
+    """Return recipient user ids and, when HR reviewers are notified, that list.
+
+    Approval notifies reviewers only when HR approves an HR-routed request.
+    Rejection notifies them whenever HR is the actor. Reversal notifies the
+    employee and the snapshotted manager.
+    """
+
+    if action.action_type == "hr_reverse":
+        values = [employee.user_id]
+        if request.assigned_approver_user_id is not None:
+            values.append(request.assigned_approver_user_id)
+        return _unique(*values), None
+    notify_reviewers = action.actor_kind == "hr" and (
+        action.action_type == "reject" or request.routed_to == "hr"
+    )
+    if not notify_reviewers:
+        return (employee.user_id,), None
+    reviewers = _active_reviewer_ids(session)
+    return _unique(employee.user_id, *reviewers), reviewers
+
+
+def _action(
+    session: Session,
+    *,
+    request: nc_leave_request,
+    action_type: str,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+    comment: str | None,
+    reason: str | None,
+) -> nc_leave_request_action:
+    action = nc_leave_request_action(
+        leave_request_code=request.leave_request_code,
+        action_type=action_type,
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+        comment=comment,
+        reason=reason,
+    )
+    session.add(action)
+    session.flush()
+    return action
+
+
+def _claim(
+    session: Session,
+    request: nc_leave_request,
+    *,
+    expected: str,
+    status: str,
+    decided_at: datetime,
+) -> int:
+    result = session.execute(
+        update(nc_leave_request)
+        .where(
+            nc_leave_request.leave_request_code == request.leave_request_code,
+            nc_leave_request.status == expected,
+        )
+        .values(status=status, decided_at=decided_at)
+        .execution_options(synchronize_session="fetch")
+    )
+    return result.rowcount
+
+
+def _unblock(session: Session, request: nc_leave_request) -> None:
+    session.execute(
+        update(nc_leave_request_day)
+        .where(nc_leave_request_day.leave_request_code == request.leave_request_code)
+        .values(blocks_calendar=False)
+        .execution_options(synchronize_session="fetch")
+    )
+
+
+def _authorize(
+    session: Session,
+    request: nc_leave_request,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+) -> None:
+    if actor_kind == "hr":
+        if not is_active_hr_reviewer(session, actor_user_id):
+            raise DecisionForbidden("an active HR reviewer is required")
+        return
+    if request.routed_to != "manager":
+        raise DecisionForbidden("a manager cannot decide a request routed to HR")
+    if request.assigned_approver_user_id != actor_user_id:
+        raise DecisionForbidden("actor is not the assigned approver")
+
+
+def _lock_request(session: Session, leave_request_code: uuid.UUID) -> nc_leave_request:
+    statement = (
+        select(nc_leave_request)
+        .where(nc_leave_request.leave_request_code == leave_request_code)
+        .execution_options(populate_existing=True)
+    )
+    if _postgresql(session):
+        statement = statement.with_for_update()
+    request = session.scalars(statement).one_or_none()
+    if request is None:
+        raise DecisionNotFound("leave request does not exist")
+    return request
+
+
+def _request(session: Session, leave_request_code: uuid.UUID) -> nc_leave_request:
+    if type(leave_request_code) is not uuid.UUID:
+        raise DecisionError("leave_request_code must be a UUID")
+    request = session.get(nc_leave_request, leave_request_code)
+    if request is None:
+        raise DecisionNotFound("leave request does not exist")
+    return request
+
+
+def _active_reviewer_ids(session: Session) -> tuple[uuid.UUID, ...]:
+    return tuple(
+        session.scalars(
+            select(nc_leave_hr_reviewer.user_id)
+            .where(nc_leave_hr_reviewer.is_active.is_(True))
+            .order_by(nc_leave_hr_reviewer.user_id)
+        ).all()
+    )
+
+
+def _changed(
+    request: nc_leave_request,
+    *,
+    actor_kind: str,
+    action: nc_leave_request_action,
+) -> DecisionResult:
+    return DecisionResult(
+        leave_request_code=request.leave_request_code,
+        status=request.status,
+        applied=True,
+        actor_kind=actor_kind,
+        action_type=action.action_type,
+        decided_at=request.decided_at,
+        leave_request_action_id=action.leave_request_action_id,
+    )
+
+
+def _unchanged(request: nc_leave_request) -> DecisionResult:
+    return DecisionResult(
+        leave_request_code=request.leave_request_code,
+        status=request.status,
+        applied=False,
+        actor_kind=None,
+        action_type=None,
+        decided_at=request.decided_at,
+        leave_request_action_id=None,
+    )
+
+
+def _actor_kind(value: object) -> str:
+    if type(value) is not str or value not in _ACTORS:
+        raise DecisionError("actor_kind must be manager or hr")
+    return value
+
+
+def _decision(value: object) -> str:
+    if type(value) is not str or value not in _DECISIONS:
+        raise DecisionError("decision must be approve or reject")
+    return value
+
+
+def _uuid(value: object, name: str) -> uuid.UUID:
+    if type(value) is not uuid.UUID:
+        raise DecisionError(f"{name} must be a UUID")
+    return value
+
+
+def _quantity(value: object) -> Decimal:
+    if type(value) is not Decimal or not value.is_finite() or value <= _ZERO:
+        raise DecisionError("allocation quantity must be a positive Decimal")
+    return value
+
+
+def _optional_text(value: object, label: str) -> str | None:
+    if value is None:
+        return None
+    if type(value) is not str:
+        raise DecisionError(f"{label} must be a string")
+    cleaned = value.strip()
+    if cleaned == "":
+        return None
+    if len(cleaned) > _TEXT_LIMIT:
+        raise DecisionError(f"{label} must be at most {_TEXT_LIMIT} characters")
+    return cleaned
+
+
+def _required_text(value: object, label: str) -> str:
+    cleaned = _optional_text(value, label)
+    if cleaned is None:
+        raise DecisionError(f"{label} is required")
+    return cleaned
+
+
+def _unique(*values: uuid.UUID) -> tuple[uuid.UUID, ...]:
+    ordered: list[uuid.UUID] = []
+    for value in values:
+        if value not in ordered:
+            ordered.append(value)
+    return tuple(ordered)
+
+
+def _postgresql(session: Session) -> bool:
+    return session.get_bind().dialect.name == "postgresql"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
