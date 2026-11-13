@@ -260,10 +260,6 @@ class nc_leave_cancellation(Base):
             "actor_kind IN ('employee', 'hr')",
             name="ck_nc_leave_cancellation_actor",
         ),
-        CheckConstraint(
-            "actor_kind = 'hr' OR is_after_start = false",
-            name="ck_nc_leave_cancellation_after_start",
-        ),
         Index(
             "ix_nc_leave_cancellation_request",
             "leave_request_code",

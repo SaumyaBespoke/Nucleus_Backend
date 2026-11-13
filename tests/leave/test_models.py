@@ -371,7 +371,7 @@ def test_check_constraints_cover_the_approved_predicates():
         if getattr(constraint, "name", None) == "ck_nc_leave_request_action_actor"
     )
     assert str(action_actor.sqltext) == "actor_kind IN ('employee', 'manager', 'hr')"
-    assert "actor_kind = 'hr' OR is_after_start = false" in _check_sql("nc_leave_cancellation")
+    assert "actor_kind IN ('employee', 'hr')" in _check_sql("nc_leave_cancellation")
     transaction = _check_sql("nc_leave_transaction")
     assert "actor_kind = 'system' AND actor_user_id IS NULL" in transaction
     assert "credited_delta <> 0" in transaction

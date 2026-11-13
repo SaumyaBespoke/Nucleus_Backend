@@ -1,8 +1,10 @@
-"""Leave request submission.
+"""Leave request submission and cancellation.
 
 A submission reserves balance and leaves used quantity unchanged. The
 request, its sessions, the reservation, the submit action, and the
-``leave_submitted`` outbox row are written in one savepoint. The caller
+``leave_submitted`` outbox row are written in one savepoint. Cancellation
+of the selected sessions, the ledger release or restoration, and the
+``leave_cancelled`` outbox row are written in one savepoint. The caller
 owns the transaction. This module does not commit or roll back that
 transaction, and it does not insert ``nc_notification``.
 
@@ -30,14 +32,18 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models.employeeDetails import nc_EmployeeDetails
+from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
+from models.leave_ledger import nc_leave_allocation
 from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.leave_request import (
+    nc_leave_cancellation,
+    nc_leave_cancellation_day,
     nc_leave_request,
     nc_leave_request_action,
     nc_leave_request_day,
@@ -48,6 +54,7 @@ from services.leave.balance_service import (
     InsufficientBalance,
     reserve_request,
 )
+from services.leave.ledger import LedgerPost, post_transaction
 from services.leave.calendar import (
     CalendarRuleError,
     assess_retroactive_window,
@@ -62,7 +69,9 @@ from services.leave.identity import (
 
 _TYPE_CODES = frozenset({"CL", "SL", "EL"})
 _ACTIVE_SESSION = "uq_nc_leave_request_day_active_session"
+_CANCELLATION_ONCE = "uq_nc_leave_cancellation_day_once"
 _TEXT_LIMIT = 500
+_ZERO = Decimal("0.0000")
 
 
 class RequestError(ValueError):
@@ -116,6 +125,29 @@ class SubmittedRequest:
     is_retroactive: bool
     is_hr_exception: bool
     sessions: tuple[SubmittedSession, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CancelledSession:
+    """One session released or restored by a cancellation."""
+
+    leave_request_day_id: uuid.UUID
+    leave_cancellation_day_id: uuid.UUID
+    leave_date: date
+    session: str
+    quantity: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class CancellationResult:
+    """The cancellation and the request status after it was recorded."""
+
+    leave_cancellation_id: uuid.UUID
+    leave_request_code: uuid.UUID
+    status: str
+    actor_kind: str
+    is_after_start: bool
+    sessions: tuple[CancelledSession, ...]
 
 
 def submit_request(
@@ -192,6 +224,77 @@ def submit_hr_exception(
         submitted_at=submitted_at,
         hr_exception_reason=exception_reason,
         hr_exception_by=reviewer_user_id,
+    )
+
+
+def cancel_request(
+    session: Session,
+    *,
+    leave_request_code: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    session_ids: list[uuid.UUID] | tuple[uuid.UUID, ...],
+    reason: str,
+    as_of: date | None = None,
+) -> CancellationResult:
+    """Cancel the caller's own pending or approved sessions.
+
+    Pending sessions release the original reservation. Approved sessions
+    restore used quantity on those allocations. An approved request can be
+    cancelled by the employee only before ``start_date``. A pending request
+    is not date-gated. The header becomes ``cancelled`` only when every
+    session of the request is cancelled.
+    """
+
+    selected = _session_ids(session_ids)
+    stored_reason = _text(reason, required=True, label="reason")
+    on = _as_of(as_of)
+    actor_user_id = _uuid(actor_user_id, "actor_user_id")
+    employee = resolve_active_employee(session, actor_user_id)
+    request = _request(session, leave_request_code)
+    if request.job_code != employee.job_code:
+        raise RequestForbidden("an employee can cancel only their own request")
+    return _perform(
+        session,
+        request=request,
+        actor_user_id=actor_user_id,
+        actor_kind="employee",
+        session_ids=selected,
+        reason=stored_reason,
+        on=on,
+    )
+
+
+def cancel_hr(
+    session: Session,
+    *,
+    leave_request_code: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    session_ids: list[uuid.UUID] | tuple[uuid.UUID, ...],
+    reason: str,
+    as_of: date | None = None,
+) -> CancellationResult:
+    """Cancel approved sessions as an active HR reviewer.
+
+    ``is_after_start`` is true when ``as_of`` falls on or after the request
+    start date. A manager assignment does not grant this path.
+    ``accessLevel`` is not read.
+    """
+
+    selected = _session_ids(session_ids)
+    stored_reason = _text(reason, required=True, label="reason")
+    on = _as_of(as_of)
+    actor_user_id = _uuid(actor_user_id, "actor_user_id")
+    if not is_active_hr_reviewer(session, actor_user_id):
+        raise RequestForbidden("an active HR reviewer is required")
+    request = _request(session, leave_request_code)
+    return _perform(
+        session,
+        request=request,
+        actor_user_id=actor_user_id,
+        actor_kind="hr",
+        session_ids=selected,
+        reason=stored_reason,
+        on=on,
     )
 
 
@@ -515,3 +618,539 @@ def _is_active_session_conflict(exc: IntegrityError) -> bool:
     if getattr(diagnostic, "constraint_name", None) == _ACTIVE_SESSION:
         return True
     return _ACTIVE_SESSION in str(original)
+
+
+def _perform(
+    session: Session,
+    *,
+    request: nc_leave_request,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+    session_ids: tuple[uuid.UUID, ...],
+    reason: str,
+    on: date,
+) -> CancellationResult:
+    try:
+        with session.begin_nested():
+            return _apply_cancellation(
+                session,
+                request=request,
+                actor_user_id=actor_user_id,
+                actor_kind=actor_kind,
+                session_ids=session_ids,
+                reason=reason,
+                on=on,
+            )
+    except IntegrityError as exc:
+        if _is_cancellation_once(exc):
+            raise RequestConflict("session is already cancelled") from exc
+        raise
+
+
+def _apply_cancellation(
+    session: Session,
+    *,
+    request: nc_leave_request,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+    session_ids: tuple[uuid.UUID, ...],
+    reason: str,
+    on: date,
+) -> CancellationResult:
+    locked = _lock_request(session, request.leave_request_code)
+    opening_status = locked.status
+    if opening_status not in ("pending", "approved"):
+        raise RequestConflict("only a pending or approved request can be cancelled")
+    after_start = on >= locked.start_date
+    if actor_kind == "employee" and opening_status == "approved" and after_start:
+        raise RequestForbidden(
+            "an employee cannot cancel approved leave on or after the start date"
+        )
+    if actor_kind == "hr" and opening_status != "approved":
+        raise RequestConflict("HR cancellation applies to an approved request")
+    is_after_start = after_start
+    days = _request_days(session, locked.leave_request_code)
+    selected = _selected_days(days, session_ids)
+    _require_open_sessions(session, selected)
+    allocations = _allocations(session, locked, selected)
+    _require_session_coverage(selected, allocations)
+    cancellation = nc_leave_cancellation(
+        leave_request_code=locked.leave_request_code,
+        requested_by_user_id=actor_user_id,
+        actor_kind=actor_kind,
+        reason=reason,
+        is_after_start=is_after_start,
+    )
+    session.add(cancellation)
+    session.flush()
+    cancellation_days = _cancellation_days(session, cancellation, selected)
+    _stop_blocking(session, selected)
+    if _every_session_cancelled(session, locked.leave_request_code):
+        _mark_cancelled(session, locked, opening_status)
+    buckets = _lock_buckets(session, locked, allocations)
+    _post_allocations(
+        session,
+        request=locked,
+        allocations=allocations,
+        days=selected,
+        cancellation_days=cancellation_days,
+        buckets=buckets,
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+        movement=(
+            "reservation_release" if opening_status == "pending" else "restoration"
+        ),
+        reason=reason,
+    )
+    _cancellation_outbox(
+        session,
+        request=locked,
+        cancellation=cancellation,
+        days=list(cancellation_days.values()),
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    session.refresh(locked)
+    return _cancellation_result(
+        locked, cancellation, cancellation_days, selected, actor_kind, is_after_start
+    )
+
+
+def _request(session: Session, leave_request_code: uuid.UUID) -> nc_leave_request:
+    if type(leave_request_code) is not uuid.UUID:
+        raise RequestError("leave_request_code must be a UUID")
+    request = session.get(nc_leave_request, leave_request_code)
+    if request is None:
+        raise RequestNotFound("leave request does not exist")
+    return request
+
+
+def _lock_request(session: Session, leave_request_code: uuid.UUID) -> nc_leave_request:
+    statement = (
+        select(nc_leave_request)
+        .where(nc_leave_request.leave_request_code == leave_request_code)
+        .execution_options(populate_existing=True)
+    )
+    if _postgresql(session):
+        statement = statement.with_for_update()
+    request = session.scalars(statement).one_or_none()
+    if request is None:
+        raise RequestNotFound("leave request does not exist")
+    return request
+
+
+def _request_days(
+    session: Session, leave_request_code: uuid.UUID
+) -> dict[uuid.UUID, nc_leave_request_day]:
+    rows = session.scalars(
+        select(nc_leave_request_day)
+        .where(nc_leave_request_day.leave_request_code == leave_request_code)
+        .execution_options(populate_existing=True)
+    ).all()
+    return {day.leave_request_day_id: day for day in rows}
+
+
+def _selected_days(
+    days: dict[uuid.UUID, nc_leave_request_day],
+    session_ids: tuple[uuid.UUID, ...],
+) -> dict[uuid.UUID, nc_leave_request_day]:
+    selected: dict[uuid.UUID, nc_leave_request_day] = {}
+    for day_id in session_ids:
+        day = days.get(day_id)
+        if day is None:
+            raise RequestError("session does not belong to this request")
+        selected[day_id] = day
+    return selected
+
+
+def _require_open_sessions(
+    session: Session, days: dict[uuid.UUID, nc_leave_request_day]
+) -> None:
+    existing = set(
+        session.scalars(
+            select(nc_leave_cancellation_day.leave_request_day_id).where(
+                nc_leave_cancellation_day.leave_request_day_id.in_(tuple(days))
+            )
+        ).all()
+    )
+    for day_id, day in days.items():
+        if day_id in existing or day.blocks_calendar is not True:
+            raise RequestConflict("session is already cancelled")
+
+
+def _allocations(
+    session: Session,
+    request: nc_leave_request,
+    days: dict[uuid.UUID, nc_leave_request_day],
+) -> list[nc_leave_allocation]:
+    return list(
+        session.scalars(
+            select(nc_leave_allocation).where(
+                nc_leave_allocation.leave_request_day_id.in_(tuple(days)),
+                nc_leave_allocation.reservation_cycle == request.reservation_cycle,
+            )
+        ).all()
+    )
+
+
+def _require_session_coverage(
+    days: dict[uuid.UUID, nc_leave_request_day],
+    allocations: list[nc_leave_allocation],
+) -> None:
+    """Require each selected session's current-cycle allocations to sum to its quantity.
+
+    This runs before the cancellation rows and before any ledger post.
+    """
+
+    covered = {day_id: _ZERO for day_id in days}
+    count = {day_id: 0 for day_id in days}
+    for allocation in allocations:
+        day_id = allocation.leave_request_day_id
+        if day_id not in covered:
+            raise RequestError("allocation does not belong to a selected session")
+        count[day_id] += 1
+        covered[day_id] += _quantity(allocation.quantity)
+    for day_id, day in days.items():
+        if count[day_id] == 0:
+            raise RequestError("a request session has no allocation")
+        if covered[day_id] != _quantity(day.quantity):
+            raise RequestError("allocation quantities do not match the session")
+
+
+def _cancellation_days(
+    session: Session,
+    cancellation: nc_leave_cancellation,
+    days: dict[uuid.UUID, nc_leave_request_day],
+) -> dict[uuid.UUID, nc_leave_cancellation_day]:
+    stored: dict[uuid.UUID, nc_leave_cancellation_day] = {}
+    for day in sorted(days.values(), key=lambda item: (item.leave_date, item.session)):
+        row = nc_leave_cancellation_day(
+            leave_cancellation_id=cancellation.leave_cancellation_id,
+            leave_request_day_id=day.leave_request_day_id,
+            quantity=day.quantity,
+        )
+        session.add(row)
+        stored[day.leave_request_day_id] = row
+    session.flush()
+    return stored
+
+
+def _stop_blocking(session: Session, days: dict[uuid.UUID, nc_leave_request_day]) -> None:
+    session.execute(
+        update(nc_leave_request_day)
+        .where(nc_leave_request_day.leave_request_day_id.in_(tuple(days)))
+        .values(blocks_calendar=False)
+        .execution_options(synchronize_session="fetch")
+    )
+
+
+def _every_session_cancelled(session: Session, leave_request_code: uuid.UUID) -> bool:
+    blocking = session.scalars(
+        select(nc_leave_request_day.leave_request_day_id)
+        .where(
+            nc_leave_request_day.leave_request_code == leave_request_code,
+            nc_leave_request_day.blocks_calendar.is_(True),
+        )
+        .limit(1)
+    ).first()
+    return blocking is None
+
+
+def _mark_cancelled(
+    session: Session, request: nc_leave_request, expected: str
+) -> None:
+    result = session.execute(
+        update(nc_leave_request)
+        .where(
+            nc_leave_request.leave_request_code == request.leave_request_code,
+            nc_leave_request.status == expected,
+        )
+        .values(status="cancelled")
+        .execution_options(synchronize_session="fetch")
+    )
+    if result.rowcount != 1:
+        raise RequestConflict("leave request status changed")
+    session.refresh(request)
+
+
+def _lock_buckets(
+    session: Session,
+    request: nc_leave_request,
+    allocations: list[nc_leave_allocation],
+) -> dict[uuid.UUID, nc_leave_balance_bucket]:
+    statement = (
+        select(nc_leave_balance)
+        .where(
+            nc_leave_balance.job_code == request.job_code,
+            nc_leave_balance.type_code == request.type_code,
+            nc_leave_balance.leave_year == request.leave_year,
+        )
+        .execution_options(populate_existing=True)
+    )
+    bucket_ids = {allocation.leave_balance_bucket_id for allocation in allocations}
+    bucket_statement = (
+        select(nc_leave_balance_bucket)
+        .where(nc_leave_balance_bucket.leave_balance_bucket_id.in_(bucket_ids))
+        .order_by(
+            nc_leave_balance_bucket.credit_date,
+            nc_leave_balance_bucket.leave_balance_bucket_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    if _postgresql(session):
+        statement = statement.with_for_update()
+        bucket_statement = bucket_statement.with_for_update()
+    balance = session.scalars(statement).one_or_none()
+    if balance is None:
+        raise RequestError("leave balance does not exist")
+    buckets = list(session.scalars(bucket_statement).all())
+    if len(buckets) != len(bucket_ids):
+        raise RequestError("reservation bucket does not exist")
+    if any(bucket.leave_balance_id != balance.leave_balance_id for bucket in buckets):
+        raise RequestError("reservation bucket belongs to a different balance")
+    return {bucket.leave_balance_bucket_id: bucket for bucket in buckets}
+
+
+def _post_allocations(
+    session: Session,
+    *,
+    request: nc_leave_request,
+    allocations: list[nc_leave_allocation],
+    days: dict[uuid.UUID, nc_leave_request_day],
+    cancellation_days: dict[uuid.UUID, nc_leave_cancellation_day],
+    buckets: dict[uuid.UUID, nc_leave_balance_bucket],
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+    movement: str,
+    reason: str,
+) -> None:
+    ordered = sorted(
+        allocations,
+        key=lambda allocation: (
+            buckets[allocation.leave_balance_bucket_id].credit_date,
+            allocation.leave_balance_bucket_id,
+            days[allocation.leave_request_day_id].leave_date,
+            days[allocation.leave_request_day_id].session,
+            allocation.leave_allocation_id,
+        ),
+    )
+    for allocation in ordered:
+        bucket = buckets[allocation.leave_balance_bucket_id]
+        day = days[allocation.leave_request_day_id]
+        cancellation_day = cancellation_days[day.leave_request_day_id]
+        quantity = _quantity(allocation.quantity)
+        post_transaction(
+            session,
+            _movement(
+                movement,
+                quantity=quantity,
+                expired=_expired(bucket, quantity),
+                bucket_id=bucket.leave_balance_bucket_id,
+                allocation_id=allocation.leave_allocation_id,
+                cancellation_id=cancellation_day.leave_cancellation_id,
+                cancellation_day_id=cancellation_day.leave_cancellation_day_id,
+                request_code=request.leave_request_code,
+                day_id=day.leave_request_day_id,
+                actor_user_id=actor_user_id,
+                actor_kind=actor_kind,
+                reason=reason,
+            ),
+        )
+
+
+def _movement(
+    movement: str,
+    *,
+    quantity: Decimal,
+    expired: Decimal,
+    bucket_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    cancellation_id: uuid.UUID,
+    cancellation_day_id: uuid.UUID,
+    request_code: uuid.UUID,
+    day_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+    reason: str,
+) -> LedgerPost:
+    """Build the release or restoration for one original allocation.
+
+    The key names the cancellation and the allocation. A repeat of this
+    cancellation therefore cannot post the movement again. The cancellation
+    day unique key is what stops a second cancellation of the same session.
+    """
+
+    if movement == "reservation_release":
+        return LedgerPost(
+            entry_type="reservation_release",
+            idempotency_key=f"release-reserved:{cancellation_id}:{allocation_id}",
+            leave_balance_bucket_id=bucket_id,
+            actor_kind=actor_kind,
+            actor_user_id=actor_user_id,
+            reserved_delta=-quantity,
+            expired_delta=expired,
+            reason=reason,
+            leave_allocation_id=allocation_id,
+            leave_request_code=request_code,
+            leave_request_day_id=day_id,
+            leave_cancellation_id=cancellation_id,
+            leave_cancellation_day_id=cancellation_day_id,
+        )
+    return LedgerPost(
+        entry_type="restoration",
+        idempotency_key=f"restore-used:{cancellation_id}:{allocation_id}",
+        leave_balance_bucket_id=bucket_id,
+        actor_kind=actor_kind,
+        actor_user_id=actor_user_id,
+        used_delta=-quantity,
+        expired_delta=expired,
+        reason=reason,
+        leave_allocation_id=allocation_id,
+        leave_request_code=request_code,
+        leave_request_day_id=day_id,
+        leave_cancellation_id=cancellation_id,
+        leave_cancellation_day_id=cancellation_day_id,
+    )
+
+
+def _expired(bucket: nc_leave_balance_bucket, quantity: Decimal) -> Decimal:
+    if bucket.expiry_processed_at is None:
+        return _ZERO
+    return quantity
+
+
+def _cancellation_outbox(
+    session: Session,
+    *,
+    request: nc_leave_request,
+    cancellation: nc_leave_cancellation,
+    days: list[nc_leave_cancellation_day],
+    actor_user_id: uuid.UUID,
+    actor_kind: str,
+) -> None:
+    employee = session.get(nc_EmployeeDetails, request.job_code)
+    if employee is None:
+        raise RequestError("employee does not exist")
+    recipients, reviewers = _cancellation_recipients(session, request, employee)
+    payload = {
+        "leave_request_code": str(request.leave_request_code),
+        "leave_cancellation_id": str(cancellation.leave_cancellation_id),
+        "job_code": str(request.job_code),
+        "user_id": str(employee.user_id),
+        "type_code": request.type_code,
+        "leave_year": request.leave_year,
+        "status": request.status,
+        "routed_to": request.routed_to,
+        "assigned_approver_user_id": None
+        if request.assigned_approver_user_id is None
+        else str(request.assigned_approver_user_id),
+        "actor_user_id": str(actor_user_id),
+        "actor_kind": actor_kind,
+        "is_after_start": cancellation.is_after_start,
+        "session_ids": [str(day.leave_request_day_id) for day in days],
+        "recipient_user_ids": [str(value) for value in recipients],
+    }
+    if reviewers is not None:
+        payload["hr_reviewer_user_ids"] = [str(value) for value in reviewers]
+    session.add(
+        nc_leave_outbox(
+            event_type="leave_cancelled",
+            idempotency_key=f"leave_cancelled:{cancellation.leave_cancellation_id}",
+            job_code=request.job_code,
+            leave_request_code=request.leave_request_code,
+            leave_cancellation_id=cancellation.leave_cancellation_id,
+            payload=payload,
+            status="pending",
+        )
+    )
+    session.flush()
+
+
+def _cancellation_recipients(
+    session: Session,
+    request: nc_leave_request,
+    employee: nc_EmployeeDetails,
+) -> tuple[tuple[uuid.UUID, ...], tuple[uuid.UUID, ...] | None]:
+    """Notify the employee and either the snapshotted manager or active reviewers."""
+
+    if request.routed_to == "hr":
+        reviewers = _active_reviewer_ids(session)
+        return _unique(employee.user_id, *reviewers), reviewers
+    if request.assigned_approver_user_id is None:
+        return (employee.user_id,), None
+    return _unique(employee.user_id, request.assigned_approver_user_id), None
+
+
+def _cancellation_result(
+    request: nc_leave_request,
+    cancellation: nc_leave_cancellation,
+    cancellation_days: dict[uuid.UUID, nc_leave_cancellation_day],
+    days: dict[uuid.UUID, nc_leave_request_day],
+    actor_kind: str,
+    is_after_start: bool,
+) -> CancellationResult:
+    ordered = sorted(days.values(), key=lambda day: (day.leave_date, day.session))
+    return CancellationResult(
+        leave_cancellation_id=cancellation.leave_cancellation_id,
+        leave_request_code=request.leave_request_code,
+        status=request.status,
+        actor_kind=actor_kind,
+        is_after_start=is_after_start,
+        sessions=tuple(
+            CancelledSession(
+                leave_request_day_id=day.leave_request_day_id,
+                leave_cancellation_day_id=cancellation_days[
+                    day.leave_request_day_id
+                ].leave_cancellation_day_id,
+                leave_date=day.leave_date,
+                session=day.session,
+                quantity=day.quantity,
+            )
+            for day in ordered
+        ),
+    )
+
+
+def _session_ids(values: object) -> tuple[uuid.UUID, ...]:
+    if type(values) not in (list, tuple) or len(values) == 0:
+        raise RequestError("at least one session is required")
+    selected: list[uuid.UUID] = []
+    for value in values:
+        if type(value) is not uuid.UUID:
+            raise RequestError("session id must be a UUID")
+        if value in selected:
+            raise RequestError("session id is duplicated")
+        selected.append(value)
+    return tuple(selected)
+
+
+def _as_of(value: date | None) -> date:
+    if value is None:
+        return datetime.now(timezone.utc).date()
+    if type(value) is not date:
+        raise RequestError("as_of must be a date")
+    return value
+
+
+def _uuid(value: object, name: str) -> uuid.UUID:
+    if type(value) is not uuid.UUID:
+        raise RequestError(f"{name} must be a UUID")
+    return value
+
+
+def _quantity(value: object) -> Decimal:
+    if type(value) is not Decimal or not value.is_finite() or value <= _ZERO:
+        raise RequestError("allocation quantity must be a positive Decimal")
+    return value
+
+
+def _postgresql(session: Session) -> bool:
+    return session.get_bind().dialect.name == "postgresql"
+
+
+def _is_cancellation_once(exc: IntegrityError) -> bool:
+    original = exc.orig
+    diagnostic = getattr(original, "diag", None)
+    if getattr(diagnostic, "constraint_name", None) == _CANCELLATION_ONCE:
+        return True
+    return _CANCELLATION_ONCE in str(original)
