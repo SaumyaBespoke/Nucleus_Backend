@@ -12,6 +12,11 @@ original allocations. A rejection is not reopened.
 Usage, release, and restoration stay on the allocation's original bucket.
 ``expiry_processed_at`` decides whether released or restored quantity
 expires instead of becoming available.
+
+An HR decision or reversal locks the acting reviewer's membership row and
+reads ``is_active`` again after that lock, before the leave request is
+locked. The lock stays until the caller commits. A manager decision does
+not take it.
 """
 
 import uuid
@@ -31,7 +36,6 @@ from models.leave_request import (
     nc_leave_request_action,
     nc_leave_request_day,
 )
-from services.leave.identity import is_active_hr_reviewer
 from services.leave.ledger import LedgerPost, post_transaction
 
 _ZERO = Decimal("0.0000")
@@ -137,8 +141,7 @@ def reverse_approval(
     actor_user_id = _uuid(actor_user_id, "actor_user_id")
     stored_reason = _required_text(reason, "reason")
     request = _request(session, leave_request_code)
-    if not is_active_hr_reviewer(session, actor_user_id):
-        raise DecisionForbidden("an active HR reviewer is required")
+    _lock_active_reviewer(session, actor_user_id)
     with session.begin_nested():
         return _apply_reversal(
             session,
@@ -578,8 +581,7 @@ def _authorize(
     actor_kind: str,
 ) -> None:
     if actor_kind == "hr":
-        if not is_active_hr_reviewer(session, actor_user_id):
-            raise DecisionForbidden("an active HR reviewer is required")
+        _lock_active_reviewer(session, actor_user_id)
         return
     if request.routed_to != "manager":
         raise DecisionForbidden("a manager cannot decide a request routed to HR")
@@ -659,6 +661,27 @@ def _decision(value: object) -> str:
     if type(value) is not str or value not in _DECISIONS:
         raise DecisionError("decision must be approve or reject")
     return value
+
+
+def _lock_active_reviewer(session: Session, user_id: uuid.UUID) -> uuid.UUID:
+    """Lock one membership row and accept only an active reviewer.
+
+    The row lock is held until the caller commits. This function does not
+    lock any other reviewer row or the leave request.
+    """
+
+    user_id = _uuid(user_id, "actor_user_id")
+    statement = (
+        select(nc_leave_hr_reviewer)
+        .where(nc_leave_hr_reviewer.user_id == user_id)
+        .execution_options(populate_existing=True)
+    )
+    if _postgresql(session):
+        statement = statement.with_for_update()
+    row = session.scalars(statement).one_or_none()
+    if row is None or row.is_active is not True:
+        raise DecisionForbidden("an active HR reviewer is required")
+    return user_id
 
 
 def _uuid(value: object, name: str) -> uuid.UUID:

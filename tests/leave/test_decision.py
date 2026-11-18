@@ -35,6 +35,7 @@ from models.leave_request import (
 )
 from models.user import nc_user
 from services.leave.accrual_service import allocate_upfront
+from services.leave.policy_service import deactivate_hr_reviewer
 from services.leave.decision_service import (
     DecisionConflict,
     DecisionError,
@@ -1004,6 +1005,141 @@ def test_concurrent_decisions_post_one_usage(postgres_engine):
         _delete_seed(postgres_engine, identity)
 
 
+def test_deactivated_reviewer_cannot_decide_after_the_lock(postgres_engine):
+    _prepare_decision_tables(postgres_engine)
+    identity = _seed_hr_pending(postgres_engine)
+    try:
+        lock_row, error = _race_deactivated_reviewer(
+            postgres_engine,
+            identity,
+            lambda session: decide(
+                session,
+                leave_request_code=identity["request_code"],
+                actor_user_id=identity["other_id"],
+                actor_kind="hr",
+                decision="approve",
+            ),
+            DecisionForbidden,
+        )
+        _assert_reviewer_wait(lock_row)
+        assert error.status_code == 403
+        session, connection = _connected(postgres_engine)
+        try:
+            stored = session.get(nc_leave_request, identity["request_code"])
+            assert stored.status == "pending"
+            assert _movements(session, identity["job_code"], "usage") == []
+            assert _events(session, identity["job_code"], "leave_approved") == []
+            assert _events(session, identity["job_code"], "leave_rejected") == []
+            assert _actions(session, identity["request_code"], "approve") == []
+            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
+            assert other.is_active is False
+        finally:
+            session.close()
+            connection.close()
+    finally:
+        _delete_seed(postgres_engine, identity)
+
+
+def test_deactivated_reviewer_cannot_reverse_after_the_lock(postgres_engine):
+    _prepare_decision_tables(postgres_engine)
+    identity = _seed_hr_approved(postgres_engine)
+    try:
+        lock_row, error = _race_deactivated_reviewer(
+            postgres_engine,
+            identity,
+            lambda session: reverse_approval(
+                session,
+                leave_request_code=identity["request_code"],
+                actor_user_id=identity["other_id"],
+                reason="approval was recorded in error",
+            ),
+            DecisionForbidden,
+        )
+        _assert_reviewer_wait(lock_row)
+        assert error.status_code == 403
+        session, connection = _connected(postgres_engine)
+        try:
+            stored = session.get(nc_leave_request, identity["request_code"])
+            assert stored.status == "approved"
+            assert _movements(session, identity["job_code"], "restoration") == []
+            assert _events(session, identity["job_code"], "leave_hr_override") == []
+            assert _actions(session, identity["request_code"], "hr_reverse") == []
+            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
+            assert other.is_active is False
+        finally:
+            session.close()
+            connection.close()
+    finally:
+        _delete_seed(postgres_engine, identity)
+
+
+def _prepare_decision_tables(engine) -> None:
+    with engine.begin() as connection:
+        assert connection.execute(text("SELECT current_database()")).scalar_one() == (
+            "nucleus_alembic_scratch"
+        )
+        for model in (
+            nc_leave_outbox,
+            nc_notification,
+            nc_leave_hr_reviewer,
+            nc_company_holiday,
+        ):
+            model.__table__.create(connection, checkfirst=True)
+
+
+def _seed_hr_pending(engine) -> dict:
+    return _seed_hr_request(engine, approve=False)
+
+
+def _seed_hr_approved(engine) -> dict:
+    return _seed_hr_request(engine, approve=True)
+
+
+def _seed_hr_request(engine, *, approve: bool) -> dict:
+    session, connection = _connected(engine)
+    try:
+        policy = _policy(session)
+        employee = _employee(session)
+        manager = _user(session)
+        actor = _reviewer(session)
+        other = _reviewer(session)
+        _credit(session, employee)
+        submitted = _submit(session, employee, manager)
+        if approve:
+            decide(
+                session,
+                leave_request_code=submitted.leave_request_code,
+                actor_user_id=manager.user_id,
+                actor_kind="manager",
+                decision="approve",
+            )
+        identity = {
+            "job_code": employee.job_code,
+            "actor_id": actor.user_id,
+            "other_id": other.user_id,
+            "manager_id": manager.user_id,
+            "user_ids": (
+                employee.user_id,
+                manager.user_id,
+                actor.user_id,
+                other.user_id,
+            ),
+            "policy_id": policy.leave_policy_id,
+            "request_code": submitted.leave_request_code,
+            "allocation_ids": [
+                row.leave_allocation_id for row in _allocations(session, employee.job_code)
+            ],
+        }
+        session.commit()
+        return identity
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+        connection.close()
+
+
 def _await_request_lock(engine) -> tuple:
     """Poll until the second decision is blocked on the open request-row lock.
 
@@ -1162,6 +1298,11 @@ def _delete_seed(engine, identity: dict) -> None:
             )
         )
         session.execute(delete(nc_EmployeeDetails).where(nc_EmployeeDetails.job_code == job))
+        session.execute(
+            delete(nc_leave_hr_reviewer).where(
+                nc_leave_hr_reviewer.user_id.in_(identity["user_ids"])
+            )
+        )
         session.execute(delete(nc_user).where(nc_user.user_id.in_(identity["user_ids"])))
         session.commit()
     except Exception:
@@ -1169,4 +1310,144 @@ def _delete_seed(engine, identity: dict) -> None:
         raise
     finally:
         session.close()
+        connection.close()
+
+
+def _assert_reviewer_wait(lock_row) -> None:
+    assert lock_row[1] == "Lock"
+    assert lock_row[2] == "transactionid"
+    assert lock_row[3] == "transactionid"
+    assert lock_row[4] == "ShareLock"
+    assert lock_row[5] == "nc_leave_hr_reviewer"
+
+
+def _race_deactivated_reviewer(engine, identity: dict, operation, forbidden):
+    """Deactivate ``other_id`` and run ``operation`` while that lock is held.
+
+    The lock row is observed before the holder commits, so the operation is
+    still waiting on the reviewer row.
+    """
+
+    holder_ready = threading.Event()
+    waiter_starting = threading.Event()
+    release_holder = threading.Event()
+    errors: list[BaseException] = []
+    caught: list[BaseException] = []
+
+    def _hold() -> None:
+        session, connection = _connected(engine)
+        try:
+            deactivate_hr_reviewer(
+                session,
+                actor_user_id=identity["actor_id"],
+                user_id=identity["other_id"],
+            )
+            holder_ready.set()
+            if not release_holder.wait(15):
+                raise TimeoutError("the holding deactivation was not released")
+            session.commit()
+        except Exception as exc:
+            errors.append(exc)
+            session.rollback()
+            holder_ready.set()
+        finally:
+            session.close()
+            connection.close()
+
+    def _wait() -> None:
+        if not holder_ready.wait(15):
+            errors.append(TimeoutError("the holding deactivation did not become ready"))
+            return
+        session, connection = _connected(engine)
+        waiter_starting.set()
+        try:
+            operation(session)
+            session.commit()
+            errors.append(AssertionError("the deactivated reviewer completed the operation"))
+        except forbidden as exc:
+            caught.append(exc)
+            session.rollback()
+        except Exception as exc:
+            errors.append(exc)
+            session.rollback()
+        finally:
+            session.close()
+            connection.close()
+
+    holder = threading.Thread(target=_hold)
+    waiter = threading.Thread(target=_wait)
+    try:
+        holder.start()
+        assert holder_ready.wait(15)
+        waiter.start()
+        assert waiter_starting.wait(15)
+        lock_row = _await_reviewer_lock(engine)
+        release_holder.set()
+        holder.join(20)
+        waiter.join(20)
+        assert not holder.is_alive()
+        assert not waiter.is_alive()
+        assert errors == []
+        assert len(caught) == 1
+        return lock_row, caught[0]
+    finally:
+        release_holder.set()
+        holder.join(5)
+        waiter.join(5)
+
+
+def _await_reviewer_lock(engine) -> tuple:
+    connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        current = connection.execute(text("SELECT current_database()")).scalar_one()
+        if current != "nucleus_alembic_scratch":
+            pytest.fail(f"Refusing database {current!r}.", pytrace=False)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            rows = connection.execute(
+                text(
+                    """
+                    SELECT DISTINCT blocked.pid,
+                           blocked.wait_event_type,
+                           blocked.wait_event,
+                           waiting_lock.locktype,
+                           waiting_lock.mode,
+                           relation.relname
+                    FROM pg_stat_activity AS blocked
+                    JOIN pg_locks AS waiting_lock
+                      ON waiting_lock.pid = blocked.pid
+                     AND NOT waiting_lock.granted
+                     AND waiting_lock.locktype = 'transactionid'
+                     AND waiting_lock.mode = 'ShareLock'
+                    JOIN pg_locks AS held_lock
+                      ON held_lock.locktype = 'transactionid'
+                     AND held_lock.transactionid = waiting_lock.transactionid
+                     AND held_lock.granted
+                     AND held_lock.mode = 'ExclusiveLock'
+                     AND held_lock.pid <> blocked.pid
+                    JOIN pg_locks AS holder_row
+                      ON holder_row.pid = held_lock.pid
+                     AND holder_row.granted
+                     AND holder_row.locktype = 'relation'
+                     AND holder_row.mode = 'RowShareLock'
+                    JOIN pg_class AS relation ON relation.oid = holder_row.relation
+                    JOIN pg_namespace AS namespace
+                      ON namespace.oid = relation.relnamespace
+                    WHERE blocked.datname = current_database()
+                      AND blocked.wait_event_type = 'Lock'
+                      AND blocked.wait_event = 'transactionid'
+                      AND namespace.nspname = 'leave_ledger_it'
+                      AND relation.relname = 'nc_leave_hr_reviewer'
+                      AND blocked.query LIKE 'SELECT leave_ledger_it.nc_leave_hr_reviewer.%'
+                    """
+                )
+            ).all()
+            if rows:
+                return rows[0]
+            time.sleep(0.02)
+        pytest.fail(
+            "HR mutation did not wait on the open nc_leave_hr_reviewer row lock",
+            pytrace=False,
+        )
+    finally:
         connection.close()

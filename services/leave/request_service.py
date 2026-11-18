@@ -25,6 +25,11 @@ an active reviewer, ``hr_exception_by``, and ``hr_exception_reason``. A
 second submission of the same active session conflicts. Replaying the
 reservation for an existing request is the balance service, which returns
 the cycle-1 rows and does not post them again.
+
+HR exception and HR cancellation lock the acting reviewer's membership
+row and read ``is_active`` again after that lock, before a leave request
+is locked. The lock stays until the caller commits. Manager and employee
+paths do not take it. ``accessLevel`` is not read.
 """
 
 import uuid
@@ -62,7 +67,6 @@ from services.leave.calendar import (
     total_quantity,
 )
 from services.leave.identity import (
-    is_active_hr_reviewer,
     resolve_active_employee,
     resolve_reporting_manager,
 )
@@ -201,10 +205,11 @@ def submit_hr_exception(
 
     The caller must be an active HR reviewer. A gap inside the window is
     refused so the employee submission path remains the one that stores it.
+    The reviewer row is locked and ``is_active`` is read again before this
+    function reads the employee or reserves balance.
     """
 
-    if not is_active_hr_reviewer(session, reviewer_user_id):
-        raise RequestForbidden("an active HR reviewer is required")
+    reviewer_user_id = _lock_active_reviewer(session, reviewer_user_id)
     employee = _employee_by_job_code(session, job_code)
     exception_reason = _text(
         hr_exception_reason,
@@ -277,15 +282,14 @@ def cancel_hr(
 
     ``is_after_start`` is true when ``as_of`` falls on or after the request
     start date. A manager assignment does not grant this path.
-    ``accessLevel`` is not read.
+    ``accessLevel`` is not read. The reviewer row is locked and
+    ``is_active`` is read again before the request row is locked.
     """
 
     selected = _session_ids(session_ids)
     stored_reason = _text(reason, required=True, label="reason")
     on = _as_of(as_of)
-    actor_user_id = _uuid(actor_user_id, "actor_user_id")
-    if not is_active_hr_reviewer(session, actor_user_id):
-        raise RequestForbidden("an active HR reviewer is required")
+    actor_user_id = _lock_active_reviewer(session, actor_user_id)
     request = _request(session, leave_request_code)
     return _perform(
         session,
@@ -1130,6 +1134,27 @@ def _as_of(value: date | None) -> date:
     if type(value) is not date:
         raise RequestError("as_of must be a date")
     return value
+
+
+def _lock_active_reviewer(session: Session, user_id: uuid.UUID) -> uuid.UUID:
+    """Lock one membership row and accept only an active reviewer.
+
+    The row lock is held until the caller commits. This function does not
+    lock any other reviewer row or the leave request.
+    """
+
+    user_id = _uuid(user_id, "actor_user_id")
+    statement = (
+        select(nc_leave_hr_reviewer)
+        .where(nc_leave_hr_reviewer.user_id == user_id)
+        .execution_options(populate_existing=True)
+    )
+    if _postgresql(session):
+        statement = statement.with_for_update()
+    row = session.scalars(statement).one_or_none()
+    if row is None or row.is_active is not True:
+        raise RequestForbidden("an active HR reviewer is required")
+    return user_id
 
 
 def _uuid(value: object, name: str) -> uuid.UUID:
