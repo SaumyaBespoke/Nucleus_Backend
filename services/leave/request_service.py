@@ -70,8 +70,10 @@ from services.leave.identity import (
     resolve_active_employee,
     resolve_reporting_manager,
 )
+from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 
 _TYPE_CODES = frozenset({"CL", "SL", "EL"})
+_REQUEST_STATUSES = frozenset({"pending", "approved", "rejected", "cancelled"})
 _ACTIVE_SESSION = "uq_nc_leave_request_day_active_session"
 _CANCELLATION_ONCE = "uq_nc_leave_cancellation_day_once"
 _TEXT_LIMIT = 500
@@ -152,6 +154,99 @@ class CancellationResult:
     actor_kind: str
     is_after_start: bool
     sessions: tuple[CancelledSession, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RequestSessionView:
+    """One stored session on a request read."""
+
+    leave_request_day_id: uuid.UUID
+    leave_date: date
+    session: str
+    quantity: Decimal
+    blocks_calendar: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RequestHistoryItem:
+    """One request header and its sessions."""
+
+    leave_request_code: uuid.UUID
+    job_code: uuid.UUID
+    type_code: str
+    leave_year: int
+    status: str
+    routed_to: str
+    assigned_approver_user_id: uuid.UUID | None
+    submitted_by_user_id: uuid.UUID
+    start_date: date
+    end_date: date
+    total_quantity: Decimal
+    submitted_at: datetime
+    sessions: tuple[RequestSessionView, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RequestActionView:
+    """One decision or submission action."""
+
+    leave_request_action_id: uuid.UUID
+    action_type: str
+    actor_user_id: uuid.UUID
+    actor_kind: str
+    comment: str | None
+    reason: str | None
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RequestCancellationSessionView:
+    """One session named by a cancellation."""
+
+    leave_cancellation_day_id: uuid.UUID
+    leave_request_day_id: uuid.UUID
+    leave_date: date
+    session: str
+    quantity: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class RequestCancellationView:
+    """One cancellation and the sessions it released or restored."""
+
+    leave_cancellation_id: uuid.UUID
+    requested_by_user_id: uuid.UUID
+    actor_kind: str
+    reason: str
+    is_after_start: bool
+    created_at: datetime
+    sessions: tuple[RequestCancellationSessionView, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RequestDetail:
+    """One owned request, with its sessions, actions, and cancellations."""
+
+    leave_request_code: uuid.UUID
+    job_code: uuid.UUID
+    type_code: str
+    leave_year: int
+    status: str
+    routed_to: str
+    assigned_approver_user_id: uuid.UUID | None
+    submitted_by_user_id: uuid.UUID
+    start_date: date
+    end_date: date
+    total_quantity: Decimal
+    submitted_at: datetime
+    reason: str | None
+    is_retroactive: bool
+    is_hr_exception: bool
+    hr_exception_reason: str | None
+    decided_at: datetime | None
+    sessions: tuple[RequestSessionView, ...]
+    actions: tuple[RequestActionView, ...]
+    cancellations: tuple[RequestCancellationView, ...]
 
 
 def submit_request(
@@ -300,6 +395,55 @@ def cancel_hr(
         reason=stored_reason,
         on=on,
     )
+
+
+def list_own_requests(
+    session: Session,
+    *,
+    member_id: uuid.UUID,
+    leave_year: int | None = None,
+    status: str | None = None,
+) -> tuple[RequestHistoryItem, ...]:
+    """Return the caller's requests, oldest start date first.
+
+    ``leave_year`` and ``status`` are optional. Neither filter is applied
+    when it is omitted. Another employee's requests are not included.
+    """
+
+    employee = resolve_active_employee(session, member_id)
+    year = _optional_year(leave_year)
+    selected = _optional_status(status)
+    statement = select(nc_leave_request).where(
+        nc_leave_request.job_code == employee.job_code
+    )
+    if year is not None:
+        statement = statement.where(nc_leave_request.leave_year == year)
+    if selected is not None:
+        statement = statement.where(nc_leave_request.status == selected)
+    statement = statement.order_by(
+        nc_leave_request.start_date,
+        nc_leave_request.leave_request_code,
+    )
+    return _history_items(session, list(session.scalars(statement).all()))
+
+
+def get_own_request(
+    session: Session,
+    *,
+    member_id: uuid.UUID,
+    leave_request_code: uuid.UUID,
+) -> RequestDetail:
+    """Return one request owned by the caller's active employee.
+
+    A missing request and a request owned by another employee are both
+    not found. The response does not say which of those two it was.
+    """
+
+    employee = resolve_active_employee(session, member_id)
+    request = _request(session, leave_request_code)
+    if request.job_code != employee.job_code:
+        raise RequestNotFound("leave request does not exist")
+    return _request_detail(session, request)
 
 
 def _submit(
@@ -1133,6 +1277,181 @@ def _as_of(value: date | None) -> date:
         return datetime.now(timezone.utc).date()
     if type(value) is not date:
         raise RequestError("as_of must be a date")
+    return value
+
+
+def _history_items(
+    session: Session, rows: list[nc_leave_request]
+) -> tuple[RequestHistoryItem, ...]:
+    grouped = _sessions_by_request(session, rows)
+    return tuple(
+        RequestHistoryItem(
+            leave_request_code=row.leave_request_code,
+            job_code=row.job_code,
+            type_code=row.type_code,
+            leave_year=row.leave_year,
+            status=row.status,
+            routed_to=row.routed_to,
+            assigned_approver_user_id=row.assigned_approver_user_id,
+            submitted_by_user_id=row.submitted_by_user_id,
+            start_date=row.start_date,
+            end_date=row.end_date,
+            total_quantity=row.total_quantity,
+            submitted_at=row.submitted_at,
+            sessions=grouped[row.leave_request_code],
+        )
+        for row in rows
+    )
+
+
+def _request_detail(session: Session, request: nc_leave_request) -> RequestDetail:
+    sessions = _sessions_by_request(session, [request])[request.leave_request_code]
+    actions = tuple(
+        RequestActionView(
+            leave_request_action_id=row.leave_request_action_id,
+            action_type=row.action_type,
+            actor_user_id=row.actor_user_id,
+            actor_kind=row.actor_kind,
+            comment=row.comment,
+            reason=row.reason,
+            created_at=row.created_at,
+        )
+        for row in session.scalars(
+            select(nc_leave_request_action)
+            .where(
+                nc_leave_request_action.leave_request_code == request.leave_request_code
+            )
+            .order_by(
+                nc_leave_request_action.created_at,
+                nc_leave_request_action.leave_request_action_id,
+            )
+        ).all()
+    )
+    cancellations = _cancellation_views(session, request.leave_request_code)
+    return RequestDetail(
+        leave_request_code=request.leave_request_code,
+        job_code=request.job_code,
+        type_code=request.type_code,
+        leave_year=request.leave_year,
+        status=request.status,
+        routed_to=request.routed_to,
+        assigned_approver_user_id=request.assigned_approver_user_id,
+        submitted_by_user_id=request.submitted_by_user_id,
+        start_date=request.start_date,
+        end_date=request.end_date,
+        total_quantity=request.total_quantity,
+        submitted_at=request.submitted_at,
+        reason=request.reason,
+        is_retroactive=request.is_retroactive,
+        is_hr_exception=request.is_hr_exception,
+        hr_exception_reason=request.hr_exception_reason,
+        decided_at=request.decided_at,
+        sessions=sessions,
+        actions=actions,
+        cancellations=cancellations,
+    )
+
+
+def _sessions_by_request(
+    session: Session, rows: list[nc_leave_request]
+) -> dict[uuid.UUID, tuple[RequestSessionView, ...]]:
+    grouped: dict[uuid.UUID, list[RequestSessionView]] = {
+        row.leave_request_code: [] for row in rows
+    }
+    if not grouped:
+        return {}
+    days = session.scalars(
+        select(nc_leave_request_day)
+        .where(nc_leave_request_day.leave_request_code.in_(tuple(grouped)))
+        .order_by(
+            nc_leave_request_day.leave_date,
+            nc_leave_request_day.session,
+            nc_leave_request_day.leave_request_day_id,
+        )
+    ).all()
+    for day in days:
+        grouped[day.leave_request_code].append(
+            RequestSessionView(
+                leave_request_day_id=day.leave_request_day_id,
+                leave_date=day.leave_date,
+                session=day.session,
+                quantity=day.quantity,
+                blocks_calendar=day.blocks_calendar,
+            )
+        )
+    return {code: tuple(views) for code, views in grouped.items()}
+
+
+def _cancellation_views(
+    session: Session, leave_request_code: uuid.UUID
+) -> tuple[RequestCancellationView, ...]:
+    cancellations = session.scalars(
+        select(nc_leave_cancellation)
+        .where(nc_leave_cancellation.leave_request_code == leave_request_code)
+        .order_by(
+            nc_leave_cancellation.created_at,
+            nc_leave_cancellation.leave_cancellation_id,
+        )
+    ).all()
+    if not cancellations:
+        return ()
+    identifiers = tuple(row.leave_cancellation_id for row in cancellations)
+    day_rows = session.execute(
+        select(nc_leave_cancellation_day, nc_leave_request_day)
+        .join(
+            nc_leave_request_day,
+            nc_leave_request_day.leave_request_day_id
+            == nc_leave_cancellation_day.leave_request_day_id,
+        )
+        .where(nc_leave_cancellation_day.leave_cancellation_id.in_(identifiers))
+        .order_by(
+            nc_leave_request_day.leave_date,
+            nc_leave_request_day.session,
+            nc_leave_cancellation_day.leave_cancellation_day_id,
+        )
+    ).all()
+    grouped: dict[uuid.UUID, list[RequestCancellationSessionView]] = {
+        row.leave_cancellation_id: [] for row in cancellations
+    }
+    for cancellation_day, request_day in day_rows:
+        grouped[cancellation_day.leave_cancellation_id].append(
+            RequestCancellationSessionView(
+                leave_cancellation_day_id=cancellation_day.leave_cancellation_day_id,
+                leave_request_day_id=cancellation_day.leave_request_day_id,
+                leave_date=request_day.leave_date,
+                session=request_day.session,
+                quantity=cancellation_day.quantity,
+            )
+        )
+    return tuple(
+        RequestCancellationView(
+            leave_cancellation_id=row.leave_cancellation_id,
+            requested_by_user_id=row.requested_by_user_id,
+            actor_kind=row.actor_kind,
+            reason=row.reason,
+            is_after_start=row.is_after_start,
+            created_at=row.created_at,
+            sessions=tuple(grouped[row.leave_cancellation_id]),
+        )
+        for row in cancellations
+    )
+
+
+def _optional_year(value: object) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or value < MIN_LEAVE_YEAR or value > MAX_LEAVE_YEAR:
+        raise RequestError(
+            f"leave_year must be an integer from {MIN_LEAVE_YEAR} to {MAX_LEAVE_YEAR}"
+        )
+    return value
+
+
+def _optional_status(value: object) -> str | None:
+    if value is None:
+        return None
+    if type(value) is not str or value not in _REQUEST_STATUSES:
+        raise RequestError("status must be pending, approved, rejected, or cancelled")
     return value
 
 

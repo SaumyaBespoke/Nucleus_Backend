@@ -21,7 +21,7 @@ not take it.
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import select, update
@@ -42,6 +42,7 @@ _ZERO = Decimal("0.0000")
 _TEXT_LIMIT = 500
 _DECISIONS = frozenset({"approve", "reject"})
 _ACTORS = frozenset({"manager", "hr"})
+_REQUEST_STATUSES = frozenset({"pending", "approved", "rejected", "cancelled"})
 
 
 class DecisionError(ValueError):
@@ -83,6 +84,35 @@ class DecisionResult:
     action_type: str | None
     decided_at: datetime | None
     leave_request_action_id: uuid.UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalSession:
+    """One session on an approval-queue request."""
+
+    leave_request_day_id: uuid.UUID
+    leave_date: date
+    session: str
+    quantity: Decimal
+    blocks_calendar: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalItem:
+    """One request whose snapshotted approver is the caller."""
+
+    leave_request_code: uuid.UUID
+    job_code: uuid.UUID
+    type_code: str
+    leave_year: int
+    status: str
+    routed_to: str
+    assigned_approver_user_id: uuid.UUID
+    start_date: date
+    end_date: date
+    total_quantity: Decimal
+    submitted_at: datetime
+    sessions: tuple[ApprovalSession, ...]
 
 
 def decide(
@@ -149,6 +179,36 @@ def reverse_approval(
             actor_user_id=actor_user_id,
             reason=stored_reason,
         )
+
+
+def list_approvals(
+    session: Session,
+    *,
+    actor_user_id: uuid.UUID,
+    status: str | None = None,
+) -> tuple[ApprovalItem, ...]:
+    """Return requests snapshotted to ``actor_user_id``.
+
+    The default status is ``pending``. The current reporting manager is
+    not consulted. A caller with no matching rows receives an empty tuple.
+    """
+
+    actor_user_id = _uuid(actor_user_id, "actor_user_id")
+    selected = "pending" if status is None else _request_status(status)
+    rows = list(
+        session.scalars(
+            select(nc_leave_request)
+            .where(
+                nc_leave_request.assigned_approver_user_id == actor_user_id,
+                nc_leave_request.status == selected,
+            )
+            .order_by(
+                nc_leave_request.start_date,
+                nc_leave_request.leave_request_code,
+            )
+        ).all()
+    )
+    return _approval_items(session, rows)
 
 
 def _apply_pending(
@@ -649,6 +709,57 @@ def _unchanged(request: nc_leave_request) -> DecisionResult:
         decided_at=request.decided_at,
         leave_request_action_id=None,
     )
+
+
+def _approval_items(
+    session: Session, rows: list[nc_leave_request]
+) -> tuple[ApprovalItem, ...]:
+    grouped: dict[uuid.UUID, list[ApprovalSession]] = {
+        row.leave_request_code: [] for row in rows
+    }
+    if grouped:
+        days = session.scalars(
+            select(nc_leave_request_day)
+            .where(nc_leave_request_day.leave_request_code.in_(tuple(grouped)))
+            .order_by(
+                nc_leave_request_day.leave_date,
+                nc_leave_request_day.session,
+                nc_leave_request_day.leave_request_day_id,
+            )
+        ).all()
+        for day in days:
+            grouped[day.leave_request_code].append(
+                ApprovalSession(
+                    leave_request_day_id=day.leave_request_day_id,
+                    leave_date=day.leave_date,
+                    session=day.session,
+                    quantity=day.quantity,
+                    blocks_calendar=day.blocks_calendar,
+                )
+            )
+    return tuple(
+        ApprovalItem(
+            leave_request_code=row.leave_request_code,
+            job_code=row.job_code,
+            type_code=row.type_code,
+            leave_year=row.leave_year,
+            status=row.status,
+            routed_to=row.routed_to,
+            assigned_approver_user_id=row.assigned_approver_user_id,
+            start_date=row.start_date,
+            end_date=row.end_date,
+            total_quantity=row.total_quantity,
+            submitted_at=row.submitted_at,
+            sessions=tuple(grouped[row.leave_request_code]),
+        )
+        for row in rows
+    )
+
+
+def _request_status(value: object) -> str:
+    if type(value) is not str or value not in _REQUEST_STATUSES:
+        raise DecisionError("status must be pending, approved, rejected, or cancelled")
+    return value
 
 
 def _actor_kind(value: object) -> str:
