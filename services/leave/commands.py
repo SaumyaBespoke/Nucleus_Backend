@@ -1,9 +1,12 @@
-"""Operator commands for upfront allocation, month-end accrual, and year-end.
+"""Operator commands for allocation, year-end, and outbox delivery.
 
 Business rules stay in the leave services. ``run_upfront``, ``run_accrue``,
-and ``run_year_end`` use the session they are given and do not commit or
-roll back it. A process that owns the transaction commits after the call
-returns. Year-end is one service call per employee and leave type.
+``run_year_end``, ``run_outbox_worker``, and ``requeue_outbox`` use the
+session they are given and do not commit or roll it back. A process that
+owns the transaction commits after the call returns. Year-end is one
+service call per employee and leave type. The outbox worker command on
+this session delivers every currently due event; the worker module commits
+one event at a time when it is given a session factory.
 
 This module does not open ``DATABASE_URL`` and it is not mounted on the
 FastAPI application.
@@ -11,7 +14,8 @@ FastAPI application.
 
 import argparse
 import calendar
-from datetime import date
+import uuid
+from datetime import date, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,6 +26,13 @@ from services.leave.accrual_service import (
     accrue_month,
     allocate_upfront,
 )
+from services.leave.outbox_service import (
+    EmailSender,
+    OutboxOutcome,
+    OutboxRecord,
+    process_next,
+)
+from services.leave.outbox_service import requeue_outbox as _requeue_outbox
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 from services.leave.year_end_service import YearEndOutcome, process_year_end
 
@@ -103,6 +114,41 @@ def run_year_end(session: Session, leave_year: int) -> tuple[YearEndOutcome, ...
     return tuple(outcomes)
 
 
+def run_outbox_worker(
+    session: Session,
+    *,
+    now: datetime | None = None,
+    limit: int | None = None,
+    email_sender: EmailSender | None = None,
+) -> tuple[OutboxOutcome, ...]:
+    """Deliver due outbox events on the caller session.
+
+    Each event is claimed and delivered before the next one starts. This
+    function does not commit. A caller that must keep one event's failure
+    from rolling back another event commits through
+    ``workers.leave_outbox_worker.run``.
+    """
+
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("limit must be a positive integer")
+    outcomes: list[OutboxOutcome] = []
+    while limit is None or len(outcomes) < limit:
+        outcome = process_next(session, now=now, email_sender=email_sender)
+        if outcome is None:
+            break
+        outcomes.append(outcome)
+    return tuple(outcomes)
+
+
+def requeue_outbox(session: Session, outbox_id: uuid.UUID) -> OutboxRecord:
+    """Return one named processing or failed event to pending.
+
+    The leave transaction that created the event is not modified.
+    """
+
+    return _requeue_outbox(session, outbox_id)
+
+
 def main(argv: list[str] | None = None) -> None:
     """Parse a command and refuse to open a database.
 
@@ -112,8 +158,9 @@ def main(argv: list[str] | None = None) -> None:
 
     _parse_args(argv)
     raise SystemExit(
-        "upfront, accrue, and year-end do not open a database connection. "
-        "Call run_upfront, run_accrue, or run_year_end with the caller session."
+        "upfront, accrue, year-end, outbox-worker, and requeue-outbox do not "
+        "open a database connection. Call run_upfront, run_accrue, run_year_end, "
+        "run_outbox_worker, or requeue_outbox with the caller session."
     )
 
 
@@ -126,6 +173,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     accrue.add_argument("--period", type=_parse_period, required=True)
     year_end = commands.add_parser("year-end")
     year_end.add_argument("--year", type=int, required=True)
+    commands.add_parser("outbox-worker")
+    requeue = commands.add_parser("requeue-outbox")
+    requeue.add_argument("--outbox-id", type=uuid.UUID, required=True)
     return parser.parse_args(argv)
 
 
