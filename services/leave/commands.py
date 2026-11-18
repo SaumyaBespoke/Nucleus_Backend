@@ -1,12 +1,12 @@
-"""Operator commands for upfront allocation and month-end accrual.
+"""Operator commands for upfront allocation, month-end accrual, and year-end.
 
-Business rules stay in ``accrual_service``. ``run_upfront`` and ``run_accrue``
-use the session they are given and do not commit or roll back it. One
-employee is one call. A process that owns the transaction commits after
-that call returns.
+Business rules stay in the leave services. ``run_upfront``, ``run_accrue``,
+and ``run_year_end`` use the session they are given and do not commit or
+roll back it. A process that owns the transaction commits after the call
+returns. Year-end is one service call per employee and leave type.
 
 This module does not open ``DATABASE_URL`` and it is not mounted on the
-FastAPI application. Later commands are separate entry points.
+FastAPI application.
 """
 
 import argparse
@@ -23,6 +23,7 @@ from services.leave.accrual_service import (
     allocate_upfront,
 )
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
+from services.leave.year_end_service import YearEndOutcome, process_year_end
 
 _UPFRONT_TYPES = ("CL", "SL")
 
@@ -80,17 +81,39 @@ def run_accrue(
     return tuple(outcomes)
 
 
-def main(argv: list[str] | None = None) -> None:
-    """Parse ``upfront`` or ``accrue`` and refuse to open a database.
+def run_year_end(session: Session, leave_year: int) -> tuple[YearEndOutcome, ...]:
+    """Close one leave year for every active employee and leave type.
 
-    The caller supplies the session to ``run_upfront`` or ``run_accrue`` and
-    commits that session. This entry point does not read ``DATABASE_URL``.
+    Each call to ``process_year_end`` is one employee and one type. A missing
+    snapshot is an absent outcome. A second call finds the same idempotency
+    keys and does not post again.
+    """
+
+    _require_year(leave_year)
+    outcomes = [
+        process_year_end(
+            session,
+            job_code=employee.job_code,
+            type_code=type_code,
+            leave_year=leave_year,
+        )
+        for employee in _active_employees(session)
+        for type_code in ("CL", "SL", "EL")
+    ]
+    return tuple(outcomes)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Parse a command and refuse to open a database.
+
+    The caller supplies the session and commits that session. This entry
+    point does not read ``DATABASE_URL``.
     """
 
     _parse_args(argv)
     raise SystemExit(
-        "upfront and accrue do not open a database connection. "
-        "Call run_upfront or run_accrue with the caller session."
+        "upfront, accrue, and year-end do not open a database connection. "
+        "Call run_upfront, run_accrue, or run_year_end with the caller session."
     )
 
 
@@ -101,7 +124,18 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     upfront.add_argument("--year", type=int, required=True)
     accrue = commands.add_parser("accrue")
     accrue.add_argument("--period", type=_parse_period, required=True)
+    year_end = commands.add_parser("year-end")
+    year_end.add_argument("--year", type=int, required=True)
     return parser.parse_args(argv)
+
+
+def _require_year(leave_year: int) -> None:
+    """Reject a year whose next-year snapshot would pass ``MAX_LEAVE_YEAR``."""
+
+    if type(leave_year) is not int or leave_year < MIN_LEAVE_YEAR or leave_year >= MAX_LEAVE_YEAR:
+        raise ValueError(
+            f"leave_year must be an integer from {MIN_LEAVE_YEAR} to {MAX_LEAVE_YEAR - 1}"
+        )
 
 
 def _parse_period(value: str) -> date:
