@@ -2,17 +2,18 @@
 
 These tests import the new modules and the existing user and employee
 models. They do not import ``models.leaves`` in this process, and they do
-not open a database connection. Legacy compatibility is checked in a fresh
-interpreter.
+not open a database connection. Registration through that module is checked
+in a fresh interpreter.
 """
 
+import re
 import subprocess
 import sys
 import uuid
 from pathlib import Path
 
 import pytest
-from sqlalchemy import Date, DateTime, Float, Numeric, String
+from sqlalchemy import CheckConstraint, Date, DateTime, Float, Numeric, String, UniqueConstraint
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
@@ -454,36 +455,68 @@ def test_string_codes_are_not_postgresql_enums():
         assert not column.type.__class__.__name__.endswith("Enum")
 
 
-def test_employee_leave_columns_are_not_mapped_in_this_phase():
-    for name in ("reporting_manager_user_id", "date_of_joining", "last_working_date"):
-        assert name not in _table("nc_employee_details").c
+def test_employee_employment_columns_are_mapped():
+    table = _table("nc_employee_details")
+    manager = table.c.reporting_manager_user_id
+    joining = table.c.date_of_joining
+    last_working = table.c.last_working_date
+    assert manager.nullable is True
+    assert manager.unique is not True
+    assert isinstance(joining.type, Date)
+    assert joining.nullable is True
+    assert isinstance(last_working.type, Date)
+    assert last_working.nullable is True
+    foreign_key = next(iter(manager.foreign_keys))
+    assert foreign_key.column.table.name == "nc_user"
+    assert foreign_key.column.name == "user_id"
+    assert foreign_key.ondelete == "NO ACTION"
+    checks = {
+        constraint.name
+        for constraint in table.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    assert "ck_nc_employee_details_employment_dates" in checks
+    indexes = {index.name: index for index in table.indexes}
+    manager_index = indexes["ix_nc_employee_details_reporting_manager_user_id"]
+    assert [column.name for column in manager_index.columns] == [
+        "reporting_manager_user_id"
+    ]
+    assert manager_index.unique is False
 
 
-def test_alembic_environment_still_imports_only_the_legacy_leave_module():
+def test_alembic_environment_registers_leave_models_through_models_leaves():
     source = (ROOT / "alembic" / "env.py").read_text(encoding="utf-8")
     assert "import models.leaves" in source
     assert "models.leave_policy" not in source
     assert "models.leave_balance" not in source
+    assert 'attributes.get("connection")' in source
+    before_online, online = source.split("def run_migrations_online", 1)
+    assert "from database import engine" not in before_online
+    assert "with engine.begin() as connection:" in online
+    assert "with engine.connect()" not in online
 
 
-def test_legacy_leave_api_still_imports_in_a_fresh_interpreter():
+def test_leave_api_registers_the_new_leave_models():
     completed = subprocess.run(
         [
             sys.executable,
             "-c",
             (
-                "import endpoints.leaves as leaves\n"
-                "from models.leaves import nc_leave_balance, nc_leave_request\n"
+                "import main\n"
+                "import sys\n"
+                "from database import Base\n"
+                "from models.leave_balance import nc_leave_balance\n"
+                "from models.leave_request import nc_leave_request\n"
                 "from sqlalchemy.orm import configure_mappers\n"
                 "configure_mappers()\n"
-                "assert leaves.nc_leave_balance is nc_leave_balance\n"
-                "assert leaves.nc_leave_request is nc_leave_request\n"
-                "assert 'leave_balance_code' in nc_leave_balance.__table__.c\n"
-                "assert list(nc_leave_balance.job_code.foreign_keys)[0].column.table.name == 'nc_user'\n"
-                "assert list(nc_leave_request.job_code.foreign_keys)[0].column.table.name == 'nc_employee_details'\n"
-                "import sys\n"
-                "for name in ('models.leave_policy', 'models.leave_balance', 'models.leave_request', 'models.leave_ledger', 'models.leave_notification'):\n"
-                "    assert name not in sys.modules\n"
+                "assert Base.metadata.tables['nc_leave_balance'] is nc_leave_balance.__table__\n"
+                "assert Base.metadata.tables['nc_leave_request'] is nc_leave_request.__table__\n"
+                "assert 'leave_balance_code' not in nc_leave_balance.__table__.c\n"
+                "assert 'approvedBy' not in nc_leave_request.__table__.c\n"
+                "assert 'models.leaves' not in sys.modules\n"
+                "paths = {getattr(route, 'path', '') for route in main.app.routes}\n"
+                "assert '/api/1.0/leaves/balances' in paths\n"
+                "assert '/api/1.0/createLeaves' not in paths\n"
             ),
         ],
         cwd=ROOT,
@@ -494,18 +527,121 @@ def test_legacy_leave_api_still_imports_in_a_fresh_interpreter():
     assert completed.returncode == 0, completed.stderr
 
 
-def test_loading_legacy_and_new_leave_models_together_is_rejected():
+def test_leave_registration_module_uses_the_new_tables():
     completed = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import models.leaves\nimport models.leave_balance\n",
+            (
+                "import models.leaves\n"
+                "import models.leave_balance\n"
+                "from database import Base\n"
+                "from models.leave_balance import nc_leave_balance\n"
+                "from models.leave_request import nc_leave_request\n"
+                "registered = {\n"
+                "    'nc_leave_policy', 'nc_leave_type', 'nc_company_holiday',\n"
+                "    'nc_leave_balance', 'nc_leave_balance_bucket', 'nc_leave_request',\n"
+                "    'nc_leave_request_day', 'nc_leave_allocation', 'nc_leave_request_action',\n"
+                "    'nc_leave_cancellation', 'nc_leave_cancellation_day',\n"
+                "    'nc_leave_transaction', 'nc_leave_outbox', 'nc_notification',\n"
+                "    'nc_leave_hr_reviewer',\n"
+                "}\n"
+                "assert registered <= set(Base.metadata.tables)\n"
+                "assert Base.metadata.tables['nc_leave_balance'] is nc_leave_balance.__table__\n"
+                "assert Base.metadata.tables['nc_leave_request'] is nc_leave_request.__table__\n"
+                "assert 'leave_balance_code' not in nc_leave_balance.__table__.c\n"
+                "assert 'approvedBy' not in nc_leave_request.__table__.c\n"
+                "assert not hasattr(models.leaves, '__tablename__')\n"
+            ),
         ],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert completed.returncode != 0
-    assert "already defined" in completed.stderr
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_leave_revision_matches_the_registered_models():
+    versions = ROOT / "alembic" / "versions"
+    initial = (versions / "6653aefa3eac_initial_schema.py").read_text(encoding="utf-8")
+    assert "revision: str = '6653aefa3eac'" in initial
+    assert "nc_leave_policy" not in initial
+    matches = sorted(versions.glob("*_leave_management.py"))
+    assert [path.name for path in matches] == ["e7a1c4b89f20_leave_management.py"]
+    source = re.sub(r'"\s*"', "", matches[0].read_text(encoding="utf-8"))
+    assert 'revision: str = "e7a1c4b89f20"' in source
+    assert 'down_revision: Union[str, Sequence[str], None] = "6653aefa3eac"' in source
+    upgrade, downgrade = source.split("def downgrade", 1)
+
+    created = re.findall(r'op\.create_table\(\s*"([^"]+)"', upgrade)
+    assert created == list(LEAVE_TABLES)
+    assert re.findall(r'op\.drop_table\("([^"]+)"', upgrade) == [
+        "nc_leave_request",
+        "nc_leave_balance",
+    ]
+    assert re.findall(r'op\.drop_table\("([^"]+)"', downgrade) == [
+        "nc_notification",
+        "nc_leave_outbox",
+        "nc_leave_hr_reviewer",
+        "nc_leave_transaction",
+        "nc_leave_cancellation_day",
+        "nc_leave_cancellation",
+        "nc_leave_request_action",
+        "nc_leave_allocation",
+        "nc_leave_request_day",
+        "nc_leave_request",
+        "nc_leave_balance_bucket",
+        "nc_leave_balance",
+        "nc_company_holiday",
+        "nc_leave_type",
+        "nc_leave_policy",
+    ]
+    assert re.findall(r'op\.create_table\(\s*"([^"]+)"', downgrade) == [
+        "nc_leave_balance",
+        "nc_leave_request",
+    ]
+    assert "leave_balance_code" in downgrade
+    assert "approvedBy" in downgrade
+    assert '"f1"' in downgrade
+    assert '"f2"' in downgrade
+    assert "ondelete" not in downgrade
+    assert "DATE '2026-01-01'" in upgrade
+    assert "'Casual Leave'" in upgrade
+    assert "'Sick Leave'" in upgrade
+    assert "'Earned Leave'" in upgrade
+    assert "7.0000" in upgrade
+    assert "16.0000" in upgrade
+    assert "30.0000" in upgrade
+    assert upgrade.index("reporting_manager_user_id") < upgrade.index(
+        'op.drop_table("nc_leave_request")'
+    )
+
+    required = {
+        "ck_nc_employee_details_employment_dates",
+        "ix_nc_employee_details_reporting_manager_user_id",
+        "nc_employee_details_reporting_manager_user_id_fkey",
+    }
+    for table_name in LEAVE_TABLES:
+        table = _table(table_name)
+        for constraint in table.constraints:
+            if isinstance(constraint, CheckConstraint) and constraint.name:
+                required.add(constraint.name)
+                assert str(constraint.sqltext) in source
+            elif isinstance(constraint, UniqueConstraint) and constraint.name:
+                required.add(constraint.name)
+        for index in table.indexes:
+            required.add(index.name)
+        for column in table.columns:
+            for foreign_key in column.foreign_keys:
+                assert foreign_key.ondelete == "NO ACTION"
+                assert f"{foreign_key.column.table.name}.{foreign_key.column.name}" in upgrade
+    employment_dates = next(
+        constraint
+        for constraint in _table("nc_employee_details").constraints
+        if getattr(constraint, "name", None) == "ck_nc_employee_details_employment_dates"
+    )
+    assert str(employment_dates.sqltext) in source
+    missing = sorted(name for name in required if name not in source)
+    assert missing == []
 

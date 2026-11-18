@@ -3,7 +3,7 @@
 PostgreSQL tests use ``postgres_db``. That fixture reads ``TEST_DATABASE_URL``
 only and checks ``current_database()`` before the test writes. Outbox,
 notification, reviewer, and holiday tables are created inside the rolled-back
-transaction. ``reporting_manager_user_id`` is not a mapped column.
+transaction. ``reporting_manager_user_id`` is the mapped reporting manager.
 """
 
 import itertools
@@ -716,7 +716,7 @@ def test_manager_route_uses_the_identity_helper(db):
             "AND column_name = 'reporting_manager_user_id'"
         )
     ).scalar_one_or_none()
-    assert mapped is None
+    assert mapped == "reporting_manager_user_id"
     employee.reporting_manager_user_id = manager.user_id
 
     result = _submit(db, employee)

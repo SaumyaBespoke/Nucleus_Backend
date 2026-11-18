@@ -1,58 +1,41 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, JSON, Boolean, Sequence
-from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
-from sqlalchemy.sql import func
-from database import Base
-import uuid
+"""Register the leave tables for Alembic.
 
-class nc_leave_balance(Base):
-    __tablename__ = "nc_leave_balance"
+This module defines no table. The authoritative mappings are
+``leave_policy``, ``leave_balance``, ``leave_request``, ``leave_ledger``,
+and ``leave_notification``. Importing this module registers those fifteen
+tables on ``Base.metadata``.
+"""
 
-    leave_balance_code = Column(
-        UUID(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-        nullable=False
-    )
-    job_code = Column(
-        UUID(as_uuid=True),
-        ForeignKey("nc_user.user_id"),
-        nullable=False
-    )
-    leave_type = Column(String(50))
-    leave_per_year = Column(Integer)
-    carry_forward = Column(Integer)
-    leave_used = Column(Integer)
-    status = Column(Integer) #1 = Active, 2 = Inactive
-    updated_by = Column(UUID(as_uuid=True), ForeignKey("nc_user.user_id"))
-    update_datetime = Column(DateTime(timezone=True))
-    f1 = Column(Integer)
-    f2 = Column(Boolean)
-    
+from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
+from models.leave_ledger import nc_leave_allocation, nc_leave_transaction
+from models.leave_notification import (
+    nc_leave_hr_reviewer,
+    nc_leave_outbox,
+    nc_notification,
+)
+from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
+from models.leave_request import (
+    nc_leave_cancellation,
+    nc_leave_cancellation_day,
+    nc_leave_request,
+    nc_leave_request_action,
+    nc_leave_request_day,
+)
 
-
-class nc_leave_request(Base):
-    __tablename__ = "nc_leave_request"
-
-    leave_request_code = Column(
-        UUID(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-        nullable=False
-    )
-    job_code = Column(
-        UUID(as_uuid=True),
-        ForeignKey("nc_employee_details.job_code"),
-        nullable=False
-    )
-    leave_type = Column(String(50))
-    leave_count = Column(Integer)
-    approvedBy = Column(UUID(as_uuid=True),ForeignKey("nc_user.user_id"))
-    leave_comment = Column(String(50))
-    status = Column(Integer) #1 = Applied, 2 = Approved, 0 = Rejected
-    updated_by = Column(UUID(as_uuid=True), ForeignKey("nc_user.user_id"))
-    update_datetime = Column(DateTime(timezone=True))
-    f1 = Column(Integer)
-    f2 = Column(Boolean)
-
-
+__all__ = (
+    "nc_company_holiday",
+    "nc_leave_allocation",
+    "nc_leave_balance",
+    "nc_leave_balance_bucket",
+    "nc_leave_cancellation",
+    "nc_leave_cancellation_day",
+    "nc_leave_hr_reviewer",
+    "nc_leave_outbox",
+    "nc_leave_policy",
+    "nc_leave_request",
+    "nc_leave_request_action",
+    "nc_leave_request_day",
+    "nc_leave_transaction",
+    "nc_leave_type",
+    "nc_notification",
+)

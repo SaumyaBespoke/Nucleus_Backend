@@ -6,58 +6,6 @@ class MessageResponse(BaseModel):
     message: str
 
 
-class CreateLeavesResponse(BaseModel):
-    status: str
-    message: str
-
-
-class ApplyLeavesResponse(BaseModel):
-    status: str
-    message: str
-    leave_request_code: str
-
-
-class AssignedApprover(BaseModel):
-    user_id: str
-    firstName: Optional[str] = None
-    lastName: Optional[str] = None
-
-
-class LeaveHistoryItem(BaseModel):
-    leave_request_code: str
-    leave_type: Optional[str] = None
-    leave_count: Optional[int] = None
-    leave_comment: Optional[str] = None
-    status: Optional[int] = None
-    assigned_approver: Optional[AssignedApprover] = None
-
-
-class LeaveHistoryResponse(BaseModel):
-    status: str
-    leaveHistory: List[LeaveHistoryItem]
-
-
-class LeaveBalanceItem(BaseModel):
-    leave_balance_code: str
-    leave_type: Optional[str] = None
-    leave_per_year: Optional[int] = None
-    carry_forward: Optional[int] = None
-    leave_used: Optional[int] = None
-    status: Optional[int] = None
-
-
-class LeavesCountResponse(BaseModel):
-    status: str
-    member_user_id: str
-    leavesDetails: List[LeaveBalanceItem]
-
-
-class UpdateLeavesResponse(BaseModel):
-    status: str
-    leave_code: str
-    updatedLeaveStatus: str
-
-
 class AddJobDetailsResponse(BaseModel):
     status: str
     message: str

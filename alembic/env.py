@@ -2,7 +2,7 @@ from logging.config import fileConfig
 
 from alembic import context
 
-from database import DATABASE_URL, Base, engine
+from database import DATABASE_URL, Base
 import models.user
 import models.job_posting
 import models.referral
@@ -56,18 +56,29 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _run_online(connection) -> None:
+    context.configure(connection=connection, target_metadata=target_metadata)
+    with context.begin_transaction():
+        context.run_migrations()
+
+
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
-    This scenario uses the Engine already created by database.py.
+    A caller supplies an open connection on ``config.attributes['connection']``
+    and commits it. That path does not open ``database.engine``. A normal
+    Alembic command uses ``database.engine``, which follows ``DATABASE_URL``.
+    ``engine.begin()`` commits the migration. ``engine.connect()`` would roll
+    the transaction back when the connection closes.
     """
-    with engine.connect() as connection:
-        context.configure(
-            connection=connection, target_metadata=target_metadata
-        )
+    connection = config.attributes.get("connection")
+    if connection is None:
+        from database import engine
 
-        with context.begin_transaction():
-            context.run_migrations()
+        with engine.begin() as connection:
+            _run_online(connection)
+        return
+    _run_online(connection)
 
 
 if context.is_offline_mode():

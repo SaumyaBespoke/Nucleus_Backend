@@ -1,9 +1,7 @@
 """Policy, leave type, and company holiday tables.
 
-These classes share ``database.Base`` with the rest of the application, but
-the running API and Alembic do not import this module yet. Importing it in
-the same process as ``models.leaves`` collides on table names that the new
-schema reuses. Cutover replaces that legacy module.
+These classes share ``database.Base``. ``models.leaves`` imports this module
+and defines no table of its own.
 """
 
 import uuid

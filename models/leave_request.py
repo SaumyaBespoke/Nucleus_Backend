@@ -1,8 +1,7 @@
 """Leave requests, sessions, decisions, and cancellations.
 
-Not imported by the running API. ``models.leaves`` still owns the legacy
-``nc_leave_request`` mapping until cutover. Allocation, action, and
-cancellation rows are insert-only: they have no ``updated_at``.
+``models.leaves`` imports this module. Allocation, action, and cancellation
+rows are insert-only: they have no ``updated_at``.
 """
 
 import uuid

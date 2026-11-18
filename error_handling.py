@@ -18,6 +18,24 @@ def _extract_message(detail: Any, fallback: str) -> str:
     return fallback
 
 
+def _json_safe(value: Any) -> Any:
+    """Return a JSON-serializable copy of a validation detail.
+
+    Pydantic places the original exception on ``ctx``. That object cannot
+    be written into the error response.
+    """
+
+    if isinstance(value, BaseException):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
 def _error_payload(
     request: Request,
     *,
@@ -64,7 +82,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             request,
             code="validation_error",
             message="Invalid request payload",
-            details=exc.errors(),
+            details=_json_safe(exc.errors()),
         )
         return JSONResponse(status_code=422, content=payload)
 

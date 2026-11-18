@@ -24,6 +24,7 @@ from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_ty
 from models.leave_request import nc_leave_request
 from models.user import nc_user
 from services.leave.accrual_service import allocate_upfront
+from services.leave.identity import EmployeeNotFound
 from services.leave.policy_service import (
     PolicyConflict,
     PolicyError,
@@ -32,10 +33,13 @@ from services.leave.policy_service import (
     add_holiday,
     add_hr_reviewer,
     correct_holiday,
+    list_hr_reviewers,
     deactivate_hr_reviewer,
     get_current_policy,
     open_next_policy,
     reactivate_hr_reviewer,
+    set_employment_dates,
+    set_joining_date,
     update_current_policy,
 )
 from services.leave.request_service import submit_request
@@ -215,6 +219,29 @@ def test_duplicate_membership_and_unknown_user_are_refused(db):
         )
         == 1
     )
+
+
+def test_reviewer_list_is_ordered_and_locks_only_the_actor(db):
+    actor = _reviewer(db)
+    other = _reviewer(db)
+    inactive = _reviewer(db)
+    db.get(nc_leave_hr_reviewer, inactive.user_id).is_active = False
+    db.flush()
+    outsider = _user(db, access_level=3)
+
+    listed = list_hr_reviewers(db, actor_user_id=actor.user_id)
+
+    assert [row.user_id for row in listed] == sorted(row.user_id for row in listed)
+    assert {row.user_id for row in listed} == {
+        actor.user_id,
+        other.user_id,
+        inactive.user_id,
+    }
+    assert next(row for row in listed if row.user_id == inactive.user_id).is_active is False
+    with pytest.raises(PolicyForbidden):
+        list_hr_reviewers(db, actor_user_id=outsider.user_id)
+    with pytest.raises(PolicyForbidden):
+        list_hr_reviewers(db, actor_user_id=inactive.user_id)
 
 
 def test_non_reviewer_is_forbidden_regardless_of_access_level(db):
@@ -421,6 +448,211 @@ def test_existing_request_keeps_its_policy_when_the_next_version_opens(db):
     stored_type = db.get(nc_leave_type, type_id)
     assert stored_type.annual_entitlement == SEVEN
     assert stored_type.leave_policy_id == current.leave_policy_id
+
+
+def test_reviewer_sets_joining_and_employment_dates_without_clearing_omitted_fields(db):
+    actor = _reviewer(db)
+    _policy(db, actor)
+    employee = _employee(db)
+    manager = _user(db)
+    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    credited = db.scalars(
+        select(nc_leave_balance.credited_quantity).where(
+            nc_leave_balance.job_code == employee.job_code
+        )
+    ).all()
+    movements = db.scalar(
+        select(func.count())
+        .select_from(nc_leave_transaction)
+        .where(nc_leave_transaction.job_code == employee.job_code)
+    )
+    requests = db.scalars(
+        select(nc_leave_request.leave_request_code).where(
+            nc_leave_request.job_code == employee.job_code
+        )
+    ).all()
+    calls = _watch(db)
+
+    joining = set_joining_date(
+        db,
+        actor_user_id=actor.user_id,
+        job_code=employee.job_code,
+        date_of_joining=date(YEAR, 2, 1),
+    )
+    employment = set_employment_dates(
+        db,
+        actor_user_id=actor.user_id,
+        job_code=employee.job_code,
+        last_working_date=date(YEAR, 12, 31),
+    )
+    managed = set_employment_dates(
+        db,
+        actor_user_id=actor.user_id,
+        job_code=employee.job_code,
+        reporting_manager_user_id=manager.user_id,
+    )
+
+    assert calls == []
+    assert joining.date_of_joining == date(YEAR, 2, 1)
+    assert joining.last_working_date is None
+    assert joining.reporting_manager_user_id is None
+    assert employment.date_of_joining == date(YEAR, 2, 1)
+    assert employment.last_working_date == date(YEAR, 12, 31)
+    assert employment.reporting_manager_user_id is None
+    assert managed.last_working_date == date(YEAR, 12, 31)
+    assert managed.reporting_manager_user_id == manager.user_id
+    stored = db.get(nc_EmployeeDetails, employee.job_code)
+    assert stored.date_of_joining == date(YEAR, 2, 1)
+    assert stored.last_working_date == date(YEAR, 12, 31)
+    assert stored.reporting_manager_user_id == manager.user_id
+    cleared = set_employment_dates(
+        db,
+        actor_user_id=actor.user_id,
+        job_code=employee.job_code,
+        reporting_manager_user_id=None,
+    )
+    assert cleared.reporting_manager_user_id is None
+    assert cleared.date_of_joining == date(YEAR, 2, 1)
+    assert cleared.last_working_date == date(YEAR, 12, 31)
+    assert (
+        db.scalars(
+            select(nc_leave_balance.credited_quantity).where(
+                nc_leave_balance.job_code == employee.job_code
+            )
+        ).all()
+        == credited
+    )
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(nc_leave_transaction)
+            .where(nc_leave_transaction.job_code == employee.job_code)
+        )
+        == movements
+    )
+    assert (
+        db.scalars(
+            select(nc_leave_request.leave_request_code).where(
+                nc_leave_request.job_code == employee.job_code
+            )
+        ).all()
+        == requests
+    )
+
+
+def test_employment_writes_reject_inactive_unknown_and_invalid_values(db):
+    actor = _reviewer(db)
+    employee = _employee(db)
+    set_joining_date(
+        db,
+        actor_user_id=actor.user_id,
+        job_code=employee.job_code,
+        date_of_joining=date(YEAR, 3, 1),
+    )
+    inactive = _reviewer(db)
+    membership = db.get(nc_leave_hr_reviewer, inactive.user_id)
+    membership.is_active = False
+    db.flush()
+    outsider = _user(db, access_level=3)
+    deleted_manager = _user(db, deleted=True)
+    before = (
+        employee.date_of_joining,
+        employee.last_working_date,
+        employee.reporting_manager_user_id,
+    )
+
+    with pytest.raises(PolicyForbidden) as inactive_error:
+        set_joining_date(
+            db,
+            actor_user_id=inactive.user_id,
+            job_code=employee.job_code,
+            date_of_joining=date(YEAR, 4, 1),
+        )
+    with pytest.raises(PolicyForbidden) as outsider_error:
+        set_employment_dates(
+            db,
+            actor_user_id=outsider.user_id,
+            job_code=employee.job_code,
+            last_working_date=date(YEAR, 6, 1),
+            reporting_manager_user_id=actor.user_id,
+        )
+    with pytest.raises(EmployeeNotFound) as missing:
+        set_joining_date(
+            db,
+            actor_user_id=actor.user_id,
+            job_code=uuid.uuid4(),
+            date_of_joining=date(YEAR, 4, 1),
+        )
+    with pytest.raises(PolicyError, match="before date_of_joining") as order:
+        set_employment_dates(
+            db,
+            actor_user_id=actor.user_id,
+            job_code=employee.job_code,
+            last_working_date=date(YEAR, 2, 1),
+        )
+    set_employment_dates(
+        db,
+        actor_user_id=actor.user_id,
+        job_code=employee.job_code,
+        last_working_date=date(YEAR, 6, 1),
+    )
+    with pytest.raises(PolicyError, match="before date_of_joining") as later_joining:
+        set_joining_date(
+            db,
+            actor_user_id=actor.user_id,
+            job_code=employee.job_code,
+            date_of_joining=date(YEAR, 7, 1),
+        )
+    set_employment_dates(
+        db,
+        actor_user_id=actor.user_id,
+        job_code=employee.job_code,
+        last_working_date=None,
+    )
+    assert later_joining.value.status_code == 422
+    with pytest.raises(PolicyNotFound, match="user does not exist"):
+        set_employment_dates(
+            db,
+            actor_user_id=actor.user_id,
+            job_code=employee.job_code,
+            reporting_manager_user_id=uuid.uuid4(),
+        )
+    with pytest.raises(PolicyError, match="not eligible"):
+        set_employment_dates(
+            db,
+            actor_user_id=actor.user_id,
+            job_code=employee.job_code,
+            reporting_manager_user_id=deleted_manager.user_id,
+        )
+    with pytest.raises(PolicyError, match="must include") as omitted:
+        set_employment_dates(db, actor_user_id=actor.user_id, job_code=employee.job_code)
+
+    assert inactive_error.value.status_code == 403
+    assert outsider_error.value.status_code == 403
+    assert missing.value.status_code == 404
+    assert order.value.status_code == 422
+    assert omitted.value.status_code == 422
+    db.refresh(employee)
+    assert (
+        employee.date_of_joining,
+        employee.last_working_date,
+        employee.reporting_manager_user_id,
+    ) == before
+    columns = db.execute(
+        text(
+            "SELECT table_schema, column_name "
+            "FROM information_schema.columns "
+            "WHERE column_name IN ("
+            "'reporting_manager_user_id', 'date_of_joining', 'last_working_date'"
+            ") AND table_name = 'nc_employee_details' "
+            "ORDER BY table_schema, column_name"
+        )
+    ).all()
+    assert columns == [
+        ("leave_ledger_it", "date_of_joining"),
+        ("leave_ledger_it", "last_working_date"),
+        ("leave_ledger_it", "reporting_manager_user_id"),
+    ]
 
 
 def test_holiday_correction_keeps_the_original_row(db):
@@ -699,6 +931,154 @@ def test_holiday_mutation_waits_then_rejects_deactivated_actor(postgres_engine):
     finally:
         _delete_created_holidays(postgres_engine, identity)
         _delete_reviewers(postgres_engine, identity)
+
+
+def test_reviewer_list_does_not_wait_on_another_reviewer_row(postgres_engine):
+    _prepare_reviewer_tables(postgres_engine)
+    identity = _seed_reviewers(postgres_engine)
+    holder_ready = threading.Event()
+    release_holder = threading.Event()
+    listed: list[tuple[uuid.UUID, ...]] = []
+    errors: list[BaseException] = []
+
+    def _hold() -> None:
+        session, connection = _connected(postgres_engine)
+        try:
+            session.scalars(
+                select(nc_leave_hr_reviewer)
+                .where(nc_leave_hr_reviewer.user_id == identity["other_id"])
+                .with_for_update()
+            ).one()
+            holder_ready.set()
+            if not release_holder.wait(15):
+                errors.append(TimeoutError("the other reviewer lock was not released"))
+        except Exception as exc:
+            errors.append(exc)
+            holder_ready.set()
+        finally:
+            session.rollback()
+            session.close()
+            connection.close()
+
+    def _list() -> None:
+        if not holder_ready.wait(15):
+            errors.append(TimeoutError("the other reviewer lock did not become ready"))
+            return
+        session, connection = _connected(postgres_engine)
+        try:
+            rows = list_hr_reviewers(session, actor_user_id=identity["actor_id"])
+            listed.append(tuple(row.user_id for row in rows))
+            session.rollback()
+        except Exception as exc:
+            errors.append(exc)
+            session.rollback()
+        finally:
+            session.close()
+            connection.close()
+
+    holder = threading.Thread(target=_hold)
+    waiter = threading.Thread(target=_list)
+    try:
+        holder.start()
+        assert holder_ready.wait(15)
+        waiter.start()
+        waiter.join(5)
+        assert not waiter.is_alive()
+        release_holder.set()
+        holder.join(15)
+        assert errors == []
+        assert listed == [tuple(sorted((identity["actor_id"], identity["other_id"])))]
+    finally:
+        release_holder.set()
+        holder.join(5)
+        waiter.join(5)
+        _delete_reviewers(postgres_engine, identity)
+
+
+def test_deactivated_reviewer_cannot_set_joining_date_after_the_lock(postgres_engine):
+    _prepare_reviewer_tables(postgres_engine)
+    identity = _seed_reviewers(postgres_engine)
+    employee = _seed_employee(postgres_engine)
+    try:
+        def _set(session):
+            set_joining_date(
+                session,
+                actor_user_id=identity["other_id"],
+                job_code=employee["job_code"],
+                date_of_joining=date(YEAR, 1, 15),
+            )
+
+        lock_row, error = _race_while_deactivated(postgres_engine, identity, _set)
+        _assert_reviewer_wait(lock_row)
+        assert isinstance(error, PolicyForbidden)
+        assert error.status_code == 403
+        session, connection = _connected(postgres_engine)
+        try:
+            stored = session.get(nc_EmployeeDetails, employee["job_code"])
+            assert stored.date_of_joining is None
+            assert stored.last_working_date is None
+            assert stored.reporting_manager_user_id is None
+            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
+            assert other.is_active is False
+        finally:
+            session.close()
+            connection.close()
+    finally:
+        _delete_employee(postgres_engine, employee)
+        _delete_reviewers(postgres_engine, identity)
+
+
+def _watch(session) -> list[str]:
+    calls: list[str] = []
+    commit = session.commit
+
+    def _commit(*args, **kwargs):
+        calls.append("commit")
+        return commit(*args, **kwargs)
+
+    session.commit = _commit
+    return calls
+
+
+def _seed_employee(engine) -> dict:
+    session, connection = _connected(engine)
+    try:
+        user = _user(session)
+        employee = nc_EmployeeDetails(
+            employee_code=next(_CODES),
+            user_id=user.user_id,
+            first_name="Dates",
+            deleted=False,
+        )
+        session.add(employee)
+        session.flush()
+        identity = {"job_code": employee.job_code, "user_id": user.user_id}
+        session.commit()
+        return identity
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+        connection.close()
+
+
+def _delete_employee(engine, identity: dict) -> None:
+    session, connection = _connected(engine)
+    try:
+        session.execute(
+            delete(nc_EmployeeDetails).where(
+                nc_EmployeeDetails.job_code == identity["job_code"]
+            )
+        )
+        session.execute(delete(nc_user).where(nc_user.user_id == identity["user_id"]))
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+        connection.close()
 
 
 def _prepare_reviewer_tables(engine) -> None:

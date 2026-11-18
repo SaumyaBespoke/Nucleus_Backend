@@ -10,15 +10,16 @@ Holiday corrections insert a new current row. The original date and name
 stay on the old row, which is marked no longer current.
 
 The caller owns the transaction. This module does not commit or roll it
-back, and it does not write joining dates, last working dates, or reporting
-managers.
+back. Joining date, last working date, and reporting manager are written
+only by the employment functions. Those writes do not allocate balances or
+rewrite ledger rows, requests, or request snapshots.
 
 Authorization locks the acting reviewer's membership row and reads
 ``is_active`` again after that lock. Membership changes lock every reviewer
 row in ``user_id`` order in one statement, then recheck the actor. The actor
 row is not locked before that ordered set, so two membership transactions
-cannot deadlock. A policy, holiday, or read locks only the actor row, then
-the resource it changes.
+cannot deadlock. A policy, holiday, employment, or read locks only the actor
+row, then the resource it changes.
 """
 
 import uuid
@@ -30,10 +31,17 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from models.employeeDetails import nc_EmployeeDetails
 from models.leave_notification import nc_leave_hr_reviewer
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
+from services.leave.identity import EmployeeNotFound
 
+class _Omitted:
+    """Marks an employment argument the caller did not supply."""
+
+
+_OMITTED = _Omitted()
 _ZERO = Decimal("0.0000")
 _FOUR_PLACES = Decimal("0.0001")
 _TYPES = ("CL", "SL", "EL")
@@ -106,6 +114,16 @@ class PolicyRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class EmploymentRecord:
+    """Employment dates and reporting manager stored on one employee."""
+
+    job_code: uuid.UUID
+    date_of_joining: date | None
+    last_working_date: date | None
+    reporting_manager_user_id: uuid.UUID | None
+
+
+@dataclass(frozen=True, slots=True)
 class HolidayRecord:
     """One company holiday row."""
 
@@ -120,11 +138,19 @@ class HolidayRecord:
 def list_hr_reviewers(
     session: Session, *, actor_user_id: uuid.UUID
 ) -> tuple[ReviewerRecord, ...]:
-    """Return every reviewer row, including inactive membership."""
+    """Return every reviewer row, including inactive membership.
 
-    actor_user_id = _uuid(actor_user_id, "actor_user_id")
-    rows = _lock_reviewers(session)
-    _require_active_member(rows, actor_user_id)
+    Only the acting reviewer's membership row is locked. The listing itself
+    is an ordinary read in ``user_id`` order. Membership changes still lock
+    the full set in that order and do not start by locking one actor row.
+    """
+
+    _lock_active_reviewer(session, actor_user_id)
+    rows = session.scalars(
+        select(nc_leave_hr_reviewer)
+        .order_by(nc_leave_hr_reviewer.user_id)
+        .execution_options(populate_existing=True)
+    ).all()
     return tuple(_reviewer_record(row) for row in rows)
 
 
@@ -427,6 +453,77 @@ def correct_holiday(
     return _holiday_record(replacement)
 
 
+def set_joining_date(
+    session: Session,
+    *,
+    actor_user_id: uuid.UUID,
+    job_code: uuid.UUID,
+    date_of_joining: date | None,
+) -> EmploymentRecord:
+    """Set one employee's joining date.
+
+    An omitted call is not possible: the argument is required. ``None``
+    clears only the joining date. The last working date and reporting
+    manager stay as stored.
+    """
+
+    _lock_active_reviewer(session, actor_user_id)
+    job_code = _uuid(job_code, "job_code")
+    joining = _optional_date(date_of_joining, "date_of_joining")
+    with session.begin_nested():
+        employee = _lock_employee(session, job_code)
+        _require_employment_order(joining, employee.last_working_date)
+        employee.date_of_joining = joining
+        session.flush()
+    return _employment_record(employee)
+
+
+def set_employment_dates(
+    session: Session,
+    *,
+    actor_user_id: uuid.UUID,
+    job_code: uuid.UUID,
+    last_working_date: date | None | _Omitted = _OMITTED,
+    reporting_manager_user_id: uuid.UUID | None | _Omitted = _OMITTED,
+) -> EmploymentRecord:
+    """Update the last working date, the reporting manager, or both.
+
+    An argument left at its default is not written. ``None`` clears that
+    field. A call that names neither field is refused and changes nothing.
+    """
+
+    _lock_active_reviewer(session, actor_user_id)
+    job_code = _uuid(job_code, "job_code")
+    if last_working_date is _OMITTED and reporting_manager_user_id is _OMITTED:
+        raise PolicyError(
+            "employment update must include last_working_date or "
+            "reporting_manager_user_id"
+        )
+    if last_working_date is _OMITTED:
+        last_working = _OMITTED
+    else:
+        last_working = _optional_date(last_working_date, "last_working_date")
+    if reporting_manager_user_id is _OMITTED:
+        manager_id: uuid.UUID | None | _Omitted = _OMITTED
+    elif reporting_manager_user_id is None:
+        manager_id = None
+    else:
+        manager_id = _uuid(reporting_manager_user_id, "reporting_manager_user_id")
+        _eligible_user(session, manager_id)
+    with session.begin_nested():
+        employee = _lock_employee(session, job_code)
+        stored_last = (
+            employee.last_working_date if last_working is _OMITTED else last_working
+        )
+        _require_employment_order(employee.date_of_joining, stored_last)
+        if last_working is not _OMITTED:
+            employee.last_working_date = last_working
+        if manager_id is not _OMITTED:
+            employee.reporting_manager_user_id = manager_id
+        session.flush()
+    return _employment_record(employee)
+
+
 def _lock_active_reviewer(session: Session, user_id: uuid.UUID) -> uuid.UUID:
     """Lock one membership row and accept only an active reviewer.
 
@@ -680,6 +777,42 @@ def _bool(value: object, name: str) -> bool:
     if type(value) is not bool:
         raise PolicyError(f"{name} must be a boolean")
     return value
+
+
+def _lock_employee(session: Session, job_code: uuid.UUID) -> nc_EmployeeDetails:
+    statement = (
+        select(nc_EmployeeDetails)
+        .where(nc_EmployeeDetails.job_code == job_code)
+        .execution_options(populate_existing=True)
+    )
+    if _postgresql(session):
+        statement = statement.with_for_update()
+    employee = session.scalars(statement).one_or_none()
+    if employee is None:
+        raise EmployeeNotFound("employee does not exist")
+    if employee.deleted is not False:
+        raise PolicyError("employee is not active")
+    return employee
+
+
+def _employment_record(employee: nc_EmployeeDetails) -> EmploymentRecord:
+    return EmploymentRecord(
+        job_code=employee.job_code,
+        date_of_joining=employee.date_of_joining,
+        last_working_date=employee.last_working_date,
+        reporting_manager_user_id=employee.reporting_manager_user_id,
+    )
+
+
+def _require_employment_order(joining: date | None, last_working: date | None) -> None:
+    if joining is not None and last_working is not None and last_working < joining:
+        raise PolicyError("last_working_date is before date_of_joining")
+
+
+def _optional_date(value: object, name: str) -> date | None:
+    if value is None:
+        return None
+    return _date(value, name)
 
 
 def _date(value: object, name: str) -> date:

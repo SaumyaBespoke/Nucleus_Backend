@@ -1,4 +1,15 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, JSON, Boolean, Sequence
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Sequence,
+    String,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -35,6 +46,13 @@ class nc_EmployeeDetails(Base):
         ForeignKey("nc_user.user_id"),
         nullable=False
     )
+    reporting_manager_user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("nc_user.user_id", ondelete="NO ACTION"),
+        nullable=True,
+    )
+    date_of_joining = Column(Date, nullable=True)
+    last_working_date = Column(Date, nullable=True)
 
     first_name = Column(String(50))
     middle_name = Column(String(50))
@@ -57,6 +75,18 @@ class nc_EmployeeDetails(Base):
 
     crdate_time = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     update_time = Column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(
+            "last_working_date IS NULL OR date_of_joining IS NULL "
+            "OR last_working_date >= date_of_joining",
+            name="ck_nc_employee_details_employment_dates",
+        ),
+        Index(
+            "ix_nc_employee_details_reporting_manager_user_id",
+            "reporting_manager_user_id",
+        ),
+    )
 
 
 

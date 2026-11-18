@@ -492,7 +492,7 @@ def test_a_month_that_has_not_ended_is_skipped(db):
 def test_invalid_employee_year_and_period_are_rejected(db):
     _policy(db)
     employee = _employee(db)
-    _join(employee, date(YEAR, 6, 1), date(YEAR, 1, 1))
+    _join(employee, date(YEAR, 6, 1))
     inactive = _employee(db, deleted=None)
 
     with pytest.raises(AccrualReferenceError, match="does not exist") as missing:
@@ -512,13 +512,16 @@ def test_invalid_employee_year_and_period_are_rejected(db):
             datetime(YEAR, 3, 31),  # type: ignore[arg-type]
             as_of=date(YEAR, 3, 31),
         )
-    with pytest.raises(AccrualError, match="before date_of_joining"):
-        accrue_month(
-            db,
-            employee.job_code,
-            _month_end(YEAR, 6),
-            as_of=_month_end(YEAR, 6),
-        )
+    with db.no_autoflush:
+        employee.last_working_date = date(YEAR, 1, 1)
+        with pytest.raises(AccrualError, match="before date_of_joining"):
+            accrue_month(
+                db,
+                employee.job_code,
+                _month_end(YEAR, 6),
+                as_of=_month_end(YEAR, 6),
+            )
+        employee.last_working_date = None
     with pytest.raises(SystemExit, match="do not open a database"):
         main(["upfront", "--year", str(YEAR)])
 

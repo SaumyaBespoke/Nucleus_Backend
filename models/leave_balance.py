@@ -1,7 +1,6 @@
 """Leave balance snapshot and FIFO source buckets.
 
-Not imported by the running API. ``models.leaves`` still owns the legacy
-``nc_leave_balance`` mapping until cutover.
+``models.leaves`` imports this module. The legacy balance mapping is retired.
 """
 
 import uuid

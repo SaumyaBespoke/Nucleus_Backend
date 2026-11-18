@@ -69,6 +69,93 @@ def scratch_database_url() -> str:
     return url.strip()
 
 
+def _ensure_employee_employment_columns(connection) -> None:
+    """Add the Phase 13.3 columns to the existing scratch employee table.
+
+    ``create_all`` does not alter a table that already exists. The statements
+    name ``leave_ledger_it`` explicitly and run only after
+    ``current_database()`` is the scratch database.
+    """
+
+    connection.execute(
+        text(
+            "ALTER TABLE leave_ledger_it.nc_employee_details "
+            "ADD COLUMN IF NOT EXISTS reporting_manager_user_id UUID, "
+            "ADD COLUMN IF NOT EXISTS date_of_joining DATE, "
+            "ADD COLUMN IF NOT EXISTS last_working_date DATE"
+        )
+    )
+    connection.execute(
+        text(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM pg_constraint AS constraint_row
+                    JOIN pg_class AS table_row
+                      ON table_row.oid = constraint_row.conrelid
+                    JOIN pg_namespace AS namespace
+                      ON namespace.oid = table_row.relnamespace
+                    WHERE namespace.nspname = 'leave_ledger_it'
+                      AND table_row.relname = 'nc_employee_details'
+                      AND constraint_row.conname = 'ck_nc_employee_details_employment_dates'
+                ) THEN
+                    ALTER TABLE leave_ledger_it.nc_employee_details
+                        ADD CONSTRAINT ck_nc_employee_details_employment_dates
+                        CHECK (
+                            last_working_date IS NULL
+                            OR date_of_joining IS NULL
+                            OR last_working_date >= date_of_joining
+                        );
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM pg_constraint AS constraint_row
+                    JOIN pg_class AS source_table
+                      ON source_table.oid = constraint_row.conrelid
+                    JOIN pg_namespace AS source_namespace
+                      ON source_namespace.oid = source_table.relnamespace
+                    JOIN pg_class AS referenced_table
+                      ON referenced_table.oid = constraint_row.confrelid
+                    JOIN pg_namespace AS referenced_namespace
+                      ON referenced_namespace.oid = referenced_table.relnamespace
+                    JOIN pg_attribute AS source_column
+                      ON source_column.attrelid = constraint_row.conrelid
+                     AND source_column.attnum = constraint_row.conkey[1]
+                    JOIN pg_attribute AS referenced_column
+                      ON referenced_column.attrelid = constraint_row.confrelid
+                     AND referenced_column.attnum = constraint_row.confkey[1]
+                    WHERE source_namespace.nspname = 'leave_ledger_it'
+                      AND source_table.relname = 'nc_employee_details'
+                      AND constraint_row.contype = 'f'
+                      AND constraint_row.conname = 'fk_nc_employee_details_reporting_manager_user_id'
+                      AND cardinality(constraint_row.conkey) = 1
+                      AND source_column.attname = 'reporting_manager_user_id'
+                      AND referenced_namespace.nspname = 'leave_ledger_it'
+                      AND referenced_table.relname = 'nc_user'
+                      AND referenced_column.attname = 'user_id'
+                      AND constraint_row.confdeltype = 'a'
+                ) THEN
+                    ALTER TABLE leave_ledger_it.nc_employee_details
+                        ADD CONSTRAINT fk_nc_employee_details_reporting_manager_user_id
+                        FOREIGN KEY (reporting_manager_user_id)
+                        REFERENCES leave_ledger_it.nc_user (user_id)
+                        ON DELETE NO ACTION;
+                END IF;
+            END $$
+            """
+        )
+    )
+    connection.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS "
+            "ix_nc_employee_details_reporting_manager_user_id "
+            "ON leave_ledger_it.nc_employee_details (reporting_manager_user_id)"
+        )
+    )
+
+
 def _require_current_database(connection) -> None:
     current = connection.execute(text("SELECT current_database()")).scalar_one()
     if current != SCRATCH_DATABASE_NAME:
@@ -136,6 +223,9 @@ def postgres_engine():
             translated,
             tables=[Base.metadata.tables[name] for name in LEDGER_TABLES],
         )
+        with translated.begin() as connection:
+            _require_current_database(connection)
+            _ensure_employee_employment_columns(connection)
         yield translated
     finally:
         if created_schema:

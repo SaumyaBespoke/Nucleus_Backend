@@ -13,9 +13,8 @@ are copied onto the request. Later changes to the policy or the holiday
 calendar do not rewrite those rows.
 
 A reporting manager comes from ``resolve_reporting_manager``. That helper
-reads ``reporting_manager_user_id``, which is not mapped on the employee
-model until the migration cutover. A null result routes the request to HR
-with no snapshotted approver. Active reviewers are listed on the outbox
+reads the mapped ``reporting_manager_user_id`` column. A null result routes
+the request to HR with no snapshotted approver. Active reviewers are listed on the outbox
 event when any exist. An empty reviewer list still completes the submission
 and still names the employee as a recipient. ``accessLevel`` is not read.
 
