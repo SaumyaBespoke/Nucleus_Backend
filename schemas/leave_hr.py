@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from schemas.leave_common import Quantity
 from schemas.leave_requests import (
@@ -66,6 +66,23 @@ class PolicyResponse(BaseModel):
     types: tuple[LeaveTypeResponse, ...]
 
 
+def _raw_notice_days(value: object) -> list[int] | None:
+    """Reject notice days before Pydantic coerces booleans or numeric strings."""
+
+    if value is None:
+        return None
+    if type(value) is not list:
+        raise ValueError("expiry_notice_lead_days must be a list of positive days or null")
+    days: list[int] = []
+    for item in value:
+        if type(item) is bool or type(item) is not int or item <= 0:
+            raise ValueError("expiry_notice_lead_days must contain positive integers")
+        if item in days:
+            raise ValueError("expiry_notice_lead_days must not contain duplicate days")
+        days.append(item)
+    return days
+
+
 class OpenPolicyBody(BaseModel):
     effective_from: date
     entitlements: dict[LeaveTypeCode, Quantity]
@@ -77,6 +94,11 @@ class OpenPolicyBody(BaseModel):
     outbox_max_attempts: int | None = None
     outbox_backoff_seconds: int | None = None
 
+    @field_validator("expiry_notice_lead_days", mode="before")
+    @classmethod
+    def _notice_days(cls, value: object) -> list[int] | None:
+        return _raw_notice_days(value)
+
 
 class PolicyPatchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -85,6 +107,11 @@ class PolicyPatchBody(BaseModel):
     approval_reminder_after_days: int | None = None
     outbox_max_attempts: int | None = None
     outbox_backoff_seconds: int | None = None
+
+    @field_validator("expiry_notice_lead_days", mode="before")
+    @classmethod
+    def _notice_days(cls, value: object) -> list[int] | None:
+        return _raw_notice_days(value)
 
     def changes(self) -> dict[str, object]:
         return self.model_dump(exclude_unset=True)

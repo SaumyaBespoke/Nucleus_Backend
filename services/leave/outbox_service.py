@@ -8,6 +8,8 @@ does not change balances, requests, or ledger rows.
 Recipients come from the facts stored on the event: the employee, the
 snapshotted approver, and the HR reviewers captured when the event was
 written. A later membership change does not add or remove recipients.
+A ``leave_approval_reminder`` whose request is no longer ``pending`` is
+marked processed and creates no notification and no email.
 
 Email is optional. With no sender configured, email is skipped and the
 in-app rows still stand. A sender failure keeps those rows and records
@@ -25,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_leave_policy
+from models.leave_request import nc_leave_request
 from models.user import nc_user
 
 _EVENT_TYPES = frozenset(
@@ -158,6 +161,8 @@ def deliver_claimed(
     when email fails. A delivery error moves the row back to ``pending``,
     or to ``failed`` when the open policy's ``outbox_max_attempts`` is set
     and this attempt reaches it. A null maximum leaves the row ``pending``.
+    A reminder whose request is not still ``pending`` is processed with no
+    notification and no email.
     """
 
     moment = _moment(now)
@@ -170,6 +175,14 @@ def deliver_claimed(
             raise OutboxNotFound("outbox event does not exist")
         if row.status != "processing":
             raise OutboxConflict(f"outbox event is {row.status}")
+        if _reminder_no_longer_pending(session, row):
+            row.email_status = "skipped"
+            row.status = "processed"
+            row.processed_at = moment
+            row.next_retry_at = None
+            row.last_error = None
+            session.flush()
+            return _outcome(session, row)
         try:
             _create_notifications(session, row)
             _consider_email(session, row, email_sender)
@@ -233,6 +246,31 @@ def requeue_outbox(session: Session, outbox_id: uuid.UUID) -> OutboxRecord:
             last_error=row.last_error,
             next_retry_at=row.next_retry_at,
         )
+
+
+def _reminder_no_longer_pending(session: Session, row: nc_leave_outbox) -> bool:
+    """True when a reminder's request exists and is not ``pending``.
+
+    A reminder with no request id keeps the payload recipients. A stored
+    id that no longer matches a request is treated as obsolete.
+    """
+
+    if row.event_type != "leave_approval_reminder":
+        return False
+    request_id = row.leave_request_code
+    if request_id is None:
+        payload = row.payload if type(row.payload) is dict else {}
+        raw = payload.get("leave_request_code")
+        if type(raw) is not str:
+            return False
+        try:
+            request_id = uuid.UUID(raw)
+        except ValueError:
+            return False
+    request = session.get(nc_leave_request, request_id)
+    if request is None:
+        return True
+    return request.status != "pending"
 
 
 def _create_notifications(session: Session, row: nc_leave_outbox) -> None:

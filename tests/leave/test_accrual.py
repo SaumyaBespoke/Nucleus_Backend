@@ -27,7 +27,7 @@ from services.leave.accrual_service import (
     allocate_upfront,
 )
 from services.leave.balance_service import validate_balance
-from services.leave.commands import main, run_accrue, run_upfront
+from services.leave.commands import execute_command, run_accrue, run_upfront
 from services.leave.quantities import (
     earned_leave_credit,
     earned_leave_cumulative,
@@ -522,8 +522,14 @@ def test_invalid_employee_year_and_period_are_rejected(db):
                 as_of=_month_end(YEAR, 6),
             )
         employee.last_working_date = None
-    with pytest.raises(SystemExit, match="do not open a database"):
-        main(["upfront", "--year", str(YEAR)])
+    def _refuse_database():
+        raise AssertionError("scheduled command opened a database")
+
+    with pytest.raises(AssertionError, match="opened a database"):
+        execute_command(
+            ["upfront", "--year", str(YEAR)],
+            session_factory=_refuse_database,
+        )
 
     assert missing.value.status_code == 404
     assert _buckets(db, employee.job_code) == []

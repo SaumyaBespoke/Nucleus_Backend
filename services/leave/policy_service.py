@@ -734,8 +734,10 @@ def _notice_days(value: object) -> list[int] | None:
         raise PolicyError("expiry_notice_lead_days must be a list of positive days or null")
     days: list[int] = []
     for item in value:
-        if type(item) is not int or item <= 0:
+        if type(item) is bool or type(item) is not int or item <= 0:
             raise PolicyError("expiry_notice_lead_days must contain positive integers")
+        if item in days:
+            raise PolicyError("expiry_notice_lead_days must not contain duplicate days")
         days.append(item)
     return days
 

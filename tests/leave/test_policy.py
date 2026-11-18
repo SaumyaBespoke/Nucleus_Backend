@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
@@ -23,6 +24,7 @@ from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.leave_request import nc_leave_request
 from models.user import nc_user
+from schemas.leave_hr import PolicyPatchBody
 from services.leave.accrual_service import allocate_upfront
 from services.leave.identity import EmployeeNotFound
 from services.leave.policy_service import (
@@ -387,6 +389,54 @@ def test_operational_patch_cannot_change_el_entitlement(db):
     assert {item.annual_entitlement for item in patched.types if item.type_code == "EL"} == {
         SIXTEEN
     }
+
+
+def test_expiry_notice_lead_days_reject_invalid_values(db):
+    actor = _reviewer(db)
+    current = _policy(db, actor)
+    invalid = (
+        True,
+        30,
+        "30",
+        [True],
+        [1.5],
+        ["30"],
+        [0],
+        [-7],
+        [30, 30],
+        [30, 7, 30],
+    )
+    for value in invalid:
+        with pytest.raises(PolicyError, match="expiry_notice_lead_days must"):
+            update_current_policy(
+                db,
+                actor_user_id=actor.user_id,
+                changes={"expiry_notice_lead_days": value},
+            )
+        with pytest.raises(ValidationError):
+            PolicyPatchBody(expiry_notice_lead_days=value)
+    db.refresh(current)
+    assert current.expiry_notice_lead_days is None
+
+    cleared = update_current_policy(
+        db,
+        actor_user_id=actor.user_id,
+        changes={"expiry_notice_lead_days": []},
+    )
+    assert cleared.expiry_notice_lead_days == []
+    reset = update_current_policy(
+        db,
+        actor_user_id=actor.user_id,
+        changes={"expiry_notice_lead_days": None},
+    )
+    assert reset.expiry_notice_lead_days is None
+    stored = update_current_policy(
+        db,
+        actor_user_id=actor.user_id,
+        changes={"expiry_notice_lead_days": [7, 30]},
+    )
+    assert stored.expiry_notice_lead_days == [7, 30]
+    assert PolicyPatchBody(expiry_notice_lead_days=[30, 7]).expiry_notice_lead_days == [30, 7]
 
 
 def test_existing_request_keeps_its_policy_when_the_next_version_opens(db):

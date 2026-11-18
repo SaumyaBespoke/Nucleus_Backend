@@ -21,7 +21,7 @@ from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_
 from models.leave_policy import nc_leave_policy, nc_leave_type
 from models.leave_request import nc_leave_cancellation, nc_leave_request
 from models.user import nc_user
-from services.leave.commands import main, requeue_outbox, run_outbox_worker
+from services.leave.commands import execute_command, main, requeue_outbox, run_outbox_worker
 from services.leave.notification_service import (
     NotificationNotFound,
     list_notifications,
@@ -465,6 +465,66 @@ def test_unconfigured_email_still_creates_the_notification(postgres_db):
     assert missing.email_attempt_count == 0
 
 
+def test_successful_email_is_sent_once_and_the_notification_stays(postgres_engine):
+    graph = _commit_request(postgres_engine, email="person@example.com")
+    calls: list[tuple] = []
+
+    def _sender(messages):
+        calls.append(messages)
+
+    try:
+        _refuse_older_due(postgres_engine, EARLY)
+        first = run_worker(
+            _factory(postgres_engine),
+            now=NOW,
+            limit=1,
+            email_sender=_sender,
+        )
+        original_ids = _notification_ids(postgres_engine, graph["outbox_id"])
+        _refuse_older_due(postgres_engine, EARLY)
+        second = run_worker(
+            _factory(postgres_engine),
+            now=NOW,
+            limit=1,
+            email_sender=_sender,
+        )
+        session, connection = _connected(postgres_engine)
+        try:
+            outbox = session.get(nc_leave_outbox, graph["outbox_id"])
+            notifications = _notifications(session, graph["outbox_id"])
+            assert first[0].status == "processed"
+            assert first[0].email_status == "sent"
+            assert first[0].notification_count == 2
+            assert first[0].attempt_count == 1
+            assert second == ()
+            assert len(calls) == 1
+            assert len(calls[0]) == 1
+            message = calls[0][0]
+            assert message.recipient_user_id == graph["employee_user_id"]
+            assert message.email == "person@example.com"
+            assert message.subject == "Leave submitted"
+            assert "Type CL." in message.body
+            assert "Quantity 0.5000." in message.body
+            assert str(graph["request_id"]) in message.body
+            assert outbox.status == "processed"
+            assert outbox.email_status == "sent"
+            assert outbox.attempt_count == 1
+            assert outbox.email_attempt_count == 1
+            assert outbox.last_error is None
+            assert outbox.next_retry_at is None
+            assert outbox.processed_at is not None
+            assert {item.notification_id for item in notifications} == original_ids
+            assert {item.recipient_user_id for item in notifications} == {
+                graph["employee_user_id"],
+                graph["manager_id"],
+            }
+        finally:
+            session.close()
+            connection.close()
+    finally:
+        _delete_graph(postgres_engine, graph)
+
+
 def test_recipient_reads_only_their_notification(postgres_db):
     employee = _user(postgres_db)
     other = _user(postgres_db)
@@ -553,10 +613,16 @@ def test_requeue_restores_failed_and_processing_events(postgres_db):
     with pytest.raises(OutboxError, match="outbox_id must be a UUID"):
         requeue_outbox(postgres_db, "not-a-uuid")  # type: ignore[arg-type]
     assert calls == []
-    with pytest.raises(SystemExit, match="do not open a database"):
-        main(["outbox-worker"])
-    with pytest.raises(SystemExit, match="do not open a database"):
-        main(["requeue-outbox", "--outbox-id", str(uuid.uuid4())])
+    def _refuse_database():
+        raise AssertionError("scheduled command opened a database")
+
+    with pytest.raises(AssertionError, match="opened a database"):
+        execute_command(["outbox-worker"], session_factory=_refuse_database)
+    with pytest.raises(AssertionError, match="opened a database"):
+        execute_command(
+            ["requeue-outbox", "--outbox-id", str(uuid.uuid4())],
+            session_factory=_refuse_database,
+        )
     with pytest.raises(SystemExit):
         main(["requeue-outbox", "--outbox-id", "not-a-uuid"])
 

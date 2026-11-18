@@ -25,7 +25,7 @@ from models.user import nc_user
 from services.leave.accrual_service import allocate_upfront
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 from services.leave.balance_service import validate_balance
-from services.leave.commands import main, run_year_end
+from services.leave.commands import execute_command, run_year_end
 from services.leave.ledger import LedgerPost, post_transaction, reverse_transaction
 from services.leave.request_service import cancel_request, submit_request
 from services.leave.year_end_service import YearEndError, process_year_end
@@ -696,8 +696,14 @@ def test_year_end_command_replays_without_committing(db):
         if item.job_code == employee.job_code and item.type_code == "CL"
     }
     assert replayed == {"replayed"}
-    with pytest.raises(SystemExit, match="do not open a database"):
-        main(["year-end", "--year", str(YEAR)])
+    def _refuse_database():
+        raise AssertionError("scheduled command opened a database")
+
+    with pytest.raises(AssertionError, match="opened a database"):
+        execute_command(
+            ["year-end", "--year", str(YEAR)],
+            session_factory=_refuse_database,
+        )
 
 
 def test_concurrent_year_end_posts_one_expiry(postgres_engine):

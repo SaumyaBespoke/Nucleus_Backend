@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from models.leave_notification import nc_notification
@@ -65,19 +65,32 @@ def mark_notification_read(
 ) -> NotificationRecord:
     """Set ``read_at`` when this login owns the notification.
 
-    A missing row and another recipient's row are both not found. The first
-    read time is kept. No leave status changes.
+    The write is one update that matches only an unread row for this
+    recipient. A concurrent update waits for that row lock, then matches
+    nothing once the first transaction has committed, so the first
+    timestamp stays. A missing row and another recipient's row are both
+    not found. No leave status changes.
     """
 
     user_id = _uuid(user_id, "user_id")
     notification_id = _uuid(notification_id, "notification_id")
     with session.begin_nested():
-        row = session.get(nc_notification, notification_id)
+        session.connection().execute(
+            update(nc_notification)
+            .where(
+                nc_notification.notification_id == notification_id,
+                nc_notification.recipient_user_id == user_id,
+                nc_notification.read_at.is_(None),
+            )
+            .values(read_at=datetime.now(timezone.utc))
+        )
+        row = session.scalars(
+            select(nc_notification)
+            .where(nc_notification.notification_id == notification_id)
+            .execution_options(populate_existing=True)
+        ).one_or_none()
         if row is None or row.recipient_user_id != user_id:
             raise NotificationNotFound("notification does not exist")
-        if row.read_at is None:
-            row.read_at = datetime.now(timezone.utc)
-            session.flush()
         return _record(row)
 
 
