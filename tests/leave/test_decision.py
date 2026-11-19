@@ -19,7 +19,6 @@ from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_allocation, nc_leave_transaction
 from models.leave_notification import (
-    nc_leave_hr_reviewer,
     nc_leave_outbox,
     nc_notification,
 )
@@ -35,7 +34,6 @@ from models.leave_request import (
 )
 from models.user import nc_user
 from services.leave.accrual_service import allocate_upfront
-from services.leave.policy_service import deactivate_hr_reviewer
 from services.leave.decision_service import (
     DecisionConflict,
     DecisionError,
@@ -65,14 +63,12 @@ def db(postgres_db):
     for model in (
         nc_leave_outbox,
         nc_notification,
-        nc_leave_hr_reviewer,
-        nc_company_holiday,
+            nc_company_holiday,
     ):
         model.__table__.create(connection, checkfirst=True)
     for name in (
         "nc_leave_outbox",
         "nc_notification",
-        "nc_leave_hr_reviewer",
         "nc_company_holiday",
     ):
         schemas = postgres_db.execute(
@@ -155,8 +151,7 @@ def _policy(session) -> nc_leave_policy:
 
 
 def _reviewer(session, *, active: bool = True, access_level: int = 1) -> nc_user:
-    user = _user(session, access_level=access_level)
-    session.add(nc_leave_hr_reviewer(user_id=user.user_id, is_active=active))
+    user = _user(session, access_level=5 if active else access_level)
     session.flush()
     return user
 
@@ -376,6 +371,7 @@ def test_assigned_manager_approves_and_converts_reservations(db):
     assert len(events) == 1
     assert events[0].idempotency_key == f"leave_approved:{submitted.leave_request_code}"
     assert events[0].payload["recipient_user_ids"] == [str(employee.user_id)]
+    assert "hr_admin_user_ids" not in events[0].payload
     assert "hr_reviewer_user_ids" not in events[0].payload
     assert _notifications(db, submitted.leave_request_code) == []
 
@@ -439,6 +435,7 @@ def test_hr_can_approve_a_manager_routed_request(db):
     assert actions[0].comment == "approved by HR"
     event = _events(db, employee.job_code, "leave_approved")[0]
     assert event.payload["recipient_user_ids"] == [str(employee.user_id)]
+    assert "hr_admin_user_ids" not in event.payload
     assert "hr_reviewer_user_ids" not in event.payload
     assert _balance(db, employee.job_code).used_quantity == ONE
 
@@ -477,9 +474,9 @@ def test_hr_can_approve_and_reject_hr_routed_requests(db):
     assert rejected.status == "rejected"
     approval = _events(db, employee.job_code, "leave_approved")[0]
     rejection = _events(db, employee.job_code, "leave_rejected")[0]
-    assert str(reviewer.user_id) in approval.payload["hr_reviewer_user_ids"]
+    assert str(reviewer.user_id) in approval.payload["hr_admin_user_ids"]
     assert str(employee.user_id) in approval.payload["recipient_user_ids"]
-    assert str(reviewer.user_id) in rejection.payload["hr_reviewer_user_ids"]
+    assert str(reviewer.user_id) in rejection.payload["hr_admin_user_ids"]
     assert all(
         day.blocks_calendar is True for day in _days(db, monday.leave_request_code)
     )
@@ -904,8 +901,7 @@ def test_concurrent_decisions_post_one_usage(postgres_engine):
         for model in (
             nc_leave_outbox,
             nc_notification,
-            nc_leave_hr_reviewer,
-            nc_company_holiday,
+                    nc_company_holiday,
         ):
             model.__table__.create(connection, checkfirst=True)
 
@@ -1031,8 +1027,8 @@ def test_deactivated_reviewer_cannot_decide_after_the_lock(postgres_engine):
             assert _events(session, identity["job_code"], "leave_approved") == []
             assert _events(session, identity["job_code"], "leave_rejected") == []
             assert _actions(session, identity["request_code"], "approve") == []
-            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
-            assert other.is_active is False
+            other = session.get(nc_user, identity["other_id"])
+            assert other.accessLevel == 1
         finally:
             session.close()
             connection.close()
@@ -1064,8 +1060,8 @@ def test_deactivated_reviewer_cannot_reverse_after_the_lock(postgres_engine):
             assert _movements(session, identity["job_code"], "restoration") == []
             assert _events(session, identity["job_code"], "leave_hr_override") == []
             assert _actions(session, identity["request_code"], "hr_reverse") == []
-            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
-            assert other.is_active is False
+            other = session.get(nc_user, identity["other_id"])
+            assert other.accessLevel == 1
         finally:
             session.close()
             connection.close()
@@ -1081,8 +1077,7 @@ def _prepare_decision_tables(engine) -> None:
         for model in (
             nc_leave_outbox,
             nc_notification,
-            nc_leave_hr_reviewer,
-            nc_company_holiday,
+                    nc_company_holiday,
         ):
             model.__table__.create(connection, checkfirst=True)
 
@@ -1298,11 +1293,6 @@ def _delete_seed(engine, identity: dict) -> None:
             )
         )
         session.execute(delete(nc_EmployeeDetails).where(nc_EmployeeDetails.job_code == job))
-        session.execute(
-            delete(nc_leave_hr_reviewer).where(
-                nc_leave_hr_reviewer.user_id.in_(identity["user_ids"])
-            )
-        )
         session.execute(delete(nc_user).where(nc_user.user_id.in_(identity["user_ids"])))
         session.commit()
     except Exception:
@@ -1318,7 +1308,7 @@ def _assert_reviewer_wait(lock_row) -> None:
     assert lock_row[2] == "transactionid"
     assert lock_row[3] == "transactionid"
     assert lock_row[4] == "ShareLock"
-    assert lock_row[5] == "nc_leave_hr_reviewer"
+    assert lock_row[5] == "nc_user"
 
 
 def _race_deactivated_reviewer(engine, identity: dict, operation, forbidden):
@@ -1337,11 +1327,13 @@ def _race_deactivated_reviewer(engine, identity: dict, operation, forbidden):
     def _hold() -> None:
         session, connection = _connected(engine)
         try:
-            deactivate_hr_reviewer(
-                session,
-                actor_user_id=identity["actor_id"],
-                user_id=identity["other_id"],
-            )
+            holder = session.scalars(
+                select(nc_user)
+                .where(nc_user.user_id == identity["other_id"])
+                .with_for_update()
+            ).one()
+            holder.accessLevel = 1
+            session.flush()
             holder_ready.set()
             if not release_holder.wait(15):
                 raise TimeoutError("the holding deactivation was not released")
@@ -1437,8 +1429,8 @@ def _await_reviewer_lock(engine) -> tuple:
                       AND blocked.wait_event_type = 'Lock'
                       AND blocked.wait_event = 'transactionid'
                       AND namespace.nspname = 'leave_ledger_it'
-                      AND relation.relname = 'nc_leave_hr_reviewer'
-                      AND blocked.query LIKE 'SELECT leave_ledger_it.nc_leave_hr_reviewer.%'
+                      AND relation.relname = 'nc_user'
+                      AND blocked.query LIKE 'SELECT leave_ledger_it.nc_user.%'
                     """
                 )
             ).all()
@@ -1446,7 +1438,7 @@ def _await_reviewer_lock(engine) -> tuple:
                 return rows[0]
             time.sleep(0.02)
         pytest.fail(
-            "HR mutation did not wait on the open nc_leave_hr_reviewer row lock",
+            "HR mutation did not wait on the open nc_user row lock",
             pytrace=False,
         )
     finally:

@@ -1,8 +1,8 @@
-"""Active employee, reporting manager, and HR reviewer resolution.
+"""Active employee and reporting-manager resolution.
 
 Leave ownership stays ``nc_employee_details.job_code``. The caller passes
 the authenticated ``member_id``, which is ``nc_user.user_id``. HR authority
-is an active ``nc_leave_hr_reviewer`` row. ``accessLevel`` is not read.
+is central access level 5 and is not decided in this module.
 
 The reporting manager is the mapped ``reporting_manager_user_id`` column.
 A null value stays null. A missing attribute is not treated as null. This
@@ -17,7 +17,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.employeeDetails import nc_EmployeeDetails
-from models.leave_notification import nc_leave_hr_reviewer
 
 
 class IdentityError(Exception):
@@ -78,17 +77,6 @@ def resolve_reporting_manager(employee: nc_EmployeeDetails) -> uuid.UUID | None:
     if manager_id is None:
         return None
     return _user_id(manager_id, "reporting_manager_user_id")
-
-
-def is_active_hr_reviewer(session: Session, user_id: uuid.UUID) -> bool:
-    """Return whether ``user_id`` has an active HR reviewer row.
-
-    A missing row and an inactive row are not HR. The user's access level
-    is not consulted.
-    """
-
-    reviewer = session.get(nc_leave_hr_reviewer, _user_id(user_id, "user_id"))
-    return reviewer is not None and reviewer.is_active is True
 
 
 def _user_id(value: uuid.UUID, name: str) -> uuid.UUID:

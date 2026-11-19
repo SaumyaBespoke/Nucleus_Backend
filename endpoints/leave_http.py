@@ -15,6 +15,7 @@ from services.leave.balance_service import BalanceError
 from services.leave.decision_service import DecisionError
 from services.leave.identity import IdentityError
 from services.leave.notification_service import NotificationError
+from services.leave.policy_document_service import PolicyDocumentError
 from services.leave.policy_service import PolicyError
 from services.leave.report_service import ReportError
 from services.leave.request_service import RequestError
@@ -23,6 +24,7 @@ _SERVICE_ERRORS = (
     RequestError,
     DecisionError,
     PolicyError,
+    PolicyDocumentError,
     AdjustmentError,
     ReportError,
     NotificationError,

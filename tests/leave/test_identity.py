@@ -11,12 +11,11 @@ import pytest
 from sqlalchemy import text
 
 from models.employeeDetails import nc_EmployeeDetails
-from models.leave_notification import nc_leave_hr_reviewer
 from models.user import nc_user
+from security import is_hr_admin
 from services.leave.identity import (
     AmbiguousEmployee,
     EmployeeNotFound,
-    is_active_hr_reviewer,
     resolve_active_employee,
     resolve_reporting_manager,
 )
@@ -28,16 +27,6 @@ _CODES = itertools.count(90000)
 def db(postgres_db):
     current = postgres_db.execute(text("SELECT current_database()")).scalar_one()
     assert current == "nucleus_alembic_scratch"
-    connection = postgres_db.connection()
-    nc_leave_hr_reviewer.__table__.create(connection, checkfirst=True)
-    schemas = postgres_db.execute(
-        text(
-            "SELECT n.nspname FROM pg_class c "
-            "JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE c.relname = 'nc_leave_hr_reviewer'"
-        )
-    ).scalars().all()
-    assert schemas == ["leave_ledger_it"]
     return postgres_db
 
 
@@ -140,60 +129,20 @@ def test_null_deleted_is_not_active(db):
     assert resolved.job_code == active.job_code
 
 
-def test_missing_reviewer_is_not_hr(db):
+def test_only_access_level_five_is_hr_admin(db):
     results = []
-    for level in (1, 2, 3):
+    for level in (1, 2, 3, 4, 0, 99):
         user = _user(db, access_level=level)
-        results.append(is_active_hr_reviewer(db, user.user_id))
+        results.append(is_hr_admin(db, user.user_id))
 
-    assert results == [False, False, False]
-
-
-def test_inactive_reviewer_is_not_hr(db):
-    user = _user(db, access_level=1)
-    db.add(
-        nc_leave_hr_reviewer(
-            user_id=user.user_id,
-            is_active=False,
-            created_by=user.user_id,
-        )
-    )
+    assert results == [False, False, False, False, False, False]
+    admin = _user(db, access_level=5)
+    assert is_hr_admin(db, admin.user_id) is True
+    admin.deleted = True
     db.flush()
-
-    assert is_active_hr_reviewer(db, user.user_id) is False
-
-
-def test_active_reviewer_is_hr(db):
-    user = _user(db, access_level=1)
-    db.add(nc_leave_hr_reviewer(user_id=user.user_id, is_active=True))
-    db.flush()
-
-    assert is_active_hr_reviewer(db, user.user_id) is True
-
-
-def test_hr_result_ignores_access_level(db):
-    user = _user(db, access_level=1)
-    db.add(nc_leave_hr_reviewer(user_id=user.user_id, is_active=True))
-    db.flush()
-
-    results = []
-    for level in (1, 2, 3):
-        user.accessLevel = level
-        db.flush()
-        results.append(is_active_hr_reviewer(db, user.user_id))
-
-    assert results == [True, True, True]
-
-    reviewer = db.get(nc_leave_hr_reviewer, user.user_id)
-    reviewer.is_active = False
-    db.flush()
-    inactive = []
-    for level in (1, 2, 3):
-        user.accessLevel = level
-        db.flush()
-        inactive.append(is_active_hr_reviewer(db, user.user_id))
-
-    assert inactive == [False, False, False]
+    assert is_hr_admin(db, admin.user_id) is False
+    assert is_hr_admin(db, uuid.uuid4()) is False
+    assert is_hr_admin(db, "not-a-uuid") is False
 
 
 def test_null_reporting_manager_is_not_replaced(db):

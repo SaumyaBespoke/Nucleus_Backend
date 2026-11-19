@@ -14,21 +14,20 @@ calendar do not rewrite those rows.
 
 A reporting manager comes from ``resolve_reporting_manager``. That helper
 reads the mapped ``reporting_manager_user_id`` column. A null result routes
-the request to HR with no snapshotted approver. Active reviewers are listed on the outbox
-event when any exist. An empty reviewer list still completes the submission
-and still names the employee as a recipient. ``accessLevel`` is not read.
+the request to HR with no snapshotted approver. Active HR Admin users are
+listed on the outbox event when any exist. An empty list still completes
+the submission and still names the employee as a recipient.
 
 An employee submission eight or more calendar days after the earliest
 session is refused. The approved exception path is ``submit_hr_exception``:
-an active reviewer, ``hr_exception_by``, and ``hr_exception_reason``. A
-second submission of the same active session conflicts. Replaying the
-reservation for an existing request is the balance service, which returns
-the cycle-1 rows and does not post them again.
+an HR Admin, ``hr_exception_by``, and ``hr_exception_reason``. A second
+submission of the same active session conflicts. Replaying the reservation
+for an existing request is the balance service, which returns the cycle-1
+rows and does not post them again.
 
-HR exception and HR cancellation lock the acting reviewer's membership
-row and read ``is_active`` again after that lock, before a leave request
-is locked. The lock stays until the caller commits. Manager and employee
-paths do not take it. ``accessLevel`` is not read.
+HR exception and HR cancellation lock the acting user and read access
+level 5 again after that lock, before a leave request is locked. The lock
+stays until the caller commits. Manager and employee paths do not take it.
 """
 
 import uuid
@@ -43,7 +42,8 @@ from sqlalchemy.orm import Session
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_allocation
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox
+import security
+from models.leave_notification import nc_leave_outbox
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.leave_request import (
     nc_leave_cancellation,
@@ -611,7 +611,7 @@ def _outbox(
         "recipient_user_ids": [str(value) for value in recipients],
     }
     if routed_to == "hr":
-        payload["hr_reviewer_user_ids"] = [str(value) for value in reviewer_ids]
+        payload["hr_admin_user_ids"] = [str(value) for value in reviewer_ids]
     session.add(
         nc_leave_outbox(
             event_type="leave_submitted",
@@ -711,13 +711,9 @@ def _current_holidays(session: Session) -> tuple[date, ...]:
 
 
 def _active_reviewer_ids(session: Session) -> tuple[uuid.UUID, ...]:
-    return tuple(
-        session.scalars(
-            select(nc_leave_hr_reviewer.user_id)
-            .where(nc_leave_hr_reviewer.is_active.is_(True))
-            .order_by(nc_leave_hr_reviewer.user_id)
-        ).all()
-    )
+    """HR Admin recipients. The payload key is ``hr_admin_user_ids``."""
+
+    return security.hr_admin_user_ids(session)
 
 
 def _window_days(value: object) -> int:
@@ -1198,7 +1194,7 @@ def _cancellation_outbox(
         "recipient_user_ids": [str(value) for value in recipients],
     }
     if reviewers is not None:
-        payload["hr_reviewer_user_ids"] = [str(value) for value in reviewers]
+        payload["hr_admin_user_ids"] = [str(value) for value in reviewers]
     session.add(
         nc_leave_outbox(
             event_type="leave_cancelled",
@@ -1455,24 +1451,11 @@ def _optional_status(value: object) -> str | None:
 
 
 def _lock_active_reviewer(session: Session, user_id: uuid.UUID) -> uuid.UUID:
-    """Lock one membership row and accept only an active reviewer.
+    """Lock the actor and accept only central HR Admin access."""
 
-    The row lock is held until the caller commits. This function does not
-    lock any other reviewer row or the leave request.
-    """
-
-    user_id = _uuid(user_id, "actor_user_id")
-    statement = (
-        select(nc_leave_hr_reviewer)
-        .where(nc_leave_hr_reviewer.user_id == user_id)
-        .execution_options(populate_existing=True)
+    return security.lock_hr_admin(
+        session, _uuid(user_id, "actor_user_id"), RequestForbidden
     )
-    if _postgresql(session):
-        statement = statement.with_for_update()
-    row = session.scalars(statement).one_or_none()
-    if row is None or row.is_active is not True:
-        raise RequestForbidden("an active HR reviewer is required")
-    return user_id
 
 
 def _uuid(value: object, name: str) -> uuid.UUID:

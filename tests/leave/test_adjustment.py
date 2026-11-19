@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_transaction
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_notification
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
 from services.leave.accrual_service import allocate_upfront
@@ -26,7 +26,6 @@ from services.leave.adjustment_service import (
     AdjustmentForbidden,
     adjust_balance,
 )
-from services.leave.policy_service import deactivate_hr_reviewer
 from services.leave.balance_service import validate_balance
 from services.leave.request_service import submit_request
 
@@ -53,14 +52,12 @@ def db(postgres_db):
     for model in (
         nc_leave_outbox,
         nc_notification,
-        nc_leave_hr_reviewer,
-        nc_company_holiday,
+            nc_company_holiday,
     ):
         model.__table__.create(connection, checkfirst=True)
     for name in (
         "nc_leave_outbox",
         "nc_notification",
-        "nc_leave_hr_reviewer",
         "nc_company_holiday",
     ):
         schemas = postgres_db.execute(
@@ -84,7 +81,7 @@ def _user(session) -> nc_user:
 
 def _reviewer(session) -> nc_user:
     user = _user(session)
-    session.add(nc_leave_hr_reviewer(user_id=user.user_id, is_active=True))
+    user.accessLevel = 5
     session.flush()
     return user
 
@@ -366,7 +363,7 @@ def test_non_reviewer_cannot_adjust_a_balance(db):
     outsider = _user(db)
     outsider.accessLevel = 3
     db.flush()
-    with pytest.raises(AdjustmentForbidden, match="active HR reviewer"):
+    with pytest.raises(AdjustmentForbidden, match="HR Admin access is required"):
         _adjust(db, outsider, employee, token="outsider-credit")
 
     assert outsider.accessLevel == 3
@@ -386,7 +383,7 @@ def test_deactivated_reviewer_cannot_adjust_after_the_lock(postgres_engine):
         assert connection.execute(text("SELECT current_database()")).scalar_one() == (
             "nucleus_alembic_scratch"
         )
-        for model in (nc_leave_hr_reviewer, nc_leave_outbox):
+        for model in (nc_leave_outbox,):
             model.__table__.create(connection, checkfirst=True)
     identity = _seed_adjustment_pair(postgres_engine)
     holder_ready = threading.Event()
@@ -398,11 +395,13 @@ def test_deactivated_reviewer_cannot_adjust_after_the_lock(postgres_engine):
     def _hold() -> None:
         session, connection = _connected(postgres_engine)
         try:
-            deactivate_hr_reviewer(
-                session,
-                actor_user_id=identity["actor_id"],
-                user_id=identity["other_id"],
-            )
+            holder = session.scalars(
+                select(nc_user)
+                .where(nc_user.user_id == identity["other_id"])
+                .with_for_update()
+            ).one()
+            holder.accessLevel = 1
+            session.flush()
             holder_ready.set()
             if not release_holder.wait(15):
                 raise TimeoutError("the holding deactivation was not released")
@@ -455,7 +454,7 @@ def test_deactivated_reviewer_cannot_adjust_after_the_lock(postgres_engine):
         lock_row = _await_reviewer_lock(postgres_engine)
         assert lock_row[1] == "Lock"
         assert lock_row[2] == "transactionid"
-        assert lock_row[5] == "nc_leave_hr_reviewer"
+        assert lock_row[5] == "nc_user"
         release_holder.set()
         holder.join(20)
         waiter.join(20)
@@ -464,8 +463,8 @@ def test_deactivated_reviewer_cannot_adjust_after_the_lock(postgres_engine):
         session, connection = _connected(postgres_engine)
         try:
             assert _adjustment_count(session, "stale-adjustment") == 0
-            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
-            assert other.is_active is False
+            other = session.get(nc_user, identity["other_id"])
+            assert other.accessLevel == 1
         finally:
             session.close()
             connection.close()
@@ -607,8 +606,8 @@ def _await_reviewer_lock(engine) -> tuple:
                       AND blocked.wait_event_type = 'Lock'
                       AND blocked.wait_event = 'transactionid'
                       AND namespace.nspname = 'leave_ledger_it'
-                      AND relation.relname = 'nc_leave_hr_reviewer'
-                      AND blocked.query LIKE 'SELECT leave_ledger_it.nc_leave_hr_reviewer.%'
+                      AND relation.relname = 'nc_user'
+                      AND blocked.query LIKE 'SELECT leave_ledger_it.nc_user.%'
                     """
                 )
             ).all()
@@ -616,7 +615,7 @@ def _await_reviewer_lock(engine) -> tuple:
                 return rows[0]
             time.sleep(0.02)
         pytest.fail(
-            "adjustment did not wait on the open nc_leave_hr_reviewer row lock",
+            "adjustment did not wait on the open nc_user row lock",
             pytrace=False,
         )
     finally:
@@ -628,8 +627,8 @@ def _seed_adjustment_pair(engine) -> dict:
     try:
         actor = _user(session)
         other = _user(session)
-        session.add(nc_leave_hr_reviewer(user_id=actor.user_id, is_active=True))
-        session.add(nc_leave_hr_reviewer(user_id=other.user_id, is_active=True))
+        actor.accessLevel = 5
+        other.accessLevel = 5
         policy = _policy(session)
         employee = _employee(session)
         session.commit()
@@ -674,9 +673,6 @@ def _delete_adjustment_pair(engine, identity: dict) -> None:
             identity["actor_id"],
             identity["other_id"],
             identity["employee_user_id"],
-        )
-        session.execute(
-            delete(nc_leave_hr_reviewer).where(nc_leave_hr_reviewer.user_id.in_(ids))
         )
         session.execute(delete(nc_EmployeeDetails).where(nc_EmployeeDetails.job_code == job))
         session.execute(delete(nc_user).where(nc_user.user_id.in_(ids)))

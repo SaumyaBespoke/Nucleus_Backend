@@ -31,7 +31,7 @@ from database import Base
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_allocation, nc_leave_transaction
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_notification
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.leave_request import (
     nc_leave_cancellation,
@@ -57,7 +57,6 @@ LEAVE_TABLES = (
     "nc_leave_transaction",
     "nc_leave_outbox",
     "nc_notification",
-    "nc_leave_hr_reviewer",
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,10 +88,10 @@ def configured_mappers():
     configure_mappers()
 
 
-def test_fifteen_leave_tables_are_registered_once():
+def test_fourteen_leave_tables_are_registered_once():
     names = [name for name in Base.metadata.tables if name in LEAVE_TABLES]
     assert set(names) == set(LEAVE_TABLES)
-    assert len(names) == len(LEAVE_TABLES) == 15
+    assert len(names) == len(LEAVE_TABLES) == 14
 
 
 def test_new_balance_and_request_are_not_the_legacy_shapes():
@@ -108,7 +107,7 @@ def test_new_balance_and_request_are_not_the_legacy_shapes():
     assert isinstance(request.c.total_quantity.type, Numeric)
 
 
-def test_primary_keys_are_application_uuids_except_the_reviewer():
+def test_primary_keys_are_application_uuids():
     for table_name in LEAVE_TABLES:
         primary_key = list(_table(table_name).primary_key.columns)
         assert len(primary_key) == 1
@@ -117,12 +116,9 @@ def test_primary_keys_are_application_uuids_except_the_reviewer():
         assert column.type.as_uuid is True
         assert column.nullable is False
         assert column.server_default is None
-        if table_name == "nc_leave_hr_reviewer":
-            assert column.default is None
-        else:
-            assert column.default.is_callable is True
-            generated = column.default.arg(None)
-            assert isinstance(generated, uuid.UUID)
+        assert column.default.is_callable is True
+        generated = column.default.arg(None)
+        assert isinstance(generated, uuid.UUID)
 
 
 def test_quantities_are_numeric_and_dates_are_not_timestamps():
@@ -194,7 +190,6 @@ def test_audit_clocks_are_timezone_aware_and_json_columns_are_jsonb():
         "nc_leave_transaction",
         "nc_leave_outbox",
         "nc_notification",
-        "nc_leave_hr_reviewer",
     ):
         column = _table(table_name).c.created_at
         assert isinstance(column.type, DateTime)
@@ -285,8 +280,6 @@ def test_foreign_keys_use_no_action_and_the_approved_targets():
         ("nc_notification", "recipient_user_id"): "nc_user.user_id",
         ("nc_notification", "leave_request_code"): "nc_leave_request.leave_request_code",
         ("nc_notification", "leave_cancellation_id"): "nc_leave_cancellation.leave_cancellation_id",
-        ("nc_leave_hr_reviewer", "user_id"): "nc_user.user_id",
-        ("nc_leave_hr_reviewer", "created_by"): "nc_user.user_id",
     }
     declared = {
         (table_name, column.name): foreign_key
@@ -544,7 +537,6 @@ def test_leave_registration_module_uses_the_new_tables():
                 "    'nc_leave_request_day', 'nc_leave_allocation', 'nc_leave_request_action',\n"
                 "    'nc_leave_cancellation', 'nc_leave_cancellation_day',\n"
                 "    'nc_leave_transaction', 'nc_leave_outbox', 'nc_notification',\n"
-                "    'nc_leave_hr_reviewer',\n"
                 "}\n"
                 "assert registered <= set(Base.metadata.tables)\n"
                 "assert Base.metadata.tables['nc_leave_balance'] is nc_leave_balance.__table__\n"
@@ -575,7 +567,13 @@ def test_leave_revision_matches_the_registered_models():
     upgrade, downgrade = source.split("def downgrade", 1)
 
     created = re.findall(r'op\.create_table\(\s*"([^"]+)"', upgrade)
-    assert created == list(LEAVE_TABLES)
+    assert created == [*LEAVE_TABLES, "nc_leave_hr_reviewer"]
+    removal = (versions / "b7e2c91a4d08_remove_leave_hr_reviewer.py").read_text(encoding="utf-8")
+    assert 'revision: str = "b7e2c91a4d08"' in removal
+    assert 'down_revision: Union[str, Sequence[str], None] = "e7a1c4b89f20"' in removal
+    removal_upgrade, removal_downgrade = removal.split("def downgrade", 1)
+    assert 'op.drop_table("nc_leave_hr_reviewer")' in removal_upgrade
+    assert 'op.create_table(\n        "nc_leave_hr_reviewer"' in removal_downgrade
     assert re.findall(r'op\.drop_table\("([^"]+)"', upgrade) == [
         "nc_leave_request",
         "nc_leave_balance",

@@ -10,8 +10,8 @@ Both movements use ``hr-adjustment:{token}``. A repeat of the same
 adjustment does not post again.
 
 The caller owns the transaction. This module does not commit or roll it
-back. The acting reviewer's membership row is locked and rechecked before
-the snapshot. The snapshot is then locked before its buckets, in FIFO order.
+back. The acting HR Admin user row is locked and rechecked before the
+snapshot. The snapshot is then locked before its buckets, in FIFO order.
 """
 
 import uuid
@@ -25,8 +25,8 @@ from sqlalchemy.orm import Session
 
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
+import security
 from models.leave_ledger import nc_leave_transaction
-from models.leave_notification import nc_leave_hr_reviewer
 from models.leave_policy import nc_leave_policy, nc_leave_type
 from services.leave.balance_service import (
     BalanceConsistencyError,
@@ -436,20 +436,11 @@ def _movement(session: Session, key: str) -> nc_leave_transaction | None:
 
 
 def _lock_active_reviewer(session: Session, user_id: uuid.UUID) -> uuid.UUID:
-    """Lock the actor's membership row and accept only an active reviewer."""
+    """Lock the actor and accept only central HR Admin access."""
 
-    user_id = _uuid(user_id, "actor_user_id")
-    statement = (
-        select(nc_leave_hr_reviewer)
-        .where(nc_leave_hr_reviewer.user_id == user_id)
-        .execution_options(populate_existing=True)
+    return security.lock_hr_admin(
+        session, _uuid(user_id, "actor_user_id"), AdjustmentForbidden
     )
-    if _postgresql(session):
-        statement = statement.with_for_update()
-    row = session.scalars(statement).one_or_none()
-    if row is None or row.is_active is not True:
-        raise AdjustmentForbidden("an active HR reviewer is required")
-    return user_id
 
 
 def _key(token: object) -> str:

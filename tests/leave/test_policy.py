@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance
 from models.leave_ledger import nc_leave_transaction
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_notification
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.leave_request import nc_leave_request
 from models.user import nc_user
@@ -33,13 +33,9 @@ from services.leave.policy_service import (
     PolicyForbidden,
     PolicyNotFound,
     add_holiday,
-    add_hr_reviewer,
     correct_holiday,
-    list_hr_reviewers,
-    deactivate_hr_reviewer,
     get_current_policy,
     open_next_policy,
-    reactivate_hr_reviewer,
     set_employment_dates,
     set_joining_date,
     update_current_policy,
@@ -66,14 +62,12 @@ def db(postgres_db):
     for model in (
         nc_leave_outbox,
         nc_notification,
-        nc_leave_hr_reviewer,
         nc_company_holiday,
     ):
         model.__table__.create(connection, checkfirst=True)
     for name in (
         "nc_leave_outbox",
         "nc_notification",
-        "nc_leave_hr_reviewer",
         "nc_company_holiday",
     ):
         schemas = postgres_db.execute(
@@ -101,10 +95,8 @@ def _user(session, *, access_level: int = 1, deleted: bool = False) -> nc_user:
 
 
 def _reviewer(session, user: nc_user | None = None) -> nc_user:
-    owner = user if user is not None else _user(session)
-    session.add(
-        nc_leave_hr_reviewer(user_id=owner.user_id, is_active=True, created_by=None)
-    )
+    owner = user if user is not None else _user(session, access_level=5)
+    owner.accessLevel = 5
     session.flush()
     return owner
 
@@ -166,101 +158,19 @@ def _entitlements(el: Decimal = SIXTEEN) -> dict[str, Decimal]:
     return {"CL": SEVEN, "SL": SEVEN, "EL": el}
 
 
-def test_reviewer_add_deactivate_and_reactivate_keep_one_row(db):
+def test_only_hr_admin_can_read_policy(db):
     actor = _reviewer(db)
-    member = _user(db, access_level=3)
-    added = add_hr_reviewer(db, actor_user_id=actor.user_id, user_id=member.user_id)
-    assert added.is_active is True
-    assert added.created_by == actor.user_id
-    assert added.user_id == member.user_id
-
-    inactive = deactivate_hr_reviewer(
-        db, actor_user_id=actor.user_id, user_id=member.user_id
-    )
-    active = reactivate_hr_reviewer(
-        db, actor_user_id=actor.user_id, user_id=member.user_id
-    )
-
-    rows = list(
-        db.scalars(
-            select(nc_leave_hr_reviewer).where(
-                nc_leave_hr_reviewer.user_id == member.user_id
-            )
-        ).all()
-    )
-    assert inactive.is_active is False
-    assert active.is_active is True
-    assert active.created_by == actor.user_id
-    assert len(rows) == 1
-    assert rows[0].is_active is True
-    assert rows[0].created_by == actor.user_id
-
-
-def test_duplicate_membership_and_unknown_user_are_refused(db):
-    actor = _reviewer(db)
-    member = _user(db)
-    deleted = _user(db, deleted=True)
-    add_hr_reviewer(db, actor_user_id=actor.user_id, user_id=member.user_id)
-
-    with pytest.raises(PolicyConflict, match="already exists"):
-        add_hr_reviewer(db, actor_user_id=actor.user_id, user_id=member.user_id)
-    with pytest.raises(PolicyNotFound, match="user does not exist"):
-        add_hr_reviewer(db, actor_user_id=actor.user_id, user_id=uuid.uuid4())
-    with pytest.raises(PolicyError, match="not eligible"):
-        add_hr_reviewer(db, actor_user_id=actor.user_id, user_id=deleted.user_id)
-    with pytest.raises(PolicyNotFound, match="reviewer does not exist"):
-        reactivate_hr_reviewer(
-            db, actor_user_id=actor.user_id, user_id=deleted.user_id
-        )
-
-    assert (
-        db.scalar(
-            select(func.count())
-            .select_from(nc_leave_hr_reviewer)
-            .where(nc_leave_hr_reviewer.user_id == member.user_id)
-        )
-        == 1
-    )
-
-
-def test_reviewer_list_is_ordered_and_locks_only_the_actor(db):
-    actor = _reviewer(db)
-    other = _reviewer(db)
-    inactive = _reviewer(db)
-    db.get(nc_leave_hr_reviewer, inactive.user_id).is_active = False
-    db.flush()
-    outsider = _user(db, access_level=3)
-
-    listed = list_hr_reviewers(db, actor_user_id=actor.user_id)
-
-    assert [row.user_id for row in listed] == sorted(row.user_id for row in listed)
-    assert {row.user_id for row in listed} == {
-        actor.user_id,
-        other.user_id,
-        inactive.user_id,
-    }
-    assert next(row for row in listed if row.user_id == inactive.user_id).is_active is False
-    with pytest.raises(PolicyForbidden):
-        list_hr_reviewers(db, actor_user_id=outsider.user_id)
-    with pytest.raises(PolicyForbidden):
-        list_hr_reviewers(db, actor_user_id=inactive.user_id)
-
-
-def test_non_reviewer_is_forbidden_regardless_of_access_level(db):
-    actor = _reviewer(db)
-    outsider = _user(db, access_level=3)
-    with pytest.raises(PolicyForbidden, match="active HR reviewer"):
-        add_hr_reviewer(db, actor_user_id=outsider.user_id, user_id=actor.user_id)
-    assert outsider.accessLevel == 3
-
-
-def test_last_active_reviewer_cannot_be_deactivated(db):
-    actor = _reviewer(db)
-    with pytest.raises(PolicyConflict, match="last active reviewer"):
-        deactivate_hr_reviewer(db, actor_user_id=actor.user_id, user_id=actor.user_id)
-
-    row = db.get(nc_leave_hr_reviewer, actor.user_id)
-    assert row.is_active is True
+    _policy(db, actor)
+    opened = get_current_policy(db, actor_user_id=actor.user_id)
+    assert opened.effective_to is None
+    deleted = _user(db, access_level=5, deleted=True)
+    for level in (1, 2, 3, 4, 99):
+        outsider = _user(db, access_level=level)
+        with pytest.raises(PolicyForbidden, match="HR Admin access is required"):
+            get_current_policy(db, actor_user_id=outsider.user_id)
+    with pytest.raises(PolicyForbidden, match="HR Admin access is required"):
+        get_current_policy(db, actor_user_id=deleted.user_id)
+    assert outsider.accessLevel == 99
 
 
 def test_current_policy_can_be_read_and_the_next_january_opens(db):
@@ -600,8 +510,7 @@ def test_employment_writes_reject_inactive_unknown_and_invalid_values(db):
         date_of_joining=date(YEAR, 3, 1),
     )
     inactive = _reviewer(db)
-    membership = db.get(nc_leave_hr_reviewer, inactive.user_id)
-    membership.is_active = False
+    inactive.accessLevel = 1
     db.flush()
     outsider = _user(db, access_level=3)
     deleted_manager = _user(db, deleted=True)
@@ -787,139 +696,6 @@ def test_holiday_correction_keeps_the_original_row(db):
     )
 
 
-def test_concurrent_deactivation_cannot_remove_the_last_reviewer(postgres_engine):
-    with postgres_engine.begin() as connection:
-        assert connection.execute(text("SELECT current_database()")).scalar_one() == (
-            "nucleus_alembic_scratch"
-        )
-        for model in (nc_leave_hr_reviewer,):
-            model.__table__.create(connection, checkfirst=True)
-
-    identity = _seed_reviewers(postgres_engine)
-    holder_ready = threading.Event()
-    waiter_starting = threading.Event()
-    release_holder = threading.Event()
-    errors: list[BaseException] = []
-    results: dict[str, object] = {}
-
-    def _hold() -> None:
-        session, connection = _connected(postgres_engine)
-        try:
-            results["first"] = deactivate_hr_reviewer(
-                session,
-                actor_user_id=identity["actor_id"],
-                user_id=identity["other_id"],
-            )
-            holder_ready.set()
-            if not release_holder.wait(15):
-                raise TimeoutError("the holding deactivation was not released")
-            session.commit()
-        except Exception as exc:
-            errors.append(exc)
-            session.rollback()
-            holder_ready.set()
-        finally:
-            session.close()
-            connection.close()
-
-    def _wait() -> None:
-        if not holder_ready.wait(15):
-            errors.append(TimeoutError("the holding deactivation did not become ready"))
-            return
-        session, connection = _connected(postgres_engine)
-        waiter_starting.set()
-        try:
-            deactivate_hr_reviewer(
-                session,
-                actor_user_id=identity["actor_id"],
-                user_id=identity["actor_id"],
-            )
-            session.commit()
-            errors.append(AssertionError("the last reviewer was deactivated"))
-        except PolicyConflict as exc:
-            results["second"] = exc
-            session.rollback()
-        except Exception as exc:
-            errors.append(exc)
-            session.rollback()
-        finally:
-            session.close()
-            connection.close()
-
-    holder = threading.Thread(target=_hold)
-    waiter = threading.Thread(target=_wait)
-    try:
-        holder.start()
-        assert holder_ready.wait(15)
-        waiter.start()
-        assert waiter_starting.wait(15)
-        waiter_lock = _await_reviewer_lock(postgres_engine)
-        assert waiter_lock[1] == "Lock"
-        assert waiter_lock[2] == "transactionid"
-        assert waiter_lock[3] == "transactionid"
-        assert waiter_lock[4] == "ShareLock"
-        assert waiter_lock[5] == "nc_leave_hr_reviewer"
-        release_holder.set()
-        holder.join(20)
-        waiter.join(20)
-        assert not holder.is_alive()
-        assert not waiter.is_alive()
-        assert errors == []
-        assert results["first"].user_id == identity["other_id"]
-        assert results["first"].is_active is False
-        assert "last active reviewer" in str(results["second"])
-        session, connection = _connected(postgres_engine)
-        try:
-            rows = list(
-                session.scalars(
-                    select(nc_leave_hr_reviewer).where(
-                        nc_leave_hr_reviewer.user_id.in_(
-                            (identity["actor_id"], identity["other_id"])
-                        )
-                    )
-                ).all()
-            )
-            active = {row.user_id for row in rows if row.is_active is True}
-            assert active == {identity["actor_id"]}
-            assert len(rows) == 2
-        finally:
-            session.close()
-            connection.close()
-    finally:
-        release_holder.set()
-        holder.join(5)
-        waiter.join(5)
-        _delete_reviewers(postgres_engine, identity)
-
-
-def test_deactivated_reviewer_cannot_reactivate_after_the_lock(postgres_engine):
-    _prepare_reviewer_tables(postgres_engine)
-    identity = _seed_reviewers(postgres_engine)
-    try:
-        lock_row, error = _race_while_deactivated(
-            postgres_engine,
-            identity,
-            lambda session: reactivate_hr_reviewer(
-                session,
-                actor_user_id=identity["other_id"],
-                user_id=identity["other_id"],
-            ),
-        )
-        _assert_reviewer_wait(lock_row)
-        assert isinstance(error, PolicyForbidden)
-        session, connection = _connected(postgres_engine)
-        try:
-            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
-            actor = session.get(nc_leave_hr_reviewer, identity["actor_id"])
-            assert other.is_active is False
-            assert actor.is_active is True
-        finally:
-            session.close()
-            connection.close()
-    finally:
-        _delete_reviewers(postgres_engine, identity)
-
-
 def test_policy_mutation_waits_then_rejects_deactivated_actor(postgres_engine):
     _prepare_reviewer_tables(postgres_engine)
     identity = _seed_policy_pair(postgres_engine)
@@ -940,8 +716,8 @@ def test_policy_mutation_waits_then_rejects_deactivated_actor(postgres_engine):
             policy = session.get(nc_leave_policy, identity["policy_id"])
             assert policy.approval_reminder_after_days is None
             assert policy.effective_to is None
-            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
-            assert other.is_active is False
+            other = session.get(nc_user, identity["other_id"])
+            assert other.accessLevel == 1
         finally:
             session.close()
             connection.close()
@@ -973,75 +749,13 @@ def test_holiday_mutation_waits_then_rejects_deactivated_actor(postgres_engine):
                 )
             ).all()
             assert holidays == []
-            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
-            assert other.is_active is False
+            other = session.get(nc_user, identity["other_id"])
+            assert other.accessLevel == 1
         finally:
             session.close()
             connection.close()
     finally:
         _delete_created_holidays(postgres_engine, identity)
-        _delete_reviewers(postgres_engine, identity)
-
-
-def test_reviewer_list_does_not_wait_on_another_reviewer_row(postgres_engine):
-    _prepare_reviewer_tables(postgres_engine)
-    identity = _seed_reviewers(postgres_engine)
-    holder_ready = threading.Event()
-    release_holder = threading.Event()
-    listed: list[tuple[uuid.UUID, ...]] = []
-    errors: list[BaseException] = []
-
-    def _hold() -> None:
-        session, connection = _connected(postgres_engine)
-        try:
-            session.scalars(
-                select(nc_leave_hr_reviewer)
-                .where(nc_leave_hr_reviewer.user_id == identity["other_id"])
-                .with_for_update()
-            ).one()
-            holder_ready.set()
-            if not release_holder.wait(15):
-                errors.append(TimeoutError("the other reviewer lock was not released"))
-        except Exception as exc:
-            errors.append(exc)
-            holder_ready.set()
-        finally:
-            session.rollback()
-            session.close()
-            connection.close()
-
-    def _list() -> None:
-        if not holder_ready.wait(15):
-            errors.append(TimeoutError("the other reviewer lock did not become ready"))
-            return
-        session, connection = _connected(postgres_engine)
-        try:
-            rows = list_hr_reviewers(session, actor_user_id=identity["actor_id"])
-            listed.append(tuple(row.user_id for row in rows))
-            session.rollback()
-        except Exception as exc:
-            errors.append(exc)
-            session.rollback()
-        finally:
-            session.close()
-            connection.close()
-
-    holder = threading.Thread(target=_hold)
-    waiter = threading.Thread(target=_list)
-    try:
-        holder.start()
-        assert holder_ready.wait(15)
-        waiter.start()
-        waiter.join(5)
-        assert not waiter.is_alive()
-        release_holder.set()
-        holder.join(15)
-        assert errors == []
-        assert listed == [tuple(sorted((identity["actor_id"], identity["other_id"])))]
-    finally:
-        release_holder.set()
-        holder.join(5)
-        waiter.join(5)
         _delete_reviewers(postgres_engine, identity)
 
 
@@ -1068,8 +782,8 @@ def test_deactivated_reviewer_cannot_set_joining_date_after_the_lock(postgres_en
             assert stored.date_of_joining is None
             assert stored.last_working_date is None
             assert stored.reporting_manager_user_id is None
-            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
-            assert other.is_active is False
+            other = session.get(nc_user, identity["other_id"])
+            assert other.accessLevel == 1
         finally:
             session.close()
             connection.close()
@@ -1136,7 +850,7 @@ def _prepare_reviewer_tables(engine) -> None:
         assert connection.execute(text("SELECT current_database()")).scalar_one() == (
             "nucleus_alembic_scratch"
         )
-        for model in (nc_leave_hr_reviewer, nc_company_holiday):
+        for model in (nc_company_holiday,):
             model.__table__.create(connection, checkfirst=True)
 
 
@@ -1145,7 +859,7 @@ def _assert_reviewer_wait(lock_row) -> None:
     assert lock_row[2] == "transactionid"
     assert lock_row[3] == "transactionid"
     assert lock_row[4] == "ShareLock"
-    assert lock_row[5] == "nc_leave_hr_reviewer"
+    assert lock_row[5] == "nc_user"
 
 
 def _race_while_deactivated(engine, identity: dict, operation):
@@ -1165,11 +879,13 @@ def _race_while_deactivated(engine, identity: dict, operation):
     def _hold() -> None:
         session, connection = _connected(engine)
         try:
-            deactivate_hr_reviewer(
-                session,
-                actor_user_id=identity["actor_id"],
-                user_id=identity["other_id"],
-            )
+            holder = session.scalars(
+                select(nc_user)
+                .where(nc_user.user_id == identity["other_id"])
+                .with_for_update()
+            ).one()
+            holder.accessLevel = 1
+            session.flush()
             holder_ready.set()
             if not release_holder.wait(15):
                 raise TimeoutError("the holding deactivation was not released")
@@ -1227,10 +943,8 @@ def _race_while_deactivated(engine, identity: dict, operation):
 def _seed_policy_pair(engine) -> dict:
     session, connection = _connected(engine)
     try:
-        actor = _user(session)
-        other = _user(session)
-        session.add(nc_leave_hr_reviewer(user_id=actor.user_id, is_active=True))
-        session.add(nc_leave_hr_reviewer(user_id=other.user_id, is_active=True))
+        actor = _user(session, access_level=5)
+        other = _user(session, access_level=5)
         policy = _policy(session, actor)
         session.commit()
         return {
@@ -1262,9 +976,6 @@ def _delete_policy_pair(engine, identity: dict) -> None:
             delete(nc_leave_policy).where(
                 nc_leave_policy.leave_policy_id == identity["policy_id"]
             )
-        )
-        session.execute(
-            delete(nc_leave_hr_reviewer).where(nc_leave_hr_reviewer.user_id.in_(ids))
         )
         session.execute(delete(nc_user).where(nc_user.user_id.in_(ids)))
         session.commit()
@@ -1323,8 +1034,8 @@ def _await_reviewer_lock(engine) -> tuple:
                       AND blocked.wait_event_type = 'Lock'
                       AND blocked.wait_event = 'transactionid'
                       AND namespace.nspname = 'leave_ledger_it'
-                      AND relation.relname = 'nc_leave_hr_reviewer'
-                      AND blocked.query LIKE 'SELECT leave_ledger_it.nc_leave_hr_reviewer.%'
+                      AND relation.relname = 'nc_user'
+                      AND blocked.query LIKE 'SELECT leave_ledger_it.nc_user.%'
                     """
                 )
             ).all()
@@ -1332,7 +1043,7 @@ def _await_reviewer_lock(engine) -> tuple:
                 return rows[0]
             time.sleep(0.02)
         pytest.fail(
-            "second deactivation did not wait on the open nc_leave_hr_reviewer row lock",
+            "second deactivation did not wait on the open nc_user row lock",
             pytrace=False,
         )
     finally:
@@ -1353,14 +1064,8 @@ def _connected(engine) -> tuple[Session, object]:
 def _seed_reviewers(engine) -> dict:
     session, connection = _connected(engine)
     try:
-        actor = _user(session)
-        other = _user(session)
-        session.add(
-            nc_leave_hr_reviewer(user_id=actor.user_id, is_active=True, created_by=None)
-        )
-        session.add(
-            nc_leave_hr_reviewer(user_id=other.user_id, is_active=True, created_by=None)
-        )
+        actor = _user(session, access_level=5)
+        other = _user(session, access_level=5)
         session.flush()
         identity = {"actor_id": actor.user_id, "other_id": other.user_id}
         session.commit()
@@ -1393,9 +1098,6 @@ def _delete_reviewers(engine, identity: dict) -> None:
     session, connection = _connected(engine)
     try:
         ids = (identity["actor_id"], identity["other_id"])
-        session.execute(
-            delete(nc_leave_hr_reviewer).where(nc_leave_hr_reviewer.user_id.in_(ids))
-        )
         session.execute(delete(nc_user).where(nc_user.user_id.in_(ids)))
         session.commit()
     except Exception:

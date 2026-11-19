@@ -17,7 +17,6 @@ from sqlalchemy.orm import sessionmaker
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_notification import (
-    nc_leave_hr_reviewer,
     nc_leave_outbox,
     nc_notification,
 )
@@ -67,7 +66,6 @@ def _prepare(engine) -> None:
             pytest.fail(f"Refusing database {current!r}.", pytrace=False)
         nc_leave_outbox.__table__.create(connection, checkfirst=True)
         nc_notification.__table__.create(connection, checkfirst=True)
-        nc_leave_hr_reviewer.__table__.create(connection, checkfirst=True)
 
 
 def _user(session) -> nc_user:
@@ -255,12 +253,6 @@ def _delete(engine, identity: dict) -> None:
                 nc_leave_balance.job_code.in_(identity["job_codes"])
             )
         )
-        if identity["reviewer_ids"]:
-            session.execute(
-                delete(nc_leave_hr_reviewer).where(
-                    nc_leave_hr_reviewer.user_id.in_(identity["reviewer_ids"])
-                )
-            )
         session.execute(
             delete(nc_leave_type).where(
                 nc_leave_type.leave_policy_id.in_(identity["policy_ids"])
@@ -733,8 +725,8 @@ def test_reminders_use_one_threshold_and_the_approval_route(postgres_engine, mon
         manager = _user(session)
         active = _user(session)
         inactive = _user(session)
-        session.add(nc_leave_hr_reviewer(user_id=active.user_id, is_active=True))
-        session.add(nc_leave_hr_reviewer(user_id=inactive.user_id, is_active=False))
+        active.accessLevel = 5
+        inactive.accessLevel = 1
         session.flush()
         staff = _employee(session)
         routed = _employee(session)
@@ -844,11 +836,12 @@ def test_reminders_use_one_threshold_and_the_approval_route(postgres_engine, mon
         assert manager_payload["routed_to"] == "manager"
         assert manager_payload["assigned_approver_user_id"] == str(identity["manager_id"])
         assert manager_payload["total_quantity"] == "1.0000"
+        assert "hr_admin_user_ids" not in manager_payload
         assert "hr_reviewer_user_ids" not in manager_payload
         assert "@" not in str(manager_payload)
         hr_payload = first[identity["hr_request"]]["payload"]
-        assert hr_payload["hr_reviewer_user_ids"] == [str(identity["active_id"])]
-        assert str(identity["inactive_id"]) not in hr_payload["hr_reviewer_user_ids"]
+        assert hr_payload["hr_admin_user_ids"] == [str(identity["active_id"])]
+        assert str(identity["inactive_id"]) not in hr_payload["hr_admin_user_ids"]
         assert (
             first[identity["waiting"]]["key"]
             == f"leave_approval_reminder:{identity['waiting']}:2026-11-08"
@@ -871,8 +864,8 @@ def test_reminders_use_one_threshold_and_the_approval_route(postgres_engine, mon
             _require_scratch(session)
             request = session.get(nc_leave_request, identity["waiting"])
             request.status = "approved"
-            reviewer = session.get(nc_leave_hr_reviewer, identity["active_id"])
-            reviewer.is_active = False
+            reviewer = session.get(nc_user, identity["active_id"])
+            reviewer.accessLevel = 1
             held = _request(
                 session,
                 session.get(nc_EmployeeDetails, identity["job_codes"][1]),
@@ -899,8 +892,8 @@ def test_reminders_use_one_threshold_and_the_approval_route(postgres_engine, mon
         session = _maker(postgres_engine)()
         try:
             _require_scratch(session)
-            reviewer = session.get(nc_leave_hr_reviewer, identity["active_id"])
-            reviewer.is_active = True
+            reviewer = session.get(nc_user, identity["active_id"])
+            reviewer.accessLevel = 5
             stored = session.get(nc_leave_request, identity["waiting"])
             assert stored.status == "approved"
             session.commit()
@@ -912,7 +905,7 @@ def test_reminders_use_one_threshold_and_the_approval_route(postgres_engine, mon
         )
         final = {row["request_id"]: row for row in _rows(postgres_engine, identity["job_codes"])}
         assert held_id in final
-        assert final[held_id]["payload"]["hr_reviewer_user_ids"] == [str(identity["active_id"])]
+        assert final[held_id]["payload"]["hr_admin_user_ids"] == [str(identity["active_id"])]
         assert len(final) == 4
         session = _maker(postgres_engine)()
         try:

@@ -25,11 +25,10 @@ idempotency key uses that due date, so a later run does not insert a
 second reminder and a missed day can still insert the one reminder.
 A run before the due date inserts nothing.
 
-The recipient facts are the snapshotted manager, or each HR reviewer
-whose ``is_active`` flag is true when the route is ``hr``. A request
-routed to HR with no active reviewer is left without a row, so a later
-run can still insert the one reminder after a reviewer is active. A
-deleted employee is skipped.
+The recipient facts are the snapshotted manager, or each active HR Admin
+when the route is ``hr``. A request routed to HR with no HR Admin is left
+without a row, so a later run can still insert the one reminder after an
+HR Admin exists. A deleted employee is skipped.
 """
 
 import uuid
@@ -43,7 +42,8 @@ from sqlalchemy.orm import Session
 
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox
+import security
+from models.leave_notification import nc_leave_outbox
 from models.leave_policy import nc_leave_policy, nc_leave_type
 from models.leave_request import nc_leave_request
 from services.leave.quantities import FOUR_PLACES
@@ -227,7 +227,7 @@ def insert_approval_reminder(session: Session, reminder: ApprovalReminder) -> st
         else str(request.assigned_approver_user_id),
     }
     if request.routed_to == "hr":
-        payload["hr_reviewer_user_ids"] = [str(value) for value in reviewers]
+        payload["hr_admin_user_ids"] = [str(value) for value in reviewers]
     return _insert_outbox(
         session,
         event_type="leave_approval_reminder",
@@ -392,13 +392,7 @@ def _balance(
 
 
 def _active_reviewers(session: Session) -> tuple[uuid.UUID, ...]:
-    return tuple(
-        session.scalars(
-            select(nc_leave_hr_reviewer.user_id)
-            .where(nc_leave_hr_reviewer.is_active.is_(True))
-            .order_by(nc_leave_hr_reviewer.user_id)
-        ).all()
-    )
+    return security.hr_admin_user_ids(session)
 
 
 def _lock_request(session: Session, request_id: uuid.UUID) -> nc_leave_request | None:

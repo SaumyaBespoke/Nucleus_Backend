@@ -17,19 +17,6 @@ from schemas.leave_requests import (
 )
 
 
-class ReviewerCreateBody(BaseModel):
-    user_id: uuid.UUID
-
-
-class ReviewerResponse(BaseModel):
-    """Public reviewer membership. Audit columns stay off this response."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    user_id: uuid.UUID
-    is_active: bool
-
-
 class ExceptionBody(ApplyLeaveBody):
     job_code: uuid.UUID
     hr_exception_reason: str

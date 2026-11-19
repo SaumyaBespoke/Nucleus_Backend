@@ -1,11 +1,24 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query
-from sqlalchemy.orm import Session
+import uuid
 from datetime import datetime
-from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
 from database import get_db
-from security import get_current_user, create_jwt_token, verify_password, hash_password
-from schemas.user import memberLogin, createUser, LoginWithPassword
 from models.user import nc_user
+from schemas.user import AccessLevelUpdate, LoginWithPassword, createUser, memberLogin
+from security import (
+    ACCESS_ROLES,
+    ORGANIZATION_ADMIN,
+    access_name,
+    account_is_active,
+    assign_access_level,
+    create_jwt_token,
+    get_current_user,
+    hash_password,
+    require_roles,
+    verify_password,
+)
 
 router = APIRouter()
 
@@ -20,15 +33,11 @@ def get_user(member: memberLogin, db: Session = Depends(get_db)):
                 status_code=404,
                 detail=f"User with email {member.member_email} not found"
             )
+        if not account_is_active(user_record):
+            raise HTTPException(status_code=401, detail="account is not active")
         
-        # parsing access details.
-        if user_record.accessLevel == 1:
-            access = "user"
-        elif user_record.accessLevel == 2:
-            access = "recruiter"
-        else:
-            access = "admin"    
-        
+        access = access_name(user_record.accessLevel)
+
         # creating token for further use.
         jwtToken = create_jwt_token(str(member.member_email),str(user_record.user_id))
 
@@ -44,6 +53,8 @@ def get_user(member: memberLogin, db: Session = Depends(get_db)):
             }
     
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -61,16 +72,11 @@ def getUserDetails(member: LoginWithPassword, db: Session = Depends(get_db)):
         # verifying password 
         if not memberDetails or not verify_password(str(member.member_password), str(memberDetails.password)):
                 raise HTTPException(status_code=401, detail="Invalid email or password")
-        
+        if not account_is_active(memberDetails):
+            raise HTTPException(status_code=401, detail="account is not active")
 
-        # parsing access details.
-        if memberDetails.accessLevel == 1:
-            access = "user"
-        elif memberDetails.accessLevel == 2:
-            access = "recruiter"
-        else:
-            access = "admin"    
-        
+        access = access_name(memberDetails.accessLevel)
+
         # creating token for further use.
         jwtToken = create_jwt_token(str(memberDetails.emailID),str(memberDetails.user_id))
 
@@ -85,6 +91,8 @@ def getUserDetails(member: LoginWithPassword, db: Session = Depends(get_db)):
                 "access_token": jwtToken
             }
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -99,13 +107,9 @@ def getUserDetails(member: LoginWithPassword, db: Session = Depends(get_db)):
 def createUser(member: createUser,current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
 
     try:
-        # checking if the member trying to give access is an organization admin or not?
-        member_details = db.query(nc_user).filter(nc_user.emailID == current_user["member_email"]).first()
-        if member_details:
-            if member_details.accessLevel != 3:
-                raise HTTPException(status_code=403, detail="Access denied: only organization admin can create new users")
-        else:
-            raise HTTPException(status_code=403, detail="Access denied: only organization admin can create new users")
+        require_roles(current_user, db, (ORGANIZATION_ADMIN,))
+        if member.accessLevel not in ACCESS_ROLES:
+            raise HTTPException(status_code=422, detail="unsupported access level")
 
 
         # checking if the member trying to get access already has access?
@@ -143,6 +147,44 @@ def createUser(member: createUser,current_user: dict = Depends(get_current_user)
                     "created_by": str(current_user["member_id"])
                 }
 
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/users/{user_id}/access-level")
+def update_access_level(
+    user_id: uuid.UUID,
+    body: AccessLevelUpdate,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Change the stored access level of an existing user.
+
+    Only an Organization Admin can call this. The actor is the token's
+    user. The path identifies the target. A caller cannot change their
+    own level.
+    """
+
+    try:
+        actor = require_roles(current_user, db, (ORGANIZATION_ADMIN,))
+        updated = assign_access_level(
+            db,
+            actor_user_id=actor.user_id,
+            target_user_id=user_id,
+            access_level=body.accessLevel,
+        )
+        db.commit()
+        return {
+            "member_id": str(updated.user_id),
+            "accessLevel": updated.accessLevel,
+            "access": access_name(updated.accessLevel),
+            "updated_by": None if updated.updated_by is None else str(updated.updated_by),
+        }
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))

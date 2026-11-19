@@ -55,3 +55,9 @@ scikit-learn
 pytest==8.3.5
 httpx==0.28.1
 
+# Leave policy documents. PDF text uses PyPDF2. Drive retrieval uses the
+# pinned Google client libraries. Missing configuration still returns 503.
+PyPDF2==3.0.1
+google-api-python-client==2.202.0
+google-auth==2.62.2
+

@@ -1,4 +1,4 @@
-"""Operator commands for allocation, year-end, outbox delivery, and bootstrap.
+"""Operator commands for allocation, year-end, and outbox delivery.
 
 Business rules stay in the leave services. ``run_upfront``, ``run_accrue``,
 ``run_year_end``, ``run_outbox_worker``, and ``requeue_outbox`` use the
@@ -7,14 +7,8 @@ owns the transaction commits after the call returns. The outbox worker
 command on this session delivers every currently due event; the worker
 module commits one event at a time when it is given a session factory.
 
-``bootstrap_hr_reviewer`` inserts the first HR reviewer in the caller's
-transaction and does not commit. ``run_bootstrap_command`` is the one-time
-operator path. It runs only when ``LEAVE_HR_BOOTSTRAP_CONFIRM`` is exactly
-``yes``. It then prints the database name from ``DATABASE_URL`` and
-continues only when ``--confirm-database`` is that same name. The session
-opens after both checks. The log records the user id, the OS user, and
-the timestamp. It does not record the confirmation value, the database
-URL, or credentials.
+HR authority is central access level 5. This module does not bootstrap a
+leave-specific reviewer.
 
 Scheduled commands validate their arguments before ``execute_command``
 asks for a session. Upfront allocation, monthly accrual, and year-end
@@ -39,10 +33,8 @@ scheduler. An operator can point an external scheduler at the commands
 below. ``--on`` is required; the module does not assume today's date.
 This module is not mounted on the FastAPI application.
 
-The operator environment is ``DATABASE_URL``. Bootstrap also requires
-``LEAVE_HR_BOOTSTRAP_CONFIRM`` to be exactly ``yes`` and
-``--confirm-database`` to equal the database name in that URL. Tests
-use ``TEST_DATABASE_URL`` and never this command's application session.
+The operator environment is ``DATABASE_URL``. Tests use
+``TEST_DATABASE_URL`` and never this command's application session.
 
 Examples, with the process environment already pointing ``DATABASE_URL``
 at the intended database::
@@ -55,7 +47,6 @@ at the intended database::
     python -m services.leave.commands approval-reminders --on 2026-11-08
     python -m services.leave.commands outbox-worker --limit 50
     python -m services.leave.commands requeue-outbox --outbox-id <uuid>
-    LEAVE_HR_BOOTSTRAP_CONFIRM=yes python -m services.leave.commands bootstrap-hr-reviewer --user-id <uuid> --confirm-database <database-name>
 
 ``--year`` for upfront is an integer from 2000 through 9999. ``--year``
 for year-end is an integer from 2000 through 9998, because the next-year
@@ -67,23 +58,16 @@ optional and, when present, is a positive integer.
 
 import argparse
 import calendar
-import getpass
 import logging
-import os
 import re
 import sys
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
-from urllib.parse import urlparse
-
-from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from datetime import date, datetime
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.employeeDetails import nc_EmployeeDetails
-from models.leave_notification import nc_leave_hr_reviewer
-from models.user import nc_user
 from services.leave.accrual_service import (
     AccrualOutcome,
     accrue_month,
@@ -107,14 +91,8 @@ from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 from services.leave.year_end_service import YearEndOutcome, process_year_end
 
 _UPFRONT_TYPES = ("CL", "SL")
-_BOOTSTRAP_CONFIRM = "LEAVE_HR_BOOTSTRAP_CONFIRM"
-_BOOTSTRAP_LOGGER = logging.getLogger("nucleus.leave.bootstrap")
 _COMMAND_LOGGER = logging.getLogger("nucleus.leave.commands")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-
-
-class BootstrapError(Exception):
-    """The one-time HR reviewer bootstrap was refused."""
 
 
 @dataclass(frozen=True)
@@ -283,87 +261,6 @@ def requeue_outbox(session: Session, outbox_id: uuid.UUID) -> OutboxRecord:
     return _requeue_outbox(session, outbox_id)
 
 
-def bootstrap_hr_reviewer(session: Session, user_id: uuid.UUID) -> uuid.UUID:
-    """Insert the first active HR reviewer.
-
-    ``LEAVE_HR_BOOTSTRAP_CONFIRM`` must be exactly ``yes``. Any existing
-    reviewer row, active or inactive, refuses the call and is left unchanged.
-    The user must exist and ``deleted`` must be false. ``accessLevel`` is
-    not read. ``created_by`` is null because no reviewer exists yet.
-
-    The insert is one savepoint. This function does not commit or roll back
-    the caller's transaction.
-    """
-
-    _require_bootstrap_confirm()
-    user_id = _user_id(user_id)
-    try:
-        with session.begin_nested():
-            _lock_reviewer_table(session)
-            rows = list(
-                session.scalars(
-                    select(nc_leave_hr_reviewer)
-                    .order_by(nc_leave_hr_reviewer.user_id)
-                    .execution_options(populate_existing=True)
-                    .with_for_update()
-                ).all()
-            )
-            if rows:
-                raise BootstrapError("HR reviewer bootstrap already completed")
-            user = session.get(nc_user, user_id)
-            if user is None:
-                raise BootstrapError("user does not exist")
-            if user.deleted is not False:
-                raise BootstrapError("user is not eligible")
-            session.add(
-                nc_leave_hr_reviewer(
-                    user_id=user_id,
-                    is_active=True,
-                    created_by=None,
-                )
-            )
-            session.flush()
-    except IntegrityError as exc:
-        raise BootstrapError("HR reviewer bootstrap already completed") from exc
-    return user_id
-
-
-def run_bootstrap_command(
-    user_id: uuid.UUID,
-    *,
-    session_factory,
-    confirm_database: str | None = None,
-) -> str:
-    """Commit one bootstrap transaction and return the success message.
-
-    The ``yes`` gate and the user id are checked first. The database name
-    is printed next, and ``confirm_database`` must equal that name. Only
-    then is ``session_factory`` called. A failure rolls the session back
-    and does not write the audit log. The printed name, the log, and the
-    success message do not contain a URL, a username, or a password.
-    """
-
-    _require_bootstrap_confirm()
-    user_id = _user_id(user_id)
-    target = _configured_database_name()
-    print(f"target database: {target}", flush=True)
-    if confirm_database is None or confirm_database == "":
-        raise BootstrapError("confirmation of the target database is required")
-    if confirm_database != target:
-        raise BootstrapError("target database confirmation does not match")
-    session = session_factory()
-    try:
-        bootstrap_hr_reviewer(session, user_id)
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
-    finally:
-        session.close()
-    _log_bootstrap(user_id)
-    return f"bootstrapped HR reviewer {user_id}"
-
-
 def execute_command(argv: list[str] | None, *, session_factory) -> str:
     """Validate ``argv`` and then run one existing leave operation.
 
@@ -376,12 +273,6 @@ def execute_command(argv: list[str] | None, *, session_factory) -> str:
     """
 
     args = _parse_args(argv)
-    if args.command == "bootstrap-hr-reviewer":
-        return run_bootstrap_command(
-            args.user_id,
-            session_factory=session_factory,
-            confirm_database=args.confirm_database,
-        )
     if args.command == "upfront":
         _require_upfront_year(args.year)
         label = f"upfront {args.year}"
@@ -451,14 +342,14 @@ def execute_command(argv: list[str] | None, *, session_factory) -> str:
 def main(argv: list[str] | None = None) -> None:
     """Run one operator command.
 
-    Argument errors and the bootstrap gate exit before a session is opened.
+    Argument errors exit before a session is opened.
     A valid command uses the application session. Employee failures are
     printed to stderr and the process exits with status 1.
     """
 
     try:
         message = execute_command(argv, session_factory=_application_session)
-    except (ValueError, BootstrapError, NoticeError) as exc:
+    except (ValueError, NoticeError) as exc:
         raise SystemExit(str(exc)) from exc
     except EmployeeBatchError as exc:
         print(str(exc), file=sys.stderr)
@@ -483,9 +374,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     outbox.add_argument("--limit", type=_parse_limit)
     requeue = commands.add_parser("requeue-outbox")
     requeue.add_argument("--outbox-id", type=uuid.UUID, required=True)
-    bootstrap = commands.add_parser("bootstrap-hr-reviewer")
-    bootstrap.add_argument("--user-id", type=uuid.UUID, required=True)
-    bootstrap.add_argument("--confirm-database", default=None)
     return parser.parse_args(argv)
 
 
@@ -666,57 +554,6 @@ def _parse_limit(value: str) -> int:
     if parsed < 1:
         raise argparse.ArgumentTypeError("limit must be a positive integer")
     return parsed
-
-
-def _require_bootstrap_confirm() -> None:
-    if os.environ.get(_BOOTSTRAP_CONFIRM) != "yes":
-        raise BootstrapError(f"{_BOOTSTRAP_CONFIRM} must be yes")
-
-
-def _configured_database_name() -> str:
-    """Return the database name from ``DATABASE_URL`` without connecting."""
-
-    configured = os.environ.get("DATABASE_URL")
-    if configured is None or configured.strip() == "":
-        raise BootstrapError("DATABASE_URL does not name a database")
-    name = urlparse(configured.strip()).path.lstrip("/").split("/")[0]
-    if name == "":
-        raise BootstrapError("DATABASE_URL does not name a database")
-    return name
-
-
-def _user_id(value: object) -> uuid.UUID:
-    if value is None:
-        raise BootstrapError("user_id is required")
-    if type(value) is not uuid.UUID:
-        raise BootstrapError("user_id must be a UUID")
-    return value
-
-
-def _lock_reviewer_table(session: Session) -> None:
-    """Serialize bootstrap against every other writer of the reviewer table."""
-
-    bind = session.get_bind()
-    if bind.dialect.name != "postgresql":
-        return
-    table = nc_leave_hr_reviewer.__table__
-    schema = table.schema
-    translate = bind.get_execution_options().get("schema_translate_map") or {}
-    schema = translate.get(schema, schema)
-    preparer = bind.dialect.identifier_preparer
-    qualified = preparer.quote(table.name)
-    if schema:
-        qualified = f"{preparer.quote_schema(schema)}.{qualified}"
-    session.execute(text(f"LOCK TABLE {qualified} IN EXCLUSIVE MODE"))
-
-
-def _log_bootstrap(user_id: uuid.UUID) -> None:
-    _BOOTSTRAP_LOGGER.info(
-        "bootstrapped HR reviewer user_id=%s os_user=%s at=%s",
-        user_id,
-        getpass.getuser(),
-        datetime.now(timezone.utc).isoformat(),
-    )
 
 
 def _application_session() -> Session:

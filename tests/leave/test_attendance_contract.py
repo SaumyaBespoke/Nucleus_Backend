@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import text
 
 from models.employeeDetails import nc_EmployeeDetails
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_notification
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
 from services.leave.accrual_service import allocate_upfront
@@ -46,8 +46,7 @@ def db(postgres_db):
     for model in (
         nc_leave_outbox,
         nc_notification,
-        nc_leave_hr_reviewer,
-        nc_company_holiday,
+            nc_company_holiday,
     ):
         model.__table__.create(connection, checkfirst=True)
     _policy(postgres_db)

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_allocation, nc_leave_transaction
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_notification
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.leave_request import nc_leave_request, nc_leave_request_day
 from models.user import nc_user
@@ -60,8 +60,7 @@ def db(postgres_db):
     for model in (
         nc_leave_outbox,
         nc_notification,
-        nc_leave_hr_reviewer,
-        nc_company_holiday,
+            nc_company_holiday,
     ):
         model.__table__.create(connection, checkfirst=True)
     return postgres_db
@@ -711,7 +710,7 @@ def test_concurrent_year_end_posts_one_expiry(postgres_engine):
         assert connection.execute(text("SELECT current_database()")).scalar_one() == (
             "nucleus_alembic_scratch"
         )
-        for model in (nc_leave_outbox, nc_notification, nc_leave_hr_reviewer, nc_company_holiday):
+        for model in (nc_leave_outbox, nc_notification, nc_company_holiday):
             model.__table__.create(connection, checkfirst=True)
 
     identity = _seed_casual(postgres_engine)

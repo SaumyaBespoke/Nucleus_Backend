@@ -1,8 +1,7 @@
 """HR leave reports.
 
 Balances, requests, and ledger lines are reads. CSV is produced with the
-standard library. An active HR reviewer is required. ``accessLevel`` is
-not consulted.
+standard library. Central HR Admin access is required.
 
 The caller owns the transaction. This module does not commit or roll it
 back, and it does not insert or update leave rows.
@@ -23,7 +22,7 @@ from models.leave_balance import nc_leave_balance
 from models.leave_ledger import nc_leave_transaction
 from models.leave_request import nc_leave_request
 from services.leave.balance_service import BalanceView, list_balances
-from services.leave.identity import is_active_hr_reviewer
+import security
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 
 _TYPES = frozenset({"CL", "SL", "EL"})
@@ -37,7 +36,7 @@ class ReportError(ValueError):
 
 
 class ReportForbidden(ReportError):
-    """The caller is not an active HR reviewer."""
+    """The caller is not an HR Admin."""
 
     status_code = 403
 
@@ -370,8 +369,7 @@ def ledger_report_csv(
 
 def _require_reviewer(session: Session, actor_user_id: uuid.UUID) -> uuid.UUID:
     actor_user_id = _uuid(actor_user_id, "actor_user_id")
-    if not is_active_hr_reviewer(session, actor_user_id):
-        raise ReportForbidden("an active HR reviewer is required")
+    security.lock_hr_admin(session, actor_user_id, ReportForbidden)
     return actor_user_id
 
 

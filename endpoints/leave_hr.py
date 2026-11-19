@@ -1,8 +1,9 @@
 """HR leave routes.
 
-Every operation passes the authenticated member to a service that locks and
-rechecks an active reviewer row. ``accessLevel`` is not read. The client
-does not send actor kind, submission time, or cancellation ``as_of``.
+Every operation requires central HR Admin access, level 5. The route checks
+``require_roles`` and the service locks ``nc_user`` and reads the level
+again. Organization Admin is not accepted. The client does not send actor
+kind, submission time, or cancellation ``as_of``.
 """
 
 import uuid
@@ -31,8 +32,6 @@ from schemas.leave_hr import (
     PolicyResponse,
     RequestReportResponse,
     ReverseBody,
-    ReviewerCreateBody,
-    ReviewerResponse,
 )
 from schemas.leave_requests import (
     CancelLeaveBody,
@@ -45,13 +44,9 @@ from services.leave.adjustment_service import adjust_balance
 from services.leave.decision_service import decide, reverse_approval
 from services.leave.policy_service import (
     add_holiday,
-    add_hr_reviewer,
     correct_holiday,
-    deactivate_hr_reviewer,
     list_current_holidays,
-    list_hr_reviewers,
     open_next_policy,
-    reactivate_hr_reviewer,
     set_employment_dates,
     set_joining_date,
     update_current_policy,
@@ -69,70 +64,20 @@ from services.leave.request_service import cancel_hr, submit_hr_exception
 router = APIRouter()
 
 
-@router.get("/leaves/hr-reviewers", response_model=list[ReviewerResponse])
-def get_hr_reviewers(
+def _hr_user(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
-    member_id = actor_id(current_user)
-    return list(invoke(db, lambda: list_hr_reviewers(db, actor_user_id=member_id)))
+    """Return the token user after the central HR Admin check."""
 
-
-@router.post("/leaves/hr-reviewers", response_model=ReviewerResponse)
-def create_hr_reviewer(
-    body: ReviewerCreateBody,
-    current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    member_id = actor_id(current_user)
-    return invoke(
-        db,
-        lambda: add_hr_reviewer(
-            db, actor_user_id=member_id, user_id=body.user_id
-        ),
-    )
-
-
-@router.post(
-    "/leaves/hr-reviewers/{user_id}/deactivate",
-    response_model=ReviewerResponse,
-)
-def deactivate_reviewer(
-    user_id: uuid.UUID,
-    current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    member_id = actor_id(current_user)
-    return invoke(
-        db,
-        lambda: deactivate_hr_reviewer(
-            db, actor_user_id=member_id, user_id=user_id
-        ),
-    )
-
-
-@router.post(
-    "/leaves/hr-reviewers/{user_id}/reactivate",
-    response_model=ReviewerResponse,
-)
-def reactivate_reviewer(
-    user_id: uuid.UUID,
-    current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    member_id = actor_id(current_user)
-    return invoke(
-        db,
-        lambda: reactivate_hr_reviewer(
-            db, actor_user_id=member_id, user_id=user_id
-        ),
-    )
+    security.require_roles(current_user, db, (security.HR_ADMIN,))
+    return current_user
 
 
 @router.post("/leaves/requests/exceptions", response_model=SubmittedRequestResponse)
 def create_leave_exception(
     body: ExceptionBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -159,7 +104,7 @@ def create_leave_exception(
 def decide_leave_as_hr(
     leave_request_code: uuid.UUID,
     body: DecisionBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -184,7 +129,7 @@ def decide_leave_as_hr(
 def reverse_leave_approval(
     leave_request_code: uuid.UUID,
     body: ReverseBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -206,7 +151,7 @@ def reverse_leave_approval(
 def cancel_leave_as_hr(
     leave_request_code: uuid.UUID,
     body: CancelLeaveBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -225,7 +170,7 @@ def cancel_leave_as_hr(
 @router.post("/leaves/policy-versions", response_model=PolicyResponse)
 def open_policy_version(
     body: OpenPolicyBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -250,7 +195,7 @@ def open_policy_version(
 @router.patch("/leaves/policy/current", response_model=PolicyResponse)
 def patch_current_policy(
     body: PolicyPatchBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -265,7 +210,7 @@ def patch_current_policy(
 @router.get("/leaves/holidays", response_model=list[HolidayResponse])
 def get_holidays(
     year: int = Query(),
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -280,7 +225,7 @@ def get_holidays(
 @router.post("/leaves/holidays", response_model=HolidayResponse)
 def create_holiday(
     body: HolidayBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -302,7 +247,7 @@ def create_holiday(
 def correct_one_holiday(
     holiday_id: uuid.UUID,
     body: HolidayCorrectionBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -326,9 +271,15 @@ def correct_one_holiday(
 def set_employee_joining_date(
     job_code: uuid.UUID,
     body: JoiningDateBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
+    """Write a joining date until Employee Details exposes the same write.
+
+    The column remains on ``nc_employee_details``. Only an HR Admin can
+    call this route.
+    """
+
     member_id = actor_id(current_user)
     return invoke(
         db,
@@ -348,9 +299,16 @@ def set_employee_joining_date(
 def set_employee_employment_dates(
     job_code: uuid.UUID,
     body: EmploymentDatesBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
+    """Write employment dates and the reporting manager until Employee
+    Details exposes the same write.
+
+    The manager value is the existing ``reporting_manager_user_id``
+    column. This route does not add another relationship.
+    """
+
     member_id = actor_id(current_user)
     supplied = body.supplied()
     return invoke(
@@ -367,7 +325,7 @@ def set_employee_employment_dates(
 @router.post("/leaves/adjustments", response_model=AdjustmentResponse)
 def create_adjustment(
     body: AdjustmentBody,
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -392,7 +350,7 @@ def create_adjustment(
 def get_balance_report(
     leave_year: int = Query(),
     type_code: str | None = Query(default=None),
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -413,7 +371,7 @@ def get_balance_report(
 def get_request_report(
     leave_year: int = Query(),
     status: str | None = Query(default=None),
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -434,7 +392,7 @@ def get_request_report(
 def get_ledger_report(
     job_code: uuid.UUID = Query(),
     leave_year: int = Query(),
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -455,7 +413,7 @@ def get_ledger_report(
 def get_balance_report_csv(
     leave_year: int = Query(),
     type_code: str | None = Query(default=None),
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -475,7 +433,7 @@ def get_balance_report_csv(
 def get_request_report_csv(
     leave_year: int = Query(),
     status: str | None = Query(default=None),
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)
@@ -495,7 +453,7 @@ def get_request_report_csv(
 def get_ledger_report_csv(
     job_code: uuid.UUID = Query(),
     leave_year: int = Query(),
-    current_user: dict = Depends(security.get_current_user),
+    current_user: dict = Depends(_hr_user),
     db: Session = Depends(get_db),
 ):
     member_id = actor_id(current_user)

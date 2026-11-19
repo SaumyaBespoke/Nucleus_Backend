@@ -1,8 +1,8 @@
 """Employee and manager leave routes.
 
 The caller is the authenticated member. Actor kind, submission time, and
-cancellation ``as_of`` are chosen by the server. Employment dates are not
-exposed or accepted here.
+cancellation ``as_of`` are chosen by the server. Employment dates are read
+from the employee record and are not accepted on these routes.
 """
 
 import uuid
@@ -14,6 +14,11 @@ from sqlalchemy.orm import Session
 import security
 from database import get_db
 from endpoints.leave_http import actor_id, invoke
+from schemas.leave_documents import (
+    EmploymentFactsResponse,
+    PolicyDocumentResponse,
+    PolicyDocumentTextResponse,
+)
 from schemas.leave_requests import (
     ApplyLeaveBody,
     ApprovalItemResponse,
@@ -27,6 +32,11 @@ from schemas.leave_requests import (
     SubmittedRequestResponse,
 )
 from services.leave.balance_service import list_balances
+from services.leave.employment_service import read_own_employment
+from services.leave.policy_document_service import (
+    list_policy_documents,
+    read_policy_document,
+)
 from services.leave.decision_service import decide, list_approvals
 from services.leave.identity import resolve_active_employee
 from services.leave.request_service import (
@@ -178,3 +188,48 @@ def decide_leave_request(
             reason=body.reason,
         ),
     )
+
+
+@router.get("/leaves/employment", response_model=EmploymentFactsResponse)
+def read_employment(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return the caller's employee master data.
+
+    The values come from ``nc_employee_details``. This route does not
+    change them.
+    """
+
+    member_id = actor_id(current_user)
+    return invoke(db, lambda: read_own_employment(db, member_id))
+
+
+@router.get("/leaves/policy-documents", response_model=list[PolicyDocumentResponse])
+def list_hr_policy_documents(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List HR policy files in the configured Google Drive folder."""
+
+    member_id = actor_id(current_user)
+    return list(invoke(db, lambda: list_policy_documents(db, member_id)))
+
+
+@router.get(
+    "/leaves/policy-documents/{file_id}",
+    response_model=PolicyDocumentTextResponse,
+)
+def read_hr_policy_document(
+    file_id: str,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Download one policy file and return its extracted text.
+
+    The text explains the policy. Leave balances and approvals continue to
+    use the leave policy tables.
+    """
+
+    member_id = actor_id(current_user)
+    return invoke(db, lambda: read_policy_document(db, member_id, file_id))

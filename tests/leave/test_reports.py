@@ -17,7 +17,7 @@ from sqlalchemy import func, select, text
 
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_ledger import nc_leave_transaction
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_notification
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
 from services.leave.accrual_service import allocate_upfront
@@ -55,8 +55,7 @@ def db(postgres_db):
     for model in (
         nc_leave_outbox,
         nc_notification,
-        nc_leave_hr_reviewer,
-        nc_company_holiday,
+            nc_company_holiday,
     ):
         model.__table__.create(connection, checkfirst=True)
     return postgres_db
@@ -202,18 +201,18 @@ def test_reports_reject_a_non_reviewer(db):
     db.flush()
 
     for actor in (outsider, inactive):
-        with pytest.raises(ReportForbidden, match="active HR reviewer"):
+        with pytest.raises(ReportForbidden, match="HR Admin access is required"):
             balance_report(db, actor_user_id=actor.user_id, leave_year=YEAR)
-        with pytest.raises(ReportForbidden, match="active HR reviewer"):
+        with pytest.raises(ReportForbidden, match="HR Admin access is required"):
             request_report(db, actor_user_id=actor.user_id, leave_year=YEAR)
-        with pytest.raises(ReportForbidden, match="active HR reviewer"):
+        with pytest.raises(ReportForbidden, match="HR Admin access is required"):
             ledger_report(
                 db,
                 actor_user_id=actor.user_id,
                 job_code=employee.job_code,
                 leave_year=YEAR,
             )
-        with pytest.raises(ReportForbidden, match="active HR reviewer"):
+        with pytest.raises(ReportForbidden, match="HR Admin access is required"):
             balance_report_csv(db, actor_user_id=actor.user_id, leave_year=YEAR)
 
     visible = balance_report(db, actor_user_id=reviewer.user_id, leave_year=YEAR)
@@ -367,7 +366,7 @@ def _employee(session) -> nc_EmployeeDetails:
 
 def _reviewer(session, *, active: bool = True) -> nc_user:
     user = _user(session)
-    session.add(nc_leave_hr_reviewer(user_id=user.user_id, is_active=active))
+    user.accessLevel = 5 if active else 1
     session.flush()
     return user
 

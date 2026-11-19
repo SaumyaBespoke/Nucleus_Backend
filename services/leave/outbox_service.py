@@ -404,7 +404,7 @@ def _recipients(event_type: str, payload: dict) -> tuple[uuid.UUID, ...]:
         raise OutboxError("event_type is not supported")
     employee = _optional_user(payload, "user_id")
     manager = _optional_user(payload, "assigned_approver_user_id")
-    reviewers = _user_list(payload, "hr_reviewer_user_ids")
+    reviewers = _hr_admin_ids(payload)
     routed_to = payload.get("routed_to")
     actor_kind = payload.get("actor_kind")
 
@@ -500,6 +500,21 @@ def _optional_user(payload: dict, name: str) -> uuid.UUID | None:
     if value is None:
         return None
     return _payload_uuid(value, name)
+
+
+def _hr_admin_ids(payload: dict) -> tuple[uuid.UUID, ...]:
+    """Read HR recipients from the current or previous payload key.
+
+    New events store ``hr_admin_user_ids``. Events already waiting in the
+    outbox may still store ``hr_reviewer_user_ids``. The current key wins
+    when both are present. Idempotency keys are unchanged.
+    """
+
+    if "hr_admin_user_ids" in payload:
+        return _user_list(payload, "hr_admin_user_ids")
+    if "hr_reviewer_user_ids" in payload:
+        return _user_list(payload, "hr_reviewer_user_ids")
+    return ()
 
 
 def _user_list(payload: dict, name: str) -> tuple[uuid.UUID, ...]:

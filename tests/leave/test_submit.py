@@ -19,11 +19,7 @@ from sqlalchemy.orm import Session
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_allocation, nc_leave_transaction
-from models.leave_notification import (
-    nc_leave_hr_reviewer,
-    nc_leave_outbox,
-    nc_notification,
-)
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.leave_request import (
     nc_leave_request,
@@ -33,7 +29,6 @@ from models.leave_request import (
 from models.user import nc_user
 from services.leave.accrual_service import accrue_month, allocate_upfront
 from services.leave.balance_service import reserve_request
-from services.leave.policy_service import deactivate_hr_reviewer
 from services.leave.request_service import (
     RequestConflict,
     RequestError,
@@ -69,12 +64,10 @@ def db(postgres_db):
     connection = postgres_db.connection()
     nc_leave_outbox.__table__.create(connection, checkfirst=True)
     nc_notification.__table__.create(connection, checkfirst=True)
-    nc_leave_hr_reviewer.__table__.create(connection, checkfirst=True)
     nc_company_holiday.__table__.create(connection, checkfirst=True)
     for name in (
         "nc_leave_outbox",
         "nc_notification",
-        "nc_leave_hr_reviewer",
         "nc_company_holiday",
     ):
         schemas = postgres_db.execute(
@@ -172,7 +165,7 @@ def _credit_cl(session, employee: nc_EmployeeDetails) -> None:
 
 def _reviewer(session, *, active: bool) -> nc_user:
     user = _user(session)
-    session.add(nc_leave_hr_reviewer(user_id=user.user_id, is_active=active))
+    user.accessLevel = 5 if active else 1
     session.flush()
     return user
 
@@ -369,7 +362,7 @@ def test_full_day_submission_reserves_and_records_outbox(db):
     assert len(events) == 1
     assert events[0].idempotency_key == f"leave_submitted:{result.leave_request_code}"
     assert events[0].status == "pending"
-    assert str(reviewer.user_id) in events[0].payload["hr_reviewer_user_ids"]
+    assert str(reviewer.user_id) in events[0].payload["hr_admin_user_ids"]
     assert str(employee.user_id) in events[0].payload["recipient_user_ids"]
     assert _notifications(db, result.leave_request_code) == []
 
@@ -756,7 +749,7 @@ def test_hr_route_when_no_manager_is_assigned(db):
     assert result.routed_to == "hr"
     assert result.assigned_approver_user_id is None
     event = _submitted_events(db, employee.job_code)[0]
-    reviewers = event.payload["hr_reviewer_user_ids"]
+    reviewers = event.payload["hr_admin_user_ids"]
     assert reviewers == [str(active.user_id)]
     assert str(inactive.user_id) not in reviewers
     assert _notifications(db, result.leave_request_code) == []
@@ -779,7 +772,7 @@ def test_submission_succeeds_without_manager_or_active_reviewer(db):
     assert balance.used_quantity == ZERO
     events = _submitted_events(db, employee.job_code)
     assert len(events) == 1
-    assert events[0].payload["hr_reviewer_user_ids"] == []
+    assert events[0].payload["hr_admin_user_ids"] == []
     assert events[0].payload["recipient_user_ids"] == [str(employee.user_id)]
     assert _notifications(db, result.leave_request_code) == []
 
@@ -876,7 +869,6 @@ def _prepare_exception_tables(engine) -> None:
         for model in (
             nc_leave_outbox,
             nc_notification,
-            nc_leave_hr_reviewer,
             nc_company_holiday,
         ):
             model.__table__.create(connection, checkfirst=True)
@@ -954,11 +946,6 @@ def _delete_exception_target(engine, identity: dict) -> None:
             )
         )
         session.execute(delete(nc_EmployeeDetails).where(nc_EmployeeDetails.job_code == job))
-        session.execute(
-            delete(nc_leave_hr_reviewer).where(
-                nc_leave_hr_reviewer.user_id.in_(identity["user_ids"])
-            )
-        )
         session.execute(delete(nc_user).where(nc_user.user_id.in_(identity["user_ids"])))
         session.commit()
     except Exception:
@@ -985,7 +972,7 @@ def _assert_reviewer_wait(lock_row) -> None:
     assert lock_row[2] == "transactionid"
     assert lock_row[3] == "transactionid"
     assert lock_row[4] == "ShareLock"
-    assert lock_row[5] == "nc_leave_hr_reviewer"
+    assert lock_row[5] == "nc_user"
 
 
 def _race_deactivated_reviewer(engine, identity: dict, operation, forbidden):
@@ -1004,11 +991,13 @@ def _race_deactivated_reviewer(engine, identity: dict, operation, forbidden):
     def _hold() -> None:
         session, connection = _connected(engine)
         try:
-            deactivate_hr_reviewer(
-                session,
-                actor_user_id=identity["actor_id"],
-                user_id=identity["other_id"],
-            )
+            holder = session.scalars(
+                select(nc_user)
+                .where(nc_user.user_id == identity["other_id"])
+                .with_for_update()
+            ).one()
+            holder.accessLevel = 1
+            session.flush()
             holder_ready.set()
             if not release_holder.wait(15):
                 raise TimeoutError("the holding deactivation was not released")
@@ -1104,8 +1093,8 @@ def _await_reviewer_lock(engine) -> tuple:
                       AND blocked.wait_event_type = 'Lock'
                       AND blocked.wait_event = 'transactionid'
                       AND namespace.nspname = 'leave_ledger_it'
-                      AND relation.relname = 'nc_leave_hr_reviewer'
-                      AND blocked.query LIKE 'SELECT leave_ledger_it.nc_leave_hr_reviewer.%'
+                      AND relation.relname = 'nc_user'
+                      AND blocked.query LIKE 'SELECT leave_ledger_it.nc_user.%'
                     """
                 )
             ).all()
@@ -1113,7 +1102,7 @@ def _await_reviewer_lock(engine) -> tuple:
                 return rows[0]
             time.sleep(0.02)
         pytest.fail(
-            "HR mutation did not wait on the open nc_leave_hr_reviewer row lock",
+            "HR mutation did not wait on the open nc_user row lock",
             pytrace=False,
         )
     finally:
@@ -1143,14 +1132,14 @@ def test_deactivated_reviewer_cannot_submit_an_exception_after_the_lock(postgres
         )
         _assert_reviewer_wait(lock_row)
         assert error.status_code == 403
-        assert "active HR reviewer" in str(error)
+        assert "HR Admin access is required" in str(error)
         session, connection = _connected(postgres_engine)
         try:
             assert _requests(session, identity["job_code"]) == []
             assert _reservations(session, identity["job_code"]) == []
             assert _submitted_events(session, identity["job_code"]) == []
-            other = session.get(nc_leave_hr_reviewer, identity["other_id"])
-            assert other.is_active is False
+            other = session.get(nc_user, identity["other_id"])
+            assert other.accessLevel == 1
         finally:
             session.close()
             connection.close()

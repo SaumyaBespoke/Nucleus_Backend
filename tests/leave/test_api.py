@@ -19,7 +19,7 @@ from database import get_db
 from main import app
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_ledger import nc_leave_transaction
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_notification
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
 from security import create_jwt_token
@@ -40,8 +40,7 @@ def db(postgres_db):
     for model in (
         nc_leave_outbox,
         nc_notification,
-        nc_leave_hr_reviewer,
-        nc_company_holiday,
+            nc_company_holiday,
     ):
         model.__table__.create(connection, checkfirst=True)
     return postgres_db
@@ -191,9 +190,23 @@ def test_employee_history_is_private_and_quantities_stay_decimal_strings(client,
     assert missing.json()["message"] == "leave request does not exist"
     assert cancelled.status_code == 200
     assert cancelled.json()["sessions"][0]["quantity"] == "0.5000"
-    bad_quantity = client.post(
+    reviewer = _reviewer(db)
+    employee_adjustment = client.post(
         "/api/1.0/leaves/adjustments",
         headers=_auth(owner.user_id),
+        json={
+            "job_code": str(owner.job_code),
+            "type_code": "CL",
+            "leave_year": YEAR,
+            "quantity": "1.0000",
+            "reason": "employee",
+            "token": "employee-token",
+            "credit_date": "2026-01-15",
+        },
+    )
+    bad_quantity = client.post(
+        "/api/1.0/leaves/adjustments",
+        headers=_auth(reviewer.user_id),
         json={
             "job_code": str(owner.job_code),
             "type_code": "CL",
@@ -204,6 +217,7 @@ def test_employee_history_is_private_and_quantities_stay_decimal_strings(client,
             "credit_date": "2026-01-15",
         },
     )
+    assert employee_adjustment.status_code == 403
     assert bad_quantity.status_code == 422
     assert bad_quantity.json()["code"] == "validation_error"
 
@@ -281,11 +295,12 @@ def test_hr_dates_nulls_and_adjustment_replay(client, db, policy):
         json={"reporting_manager_user_id": str(manager.user_id)},
     )
     inactive = _reviewer(db)
-    db.get(nc_leave_hr_reviewer, inactive.user_id).is_active = False
+    inactive.accessLevel = 1
     db.flush()
     inactive_call = client.get(
-        "/api/1.0/leaves/hr-reviewers",
+        "/api/1.0/leaves/reports/balances.csv",
         headers=_auth(inactive.user_id),
+        params={"leave_year": YEAR},
     )
     level_call = client.get(
         "/api/1.0/leaves/reports/balances.csv",
@@ -497,10 +512,7 @@ def _employee(session) -> tuple[nc_EmployeeDetails, nc_user]:
 
 
 def _reviewer(session) -> nc_user:
-    user = _user(session)
-    session.add(
-        nc_leave_hr_reviewer(user_id=user.user_id, is_active=True, created_by=None)
-    )
+    user = _user(session, access_level=5)
     session.flush()
     return user
 

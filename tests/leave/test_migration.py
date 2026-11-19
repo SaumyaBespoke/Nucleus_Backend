@@ -27,7 +27,7 @@ from sqlalchemy.orm import sessionmaker
 from database import get_db
 from main import app
 from models.employeeDetails import nc_EmployeeDetails
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_notification
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.user import nc_user
 from security import create_jwt_token
 from services.leave.accrual_service import allocate_upfront
@@ -51,7 +51,6 @@ LEAVE_TABLES = (
     "nc_leave_transaction",
     "nc_leave_outbox",
     "nc_notification",
-    "nc_leave_hr_reviewer",
 )
 LEGACY_BALANCE = (
     "leave_balance_code",
@@ -361,7 +360,7 @@ def _assert_seed(engine: Engine) -> None:
             ("SL", "Sick Leave", Decimal("7.0000"), "upfront", True, "year_start", False, None, True, True, 2),
             ("EL", "Earned Leave", Decimal("16.0000"), "monthly", True, "month_end", True, Decimal("30.0000"), True, True, 3),
         ]
-        assert connection.execute(text("SELECT count(*) FROM nc_leave_hr_reviewer")).scalar_one() == 0
+        assert connection.execute(text("SELECT to_regclass('public.nc_leave_hr_reviewer')")).scalar_one() is None
 
 
 def _assert_legacy(engine: Engine) -> None:
@@ -441,7 +440,7 @@ def _assert_api(engine: Engine) -> None:
     assert "/api/1.0/leaves/balances" in paths
     assert "/api/1.0/leaves/requests" in paths
     assert "/api/1.0/leaves/approvals" in paths
-    assert "/api/1.0/leaves/hr-reviewers" in paths
+    assert "/api/1.0/leaves/hr-reviewers" not in paths
     assert "/api/1.0/leaves/adjustments" in paths
     assert "/api/1.0/leaves/reports/balances.csv" in paths
     assert "/api/1.0/notifications" in paths
@@ -454,7 +453,7 @@ def _assert_api(engine: Engine) -> None:
         employee_user = _user(setup)
         manager = _user(setup)
         other_user = _user(setup)
-        reviewer = _user(setup)
+        reviewer = _user(setup, access_level=5)
         outsider = _user(setup, access_level=3)
         employee = nc_EmployeeDetails(
             employee_code=next(_CODES),
@@ -473,13 +472,6 @@ def _assert_api(engine: Engine) -> None:
         )
         setup.add_all((employee, other))
         setup.flush()
-        setup.add(
-            nc_leave_hr_reviewer(
-                user_id=reviewer.user_id,
-                is_active=True,
-                created_by=None,
-            )
-        )
         allocate_upfront(setup, employee.job_code, YEAR, "CL")
         setup.commit()
         job_code = employee.job_code
@@ -735,12 +727,12 @@ def test_phase13_migration_proof_and_api():
     engine = _engine(target_url)
     try:
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "e7a1c4b89f20"
+        assert _version(engine) == "b7e2c91a4d08"
         _assert_new_schema(engine)
         _assert_seed(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "e7a1c4b89f20"
+        assert _version(engine) == "b7e2c91a4d08"
         _assert_seed(engine)
 
         _migrate(engine, "6653aefa3eac", downgrade=True)
@@ -748,7 +740,7 @@ def test_phase13_migration_proof_and_api():
         _assert_legacy(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "e7a1c4b89f20"
+        assert _version(engine) == "b7e2c91a4d08"
         _assert_new_schema(engine)
         _assert_seed(engine)
         _assert_api(engine)

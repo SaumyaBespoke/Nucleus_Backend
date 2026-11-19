@@ -1,13 +1,12 @@
-"""Transactional outbox, in-app notification, and HR reviewer membership.
+"""Transactional outbox and in-app notification.
 
 Retry state stays on the outbox. The notification row stores ``read_at`` only.
-The reviewer primary key is an existing login id, not a generated UUID.
+HR authority is ``nc_user.accessLevel`` 5, not a leave-owned membership table.
 """
 
 import uuid
 
 from sqlalchemy import (
-    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -163,23 +162,3 @@ class nc_notification(Base):
     created_at = _created_at()
 
     outbox = relationship("nc_leave_outbox", back_populates="notifications")
-
-
-class nc_leave_hr_reviewer(Base):
-    __tablename__ = "nc_leave_hr_reviewer"
-
-    user_id = Column(
-        UUID(as_uuid=True),
-        ForeignKey(_USER_ID, ondelete=_NO_ACTION),
-        primary_key=True,
-        nullable=False,
-    )
-    is_active = Column(
-        Boolean, nullable=False, default=True, server_default=text("true")
-    )
-    created_by = Column(
-        UUID(as_uuid=True),
-        ForeignKey(_USER_ID, ondelete=_NO_ACTION),
-        nullable=True,
-    )
-    created_at = _created_at()

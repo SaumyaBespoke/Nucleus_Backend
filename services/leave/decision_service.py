@@ -13,10 +13,10 @@ Usage, release, and restoration stay on the allocation's original bucket.
 ``expiry_processed_at`` decides whether released or restored quantity
 expires instead of becoming available.
 
-An HR decision or reversal locks the acting reviewer's membership row and
-reads ``is_active`` again after that lock, before the leave request is
-locked. The lock stays until the caller commits. A manager decision does
-not take it.
+An HR decision or reversal locks the acting user and reads access level 5
+again after that lock, before the leave request is locked. The lock stays
+until the caller commits. A manager decision does not take it. Manager
+authority is the snapshotted reporting manager, not an access level.
 """
 
 import uuid
@@ -30,7 +30,8 @@ from sqlalchemy.orm import Session
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_allocation
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox
+import security
+from models.leave_notification import nc_leave_outbox
 from models.leave_request import (
     nc_leave_request,
     nc_leave_request_action,
@@ -528,7 +529,7 @@ def _outbox(
         "recipient_user_ids": [str(value) for value in recipients],
     }
     if reviewers is not None:
-        payload["hr_reviewer_user_ids"] = [str(value) for value in reviewers]
+        payload["hr_admin_user_ids"] = [str(value) for value in reviewers]
     session.add(
         nc_leave_outbox(
             event_type=event_type,
@@ -673,13 +674,9 @@ def _request(session: Session, leave_request_code: uuid.UUID) -> nc_leave_reques
 
 
 def _active_reviewer_ids(session: Session) -> tuple[uuid.UUID, ...]:
-    return tuple(
-        session.scalars(
-            select(nc_leave_hr_reviewer.user_id)
-            .where(nc_leave_hr_reviewer.is_active.is_(True))
-            .order_by(nc_leave_hr_reviewer.user_id)
-        ).all()
-    )
+    """HR Admin recipients. The payload key is ``hr_admin_user_ids``."""
+
+    return security.hr_admin_user_ids(session)
 
 
 def _changed(
@@ -775,24 +772,11 @@ def _decision(value: object) -> str:
 
 
 def _lock_active_reviewer(session: Session, user_id: uuid.UUID) -> uuid.UUID:
-    """Lock one membership row and accept only an active reviewer.
+    """Lock the actor and accept only central HR Admin access."""
 
-    The row lock is held until the caller commits. This function does not
-    lock any other reviewer row or the leave request.
-    """
-
-    user_id = _uuid(user_id, "actor_user_id")
-    statement = (
-        select(nc_leave_hr_reviewer)
-        .where(nc_leave_hr_reviewer.user_id == user_id)
-        .execution_options(populate_existing=True)
+    return security.lock_hr_admin(
+        session, _uuid(user_id, "actor_user_id"), DecisionForbidden
     )
-    if _postgresql(session):
-        statement = statement.with_for_update()
-    row = session.scalars(statement).one_or_none()
-    if row is None or row.is_active is not True:
-        raise DecisionForbidden("an active HR reviewer is required")
-    return user_id
 
 
 def _uuid(value: object, name: str) -> uuid.UUID:

@@ -1,10 +1,10 @@
-"""HR policy, holiday, and reviewer maintenance.
+"""HR policy, holiday, and employment maintenance.
 
-An active ``nc_leave_hr_reviewer`` row is required. ``accessLevel`` is not
-read. Reviewer membership is updated in place. A new policy version starts
-on the next 1 January and does not rewrite balances, ledger rows, or the
-policy stored on an existing request. The four operational columns are the
-only fields a patch may change.
+HR operations require central access level 5, HR Admin. The level is read
+from ``nc_user`` and the user row is locked. Organization Admin is not HR
+Admin. A new policy version starts on the next 1 January and does not
+rewrite balances, ledger rows, or the policy stored on an existing request.
+The four operational columns are the only fields a patch may change.
 
 Holiday corrections insert a new current row. The original date and name
 stay on the old row, which is marked no longer current.
@@ -14,12 +14,9 @@ back. Joining date, last working date, and reporting manager are written
 only by the employment functions. Those writes do not allocate balances or
 rewrite ledger rows, requests, or request snapshots.
 
-Authorization locks the acting reviewer's membership row and reads
-``is_active`` again after that lock. Membership changes lock every reviewer
-row in ``user_id`` order in one statement, then recheck the actor. The actor
-row is not locked before that ordered set, so two membership transactions
-cannot deadlock. A policy, holiday, employment, or read locks only the actor
-row, then the resource it changes.
+Authorization locks the acting user's row and reads ``accessLevel`` again
+after that lock. A policy, holiday, employment, or read locks only that
+user row, then the resource it changes.
 """
 
 import uuid
@@ -31,11 +28,12 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import security
 from models.employeeDetails import nc_EmployeeDetails
-from models.leave_notification import nc_leave_hr_reviewer
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
 from services.leave.identity import EmployeeNotFound
+
 
 class _Omitted:
     """Marks an employment argument the caller did not supply."""
@@ -60,13 +58,13 @@ class PolicyError(ValueError):
 
 
 class PolicyForbidden(PolicyError):
-    """The caller is not an active HR reviewer."""
+    """The caller is not an HR Admin."""
 
     status_code = 403
 
 
 class PolicyNotFound(PolicyError):
-    """The policy, holiday, user, or reviewer does not exist."""
+    """The policy, holiday, or user does not exist."""
 
     status_code = 404
 
@@ -75,15 +73,6 @@ class PolicyConflict(PolicyError):
     """The change duplicates or overlaps an existing row."""
 
     status_code = 409
-
-
-@dataclass(frozen=True, slots=True)
-class ReviewerRecord:
-    """One HR reviewer membership row."""
-
-    user_id: uuid.UUID
-    is_active: bool
-    created_by: uuid.UUID | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,92 +122,6 @@ class HolidayRecord:
     is_current: bool
     supersedes_holiday_id: uuid.UUID | None
     correction_reason: str | None
-
-
-def list_hr_reviewers(
-    session: Session, *, actor_user_id: uuid.UUID
-) -> tuple[ReviewerRecord, ...]:
-    """Return every reviewer row, including inactive membership.
-
-    Only the acting reviewer's membership row is locked. The listing itself
-    is an ordinary read in ``user_id`` order. Membership changes still lock
-    the full set in that order and do not start by locking one actor row.
-    """
-
-    _lock_active_reviewer(session, actor_user_id)
-    rows = session.scalars(
-        select(nc_leave_hr_reviewer)
-        .order_by(nc_leave_hr_reviewer.user_id)
-        .execution_options(populate_existing=True)
-    ).all()
-    return tuple(_reviewer_record(row) for row in rows)
-
-
-def add_hr_reviewer(
-    session: Session, *, actor_user_id: uuid.UUID, user_id: uuid.UUID
-) -> ReviewerRecord:
-    """Add an eligible user as an active reviewer.
-
-    An existing row, including an inactive one, is a conflict. Reactivation
-    is a separate operation. ``created_by`` is the acting reviewer.
-    """
-
-    actor_user_id = _uuid(actor_user_id, "actor_user_id")
-    user_id = _uuid(user_id, "user_id")
-    try:
-        with session.begin_nested():
-            rows = _lock_reviewers(session)
-            _require_active_member(rows, actor_user_id)
-            _eligible_user(session, user_id)
-            if any(row.user_id == user_id for row in rows):
-                raise PolicyConflict("reviewer already exists")
-            row = nc_leave_hr_reviewer(
-                user_id=user_id,
-                is_active=True,
-                created_by=actor_user_id,
-            )
-            session.add(row)
-            session.flush()
-    except IntegrityError as exc:
-        raise PolicyConflict("reviewer already exists") from exc
-    return _reviewer_record(row)
-
-
-def deactivate_hr_reviewer(
-    session: Session, *, actor_user_id: uuid.UUID, user_id: uuid.UUID
-) -> ReviewerRecord:
-    """Set an existing reviewer inactive.
-
-    The last active reviewer stays active. The row is not deleted.
-    """
-
-    actor_user_id = _uuid(actor_user_id, "actor_user_id")
-    user_id = _uuid(user_id, "user_id")
-    with session.begin_nested():
-        rows = _lock_reviewers(session)
-        _require_active_member(rows, actor_user_id)
-        target = _reviewer_from(rows, user_id)
-        if target.is_active is True and _active_count(rows) == 1:
-            raise PolicyConflict("the last active reviewer cannot be deactivated")
-        target.is_active = False
-        session.flush()
-    return _reviewer_record(target)
-
-
-def reactivate_hr_reviewer(
-    session: Session, *, actor_user_id: uuid.UUID, user_id: uuid.UUID
-) -> ReviewerRecord:
-    """Set an existing reviewer active again. ``created_by`` stays as stored."""
-
-    actor_user_id = _uuid(actor_user_id, "actor_user_id")
-    user_id = _uuid(user_id, "user_id")
-    with session.begin_nested():
-        rows = _lock_reviewers(session)
-        _require_active_member(rows, actor_user_id)
-        target = _reviewer_from(rows, user_id)
-        target.is_active = True
-        session.flush()
-    return _reviewer_record(target)
 
 
 def get_current_policy(
@@ -525,36 +428,11 @@ def set_employment_dates(
 
 
 def _lock_active_reviewer(session: Session, user_id: uuid.UUID) -> uuid.UUID:
-    """Lock one membership row and accept only an active reviewer.
+    """Lock the actor and accept only central HR Admin access."""
 
-    Call this only when the operation will not then lock other reviewer
-    rows. Membership changes use ``_lock_reviewers`` instead, so every
-    transaction takes those rows in the same ``user_id`` order.
-    """
-
-    user_id = _uuid(user_id, "actor_user_id")
-    statement = (
-        select(nc_leave_hr_reviewer)
-        .where(nc_leave_hr_reviewer.user_id == user_id)
-        .execution_options(populate_existing=True)
+    return security.lock_hr_admin(
+        session, _uuid(user_id, "actor_user_id"), PolicyForbidden
     )
-    if _postgresql(session):
-        statement = statement.with_for_update()
-    row = session.scalars(statement).one_or_none()
-    if row is None or row.is_active is not True:
-        raise PolicyForbidden("an active HR reviewer is required")
-    return user_id
-
-
-def _require_active_member(
-    rows: list[nc_leave_hr_reviewer], actor_user_id: uuid.UUID
-) -> None:
-    """Accept the actor only from rows already locked in ``user_id`` order."""
-
-    for row in rows:
-        if row.user_id == actor_user_id and row.is_active is True:
-            return
-    raise PolicyForbidden("an active HR reviewer is required")
 
 
 def _eligible_user(session: Session, user_id: uuid.UUID) -> None:
@@ -563,30 +441,6 @@ def _eligible_user(session: Session, user_id: uuid.UUID) -> None:
         raise PolicyNotFound("user does not exist")
     if user.deleted is not False:
         raise PolicyError("user is not eligible")
-
-
-def _lock_reviewers(session: Session) -> list[nc_leave_hr_reviewer]:
-    statement = (
-        select(nc_leave_hr_reviewer)
-        .order_by(nc_leave_hr_reviewer.user_id)
-        .execution_options(populate_existing=True)
-    )
-    if _postgresql(session):
-        statement = statement.with_for_update()
-    return list(session.scalars(statement).all())
-
-
-def _reviewer_from(
-    rows: list[nc_leave_hr_reviewer], user_id: uuid.UUID
-) -> nc_leave_hr_reviewer:
-    for row in rows:
-        if row.user_id == user_id:
-            return row
-    raise PolicyNotFound("reviewer does not exist")
-
-
-def _active_count(rows: list[nc_leave_hr_reviewer]) -> int:
-    return sum(row.is_active is True for row in rows)
 
 
 def _current_policy(session: Session, *, lock: bool) -> nc_leave_policy | None:
@@ -685,14 +539,6 @@ def _policy_record(session: Session, policy: nc_leave_policy) -> PolicyRecord:
         outbox_max_attempts=policy.outbox_max_attempts,
         outbox_backoff_seconds=policy.outbox_backoff_seconds,
         types=types,
-    )
-
-
-def _reviewer_record(row: nc_leave_hr_reviewer) -> ReviewerRecord:
-    return ReviewerRecord(
-        user_id=row.user_id,
-        is_active=row.is_active,
-        created_by=row.created_by,
     )
 
 

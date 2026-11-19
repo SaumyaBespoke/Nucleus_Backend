@@ -17,7 +17,7 @@ from sqlalchemy import delete, or_, select, text
 from sqlalchemy.orm import Session
 
 from models.employeeDetails import nc_EmployeeDetails
-from models.leave_notification import nc_leave_hr_reviewer, nc_leave_outbox, nc_notification
+from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_leave_policy, nc_leave_type
 from models.leave_request import nc_leave_cancellation, nc_leave_request
 from models.user import nc_user
@@ -50,7 +50,7 @@ def outbox_tables(postgres_engine):
     with postgres_engine.begin() as connection:
         current = connection.execute(text("SELECT current_database()")).scalar_one()
         assert current == "nucleus_alembic_scratch"
-        for model in (nc_leave_outbox, nc_notification, nc_leave_hr_reviewer):
+        for model in (nc_leave_outbox, nc_notification):
             model.__table__.create(connection, checkfirst=True)
 
 
@@ -281,7 +281,7 @@ def test_recipient_rules_for_each_event(postgres_db):
     reviewer_a = _user(postgres_db)
     reviewer_b = _user(postgres_db)
     outsider = _user(postgres_db)
-    postgres_db.add(nc_leave_hr_reviewer(user_id=outsider.user_id, is_active=True))
+    outsider.accessLevel = 5
     postgres_db.flush()
     policy, _created_policy = _open_policy(postgres_db)
     leave_type, _created_type = _cl_type(postgres_db, policy)
@@ -332,12 +332,30 @@ def test_recipient_rules_for_each_event(postgres_db):
 
     to_hr = _base_payload(employee, None, request)
     to_hr["routed_to"] = "hr"
-    to_hr["hr_reviewer_user_ids"] = reviewers
+    to_hr["hr_admin_user_ids"] = reviewers
     assert _recipients(_deliver("leave_submitted", to_hr)) == {
         employee.user_id,
         reviewer_a.user_id,
         reviewer_b.user_id,
     }
+
+    legacy = _base_payload(employee, None, request)
+    legacy["routed_to"] = "hr"
+    legacy["hr_reviewer_user_ids"] = reviewers
+    assert _recipients(_deliver("leave_submitted", legacy)) == {
+        employee.user_id,
+        reviewer_a.user_id,
+        reviewer_b.user_id,
+    }
+    both = dict(to_hr)
+    both["hr_reviewer_user_ids"] = [str(outsider.user_id)]
+    current_wins = _recipients(_deliver("leave_submitted", both))
+    assert current_wins == {
+        employee.user_id,
+        reviewer_a.user_id,
+        reviewer_b.user_id,
+    }
+    assert outsider.user_id not in current_wins
 
     approved = _base_payload(employee, manager, request)
     approved["actor_kind"] = "manager"
@@ -347,7 +365,7 @@ def test_recipient_rules_for_each_event(postgres_db):
     approved_hr = _base_payload(employee, None, request)
     approved_hr["actor_kind"] = "hr"
     approved_hr["routed_to"] = "hr"
-    approved_hr["hr_reviewer_user_ids"] = reviewers
+    approved_hr["hr_admin_user_ids"] = reviewers
     assert _recipients(_deliver("leave_approved", approved_hr)) == {
         employee.user_id,
         reviewer_a.user_id,
@@ -357,7 +375,7 @@ def test_recipient_rules_for_each_event(postgres_db):
     rejected_hr = _base_payload(employee, manager, request)
     rejected_hr["actor_kind"] = "hr"
     rejected_hr["routed_to"] = "manager"
-    rejected_hr["hr_reviewer_user_ids"] = reviewers
+    rejected_hr["hr_admin_user_ids"] = reviewers
     assert _recipients(_deliver("leave_rejected", rejected_hr)) == {
         employee.user_id,
         reviewer_a.user_id,
@@ -383,7 +401,7 @@ def test_recipient_rules_for_each_event(postgres_db):
 
     cancelled_hr = _base_payload(employee, None, request)
     cancelled_hr["routed_to"] = "hr"
-    cancelled_hr["hr_reviewer_user_ids"] = reviewers
+    cancelled_hr["hr_admin_user_ids"] = reviewers
     assert _recipients(_deliver("leave_cancelled", cancelled_hr)) == {
         employee.user_id,
         reviewer_a.user_id,
@@ -416,7 +434,7 @@ def test_recipient_rules_for_each_event(postgres_db):
     assert _recipients(_deliver("leave_approval_reminder", reminder)) == {manager.user_id}
     reminder_hr = _base_payload(employee, None, request)
     reminder_hr["routed_to"] = "hr"
-    reminder_hr["hr_reviewer_user_ids"] = reviewers
+    reminder_hr["hr_admin_user_ids"] = reviewers
     assert _recipients(_deliver("leave_approval_reminder", reminder_hr)) == {
         reviewer_a.user_id,
         reviewer_b.user_id,
