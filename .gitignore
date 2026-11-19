@@ -22,6 +22,7 @@ venv/
 # Files / uploads
 resumes/
 JD/
+uploads/
 
 # Generated payslip outputs
 payslips/output/

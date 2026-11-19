@@ -563,7 +563,7 @@ def test_leave_revision_matches_the_registered_models():
     assert [path.name for path in matches] == ["e7a1c4b89f20_leave_management.py"]
     source = re.sub(r'"\s*"', "", matches[0].read_text(encoding="utf-8"))
     assert 'revision: str = "e7a1c4b89f20"' in source
-    assert 'down_revision: Union[str, Sequence[str], None] = "6653aefa3eac"' in source
+    assert 'down_revision: Union[str, Sequence[str], None] = "b7e3c1a09f21"' in source
     upgrade, downgrade = source.split("def downgrade", 1)
 
     created = re.findall(r'op\.create_table\(\s*"([^"]+)"', upgrade)

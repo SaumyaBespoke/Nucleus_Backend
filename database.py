@@ -1,8 +1,9 @@
+import os
+
+from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
-import os
-from dotenv import load_dotenv
 
 load_dotenv()
 
@@ -11,7 +12,10 @@ load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 if not DATABASE_URL:
-    raise RuntimeError("DATABASE_URL is not configured. Set it in the environment or .env file.")
+    raise RuntimeError(
+        "DATABASE_URL is not configured. "
+        "Set it in the environment or .env file."
+    )
 
 # JWT Configuration
 JWT_SECRET = os.getenv("JWT_SECRET", "NucleusSoftware")
@@ -19,15 +23,20 @@ JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_EXP_MINUTES = os.getenv("JWT_EXP_MINUTES", "30")
 
 engine = create_engine(DATABASE_URL)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+SessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=engine,
+)
+
 Base = declarative_base()
 
 
 def get_db():
-    """Dependency to get database session"""
+    """Dependency to get database session."""
     db = SessionLocal()
     try:
         yield db
     finally:
         db.close()
-

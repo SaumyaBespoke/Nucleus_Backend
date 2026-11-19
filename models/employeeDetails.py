@@ -1,3 +1,5 @@
+import uuid
+
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -11,71 +13,103 @@ from sqlalchemy import (
     String,
 )
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
+
 from database import Base
-import uuid
-from datetime import date
-
-
-
-
-# # -------------------Personal Information------------------
-
 
 
 class nc_EmployeeDetails(Base):
     __tablename__ = "nc_employee_details"
-    # contains UUID for the job code
+
+    # Employee identifiers
     job_code = Column(
         UUID(as_uuid=True),
         primary_key=True,
-        default=uuid.uuid4
+        default=uuid.uuid4,
     )
-    # will be used in the case of Employee Code/this will be the employee code of individual.
+
     employee_code = Column(
         Integer,
-        Sequence("user_code_seq", start=1, increment=1),
+        Sequence("employee_code_seq", start=1, increment=1),
         unique=True,
         nullable=False,
-        index=True
+        index=True,
     )
-    # is foreign key containing the user_id from nc_users table.
+
     user_id = Column(
         UUID(as_uuid=True),
         ForeignKey("nc_user.user_id"),
-        nullable=False
+        nullable=False,
     )
+
+    # LMS employment information
     reporting_manager_user_id = Column(
         UUID(as_uuid=True),
         ForeignKey("nc_user.user_id", ondelete="NO ACTION"),
         nullable=True,
     )
+
     date_of_joining = Column(Date, nullable=True)
     last_working_date = Column(Date, nullable=True)
 
+    # Basic personal information
     first_name = Column(String(50))
     middle_name = Column(String(50))
     last_name = Column(String(50))
-    full_name = Column(String(100))
+    full_name = Column(String(200))
 
-    dob = Column(DateTime(timezone=True))
-    gender = Column(String(50))
-    blood_group = Column(String(5))
-    marital_status = Column(String(50))
-    nationality = Column(String(50))
-    # for false will be active user details and for true will be deleted user details.
-    deleted = Column(Boolean)
+    dob = Column(Date)
+    gender = Column(String(20))
+    blood_group = Column(String(10))
+    marital_status = Column(String(20))
+    nationality = Column(String(60))
+
+    # Additional personal information
+    father_name = Column(String(100))
+    mother_name = Column(String(100))
+    spouse_name = Column(String(100))
+    marriage_date = Column(Date)
+
+    # Disability information
+    is_disabled = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+    disability_detail = Column(String(255))
+
+    # Consent information
+    consent_given = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+    consent_at = Column(DateTime(timezone=True))
+
+    # Profile and record status
+    deleted = Column(Boolean, default=False)
     profile_photograph = Column(String(255))
 
-    # uuid of user who created the entry in the table.
-    created_by = Column(UUID(as_uuid=True), ForeignKey("nc_user.user_id"))
-    # UUID of user who updated the entry into the table.
-    updated_by = Column(UUID(as_uuid=True), ForeignKey("nc_user.user_id"))
+    # Audit information
+    created_by = Column(
+        UUID(as_uuid=True),
+        ForeignKey("nc_user.user_id"),
+    )
+    updated_by = Column(
+        UUID(as_uuid=True),
+        ForeignKey("nc_user.user_id"),
+    )
 
-    crdate_time = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    crdate_time = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        index=True,
+    )
     update_time = Column(DateTime(timezone=True))
 
+    # Database constraints and indexes
     __table_args__ = (
         CheckConstraint(
             "last_working_date IS NULL OR date_of_joining IS NULL "
@@ -87,20 +121,3 @@ class nc_EmployeeDetails(Base):
             "reporting_manager_user_id",
         ),
     )
-
-
-
-
-
-
-
-
-
-# # ---------------System / Metadata (Internal Use)------------------
-
-# Candidate ID (auto-generated)
-# Source of Application (Referral / Portal / Career Page)
-# Created Date
-# Last Updated Date
-# Consent Flag (Data Privacy / GDPR / DPDP Act)]
-# Data Retention Status

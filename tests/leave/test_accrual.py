@@ -79,6 +79,9 @@ def _employee(session, *, deleted: bool | None = False) -> nc_EmployeeDetails:
     )
     session.add(employee)
     session.flush()
+    if deleted is None:
+        employee.deleted = None
+        session.flush()
     return employee
 
 

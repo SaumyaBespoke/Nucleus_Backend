@@ -1,223 +1,177 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query, File, UploadFile, Form
-from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
-from sqlalchemy import update
-from datetime import datetime
-from fastapi.encoders import jsonable_encoder
 from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
 import security
 from database import get_db
-from schemas.contactinfo import contactinfo
-from models.employeeDetails import nc_EmployeeDetails
 from models.contactinfo import nc_ContactDetails
-import uuid
-import os
-import shutil
-from pathlib import Path
+from schemas.contactinfo import ContactCreate, ContactResponse, ContactUpdate
+from services.personal_info import (
+    ADDRESS_FIELDS,
+    actor_id,
+    addresses_match,
+    finalize_update,
+    not_deleted,
+    resolve_employee,
+    track,
+)
 
 router = APIRouter()
 
+CONTACT_COLUMNS = (
+    "personal_email",
+    "mobile_number",
+    "alternate_contact_number",
+    "current_address_line1",
+    "current_address_line2",
+    "current_city",
+    "current_state",
+    "current_country",
+    "current_postal_code",
+    "permanent_address_line1",
+    "permanent_address_line2",
+    "permanent_city",
+    "permanent_state",
+    "permanent_country",
+    "permanent_postal_code",
+    "preferred_communication_language",
+)
 
 
+def _active_contact(db: Session, job_code):
+    return (
+        db.query(nc_ContactDetails)
+        .filter(nc_ContactDetails.job_code == job_code, not_deleted(nc_ContactDetails.deleted))
+        .first()
+    )
 
 
-# ------------------------  add contact info -------------------------
+def _contact_data(row: nc_ContactDetails) -> dict:
+    return {
+        "tid": str(row.tid),
+        "employee_code": row.employee_code,
+        "job_code": str(row.job_code),
+        "personal_email": row.personal_email,
+        "mobile_number": row.mobile_number,
+        "alternate_contact_number": row.alternate_contact_number,
+        "current_address_line1": row.current_address_line1,
+        "current_address_line2": row.current_address_line2,
+        "current_city": row.current_city,
+        "current_state": row.current_state,
+        "current_country": row.current_country,
+        "current_postal_code": row.current_postal_code,
+        "permanent_address_line1": row.permanent_address_line1,
+        "permanent_address_line2": row.permanent_address_line2,
+        "permanent_city": row.permanent_city,
+        "permanent_state": row.permanent_state,
+        "permanent_country": row.permanent_country,
+        "permanent_postal_code": row.permanent_postal_code,
+        "same_as_current": addresses_match(row),
+        "preferred_communication_language": row.preferred_communication_language,
+    }
 
-@router.post("/addcontactInfo")
+
+def _copy_permanent(row: nc_ContactDetails, changed: list) -> None:
+    for field in ADDRESS_FIELDS:
+        track(row, f"permanent_{field}", getattr(row, f"current_{field}"), changed)
+
+
+@router.post("/addcontactInfo", response_model=ContactResponse)
 def addcontactInfo(
-    postcontactDetails: contactinfo,
+    postcontactDetails: ContactCreate,
+    employee_code: Optional[int] = Query(None),
     current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    
     try:
+        employee = resolve_employee(current_user, db, employee_code)
+        if _active_contact(db, employee.job_code):
+            raise HTTPException(status_code=409, detail="contact details already exist")
 
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        checkPresence = db.query(nc_ContactDetails).filter(nc_ContactDetails.job_code == checkExistance.job_code).all()
-        
-        if not checkExistance:
-            # check if the member is a valid user?
-            return {
-                "message": "member details does not exist"
-            }
-        elif checkPresence:
-            # check if the member details already exist
-            return {
-                "message": "contact details already exist",
-                "member_id": current_user["member_id"],
-                "job_code":  checkExistance.job_code
-            }
-        else:
-
-            newEmpDetails = nc_ContactDetails(
-                job_code =  checkExistance.job_code,
-                employee_code = checkExistance.employee_code,
-                personal_email = postcontactDetails.personal_email,
-                mobile_number = postcontactDetails.mobile_number,
-                alternate_contact_number = postcontactDetails.alternate_contact_number,
-                current_address_line1 = postcontactDetails.current_address_line1,
-                current_address_line2 = postcontactDetails.current_address_line2,
-                current_city = postcontactDetails.current_city,
-                current_state = postcontactDetails.current_state,
-                current_country = postcontactDetails.current_country,
-                current_postal_code = postcontactDetails.current_postal_code,
-                permanent_address_line1 = postcontactDetails.permanent_address_line1,
-                permanent_address_line2 = postcontactDetails.permanent_address_line2,
-                permanent_city = postcontactDetails.permanent_city,
-                permanent_state = postcontactDetails.permanent_state,
-                permanent_country = postcontactDetails.permanent_country,
-                permanent_postal_code = postcontactDetails.permanent_postal_code,
-                emergency_contact_name = postcontactDetails.emergency_contact_name,
-                emergency_contact_relationship = postcontactDetails.emergency_contact_relationship,
-                emergency_contact_number = postcontactDetails.emergency_contact_number,
-                preferred_communication_language = postcontactDetails.preferred_communication_language,
-                created_by = current_user["member_id"],
-                deleted = False
-            )
-
-            db.add(newEmpDetails)
-            db.commit()
-            # commit and return
-            return {
-                "status": "success",
-                "message": "Member contact details updated successfully",
-                "member_id": current_user["member_id"],
-                "job_code":  checkExistance.job_code
-            }
-
-
-    # if you face any exception then return the exception error.
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error adding contact Information: {str(e)}"
+        values = postcontactDetails.model_dump()
+        created = nc_ContactDetails(
+            job_code=employee.job_code,
+            employee_code=employee.employee_code,
+            created_by=actor_id(current_user),
+            deleted=False,
+            **{column: values.get(column) for column in CONTACT_COLUMNS},
         )
-
-
-
-
-
-
-
-
-# ---------------------------- update Contact info --------------------------
-
-
-@router.put("/updatecontactInfo")
-def updatecontactInfo(
-    postcontactDetails: contactinfo,
-    current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
-):
-    
-    try:
-
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        checkPresence = db.query(nc_ContactDetails).filter(nc_ContactDetails.deleted.is_(False), nc_ContactDetails.job_code == checkExistance.job_code).all()
-
-        if not checkExistance:
-            # check if the member is a valid user?
-            return {
-                "message": "member details does not exist"
-            }
-        elif not checkPresence:
-            # if details are present then update the details
-            return {
-                "message": "contact details doesnot exist, Kindly add contact details."
-            }
-        else:
-            # if details are present then update the current details and enter new details
-            
-            newContactDetails = nc_ContactDetails(
-                job_code =  checkExistance.job_code,
-                employee_code = checkExistance.employee_code,
-                personal_email = postcontactDetails.personal_email,
-                mobile_number = postcontactDetails.mobile_number,
-                alternate_contact_number = postcontactDetails.alternate_contact_number,
-                current_address_line1 = postcontactDetails.current_address_line1,
-                current_address_line2 = postcontactDetails.current_address_line2,
-                current_city = postcontactDetails.current_city,
-                current_state = postcontactDetails.current_state,
-                current_country = postcontactDetails.current_country,
-                current_postal_code = postcontactDetails.current_postal_code,
-                permanent_address_line1 = postcontactDetails.permanent_address_line1,
-                permanent_address_line2 = postcontactDetails.permanent_address_line2,
-                permanent_city = postcontactDetails.permanent_city,
-                permanent_state = postcontactDetails.permanent_state,
-                permanent_country = postcontactDetails.permanent_country,
-                permanent_postal_code = postcontactDetails.permanent_postal_code,
-                emergency_contact_name = postcontactDetails.emergency_contact_name,
-                emergency_contact_relationship = postcontactDetails.emergency_contact_relationship,
-                emergency_contact_number = postcontactDetails.emergency_contact_number,
-                preferred_communication_language = postcontactDetails.preferred_communication_language,
-                created_by = current_user["member_id"],
-                deleted = False
-            )
-
-
-
-            # update current entry and mark it as deleted.
-            RowUpdate = (
-                db.query(nc_ContactDetails)
-                .filter(
-                    nc_ContactDetails.job_code == checkExistance.job_code, 
-                    nc_ContactDetails.deleted.is_(False))
-                    .first()
-                    )
-            
-            if RowUpdate:
-                RowUpdate.deleted = True
-                RowUpdate.updated_by = current_user["member_id"]
-                RowUpdate.update_time = datetime.now()
-                db.commit()
-                db.refresh(RowUpdate)
-
-
-
-            db.add(newContactDetails)
-            db.commit()
-            # commit and return
-
-
-            return {
-                "status": "success",
-                "message": "Member contact details updated successfully",
-                "member_id": current_user["member_id"],
-                "job_code": checkExistance.job_code 
-            }
-
-    # if you face any exception then return the exception error.
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error adding employee profile: {str(e)}"
-        )
-
-
-
-@router.get("/getcontactInfo")
-def getcontactInfo(
-    current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
-):
-    try:
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        checkPresence = db.query(nc_ContactDetails).filter(nc_ContactDetails.deleted.is_(False), nc_ContactDetails.job_code == checkExistance.job_code).all()
+        if postcontactDetails.same_as_current:
+            _copy_permanent(created, [])
+        db.add(created)
+        db.commit()
+        db.refresh(created)
         return {
             "status": "success",
-            "message": "Contact information fetched successfully",
-            "contactInfo": checkPresence
+            "message": "Member contact details added successfully",
+            "member_id": str(current_user["member_id"]),
+            "job_code": str(employee.job_code),
+            "contactInfo": _contact_data(created),
         }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error fetching contact information: {str(e)}"
-        )
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Error adding contact information: {exc}")
+
+
+@router.put("/updatecontactInfo", response_model=ContactResponse)
+def updatecontactInfo(
+    postcontactDetails: ContactUpdate,
+    employee_code: Optional[int] = Query(None),
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        employee = resolve_employee(current_user, db, employee_code)
+        current = _active_contact(db, employee.job_code)
+        if current is None:
+            raise HTTPException(status_code=404, detail="contact details do not exist")
+
+        provided = postcontactDetails.model_dump(exclude_unset=True)
+        changed = []
+        for column in CONTACT_COLUMNS:
+            if column in provided:
+                track(current, column, provided[column], changed)
+        if provided.get("same_as_current"):
+            _copy_permanent(current, changed)
+        finalize_update(current, changed, actor_id(current_user), "contact", current.tid, db)
+        db.commit()
+        db.refresh(current)
+        return {
+            "status": "success",
+            "message": "Member contact details updated successfully",
+            "member_id": str(current_user["member_id"]),
+            "job_code": str(employee.job_code),
+            "contactInfo": _contact_data(current),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Error updating contact information: {exc}")
+
+
+@router.get("/getcontactInfo", response_model=ContactResponse)
+def getcontactInfo(
+    employee_code: Optional[int] = Query(None),
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        employee = resolve_employee(current_user, db, employee_code)
+        current = _active_contact(db, employee.job_code)
+        if current is None:
+            raise HTTPException(status_code=404, detail="contact details do not exist")
+        return {
+            "status": "success",
+            "message": "Contact information fetched successfully",
+            "member_id": str(current_user["member_id"]),
+            "job_code": str(employee.job_code),
+            "contactInfo": _contact_data(current),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error fetching contact information: {exc}")

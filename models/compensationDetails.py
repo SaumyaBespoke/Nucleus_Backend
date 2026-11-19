@@ -35,10 +35,11 @@ class nc_CompensationDetails(Base):
     hra = Column(Integer)
     special_allowance = Column(Integer)
     bonus = Column(Integer)
-    pf = Column(Integer)
+
+
     professional_tax = Column(Integer)
     tds = Column(Integer)
-    net_pay = Column(Integer)  
+    net_pay = Column(Integer)
     deleted = Column(Boolean, default=False)
 
     # uuid of user who created the entry in the table.

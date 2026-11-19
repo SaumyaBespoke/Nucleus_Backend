@@ -1,202 +1,182 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query, File, UploadFile, Form
-from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
-from sqlalchemy import update
-from datetime import datetime
-from fastapi.encoders import jsonable_encoder
 from typing import Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
 import security
 from database import get_db
 from models.familyDetails import nc_FamilyDetails
-from schemas.familyDetails import familyDetails, updateFamilyDetails
-from models.employeeDetails import nc_EmployeeDetails
-import uuid
-import os
-import shutil
-from pathlib import Path
+from models.nominee import nc_Nominee
+from schemas.familyDetails import (
+    FamilyCreate,
+    FamilyListResponse,
+    FamilyUpdate,
+    FamilyWriteResponse,
+)
+from services.personal_info import (
+    actor_id,
+    finalize_update,
+    iso,
+    not_deleted,
+    owned_row,
+    resolve_employee,
+    track,
+)
 
 router = APIRouter()
 
+FAMILY_FIELDS = (
+    "full_name",
+    "relation_type",
+    "dob",
+    "gender",
+    "dependent",
+    "phone",
+    "occupation",
+    "address",
+)
 
 
-# -------------- to add family details of memebers ----------------------
+def _family_data(row: nc_FamilyDetails) -> dict:
+    return {
+        "tid": str(row.tid),
+        "employee_code": row.employee_code,
+        "job_code": str(row.job_code),
+        "full_name": row.full_name,
+        "relation_type": row.relation_type,
+        "dob": iso(row.dob),
+        "gender": row.gender,
+        "dependent": bool(row.dependent),
+        "phone": row.phone,
+        "occupation": row.occupation,
+        "address": row.address,
+    }
 
-@router.post("/addFamilyDetails")
+
+@router.post("/addFamilyDetails", response_model=FamilyWriteResponse)
 def addFamilyDetails(
-    FamilyDetails: familyDetails,
+    familyDetails: FamilyCreate,
+    employee_code: Optional[int] = Query(None),
     current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    
     try:
-        # check if member family details already exist or not.
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        if not checkExistance:
-            return {
-                "message": "member details does not exist"
-            }
-        else:
-            tid = str(uuid.uuid4())
-            
-            newFamilyDetails = nc_FamilyDetails(
-                tid =  tid,
-                employee_code = checkExistance.employee_code,
-                job_code = checkExistance.job_code ,
-                full_name = FamilyDetails.full_name,
-                relation_type = FamilyDetails.relation_type,
-                dob = FamilyDetails.dob,
-                gender = FamilyDetails.gender,
-                dependent = FamilyDetails.dependent,
-                created_by = current_user["member_id"],
-                deleted = False
-            )
-
-
-            db.add(newFamilyDetails)
-            db.commit()
-            # commit all changes and return
-            return {
-                "status": "success",
-                "message": "Member family details updated successfully",
-                "member_id": current_user["member_id"],
-                "familyDetails_ID": tid 
-            }
-
-
+        employee = resolve_employee(current_user, db, employee_code)
+        created = nc_FamilyDetails(
+            employee_code=employee.employee_code,
+            job_code=employee.job_code,
+            full_name=familyDetails.full_name,
+            relation_type=familyDetails.relation_type,
+            dob=familyDetails.dob,
+            gender=familyDetails.gender,
+            dependent=familyDetails.dependent,
+            phone=familyDetails.phone,
+            occupation=familyDetails.occupation,
+            address=familyDetails.address,
+            created_by=actor_id(current_user),
+            deleted=False,
+        )
+        db.add(created)
+        db.commit()
+        db.refresh(created)
+        return {
+            "status": "success",
+            "message": "Member family details added successfully",
+            "member_id": str(current_user["member_id"]),
+            "familyDetails_ID": str(created.tid),
+        }
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error adding employee profile: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error adding family details: {exc}")
 
 
-
-
-
-# -------------- to get family details of memebers ----------------------
-
-@router.get("/getFamilyDetails")
+@router.get("/getFamilyDetails", response_model=FamilyListResponse)
 def getFamilyDetails(
+    employee_code: Optional[int] = Query(None),
     current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     try:
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).first()
-        if not checkExistance:
-            return {
-                "status": "success",
-                "message": "Employee profile not found",
-                "familyDetails": [],
-            }
+        employee = resolve_employee(current_user, db, employee_code)
         rows = (
             db.query(nc_FamilyDetails)
-            .filter(
-                nc_FamilyDetails.job_code == checkExistance.job_code,
-                nc_FamilyDetails.deleted.is_(False),
-            )
+            .filter(nc_FamilyDetails.job_code == employee.job_code, not_deleted(nc_FamilyDetails.deleted))
             .all()
         )
         return {
             "status": "success",
             "message": "Family details fetched successfully",
-            "familyDetails": jsonable_encoder(rows),
+            "familyDetails": [_family_data(row) for row in rows],
         }
-
     except HTTPException:
         raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error fetching family details: {str(e)}"
-        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error fetching family details: {exc}")
 
 
-
-
-
-
-
-
-
-
-# -------------- to update family details of memebers ----------------------
-
-
-@router.put("/updateFamilyDetails")
+@router.put("/updateFamilyDetails", response_model=FamilyWriteResponse)
 def updateFamilyDetails(
-    FamilyDetails: updateFamilyDetails,
+    familyDetails: FamilyUpdate,
+    employee_code: Optional[int] = Query(None),
     current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     try:
-        employee = db.query(nc_EmployeeDetails).filter(
-            nc_EmployeeDetails.user_id == current_user["member_id"]
-        ).first()
-        if not employee:
-            raise HTTPException(status_code=404, detail="Employee profile not found")
-
-        try:
-            tid_uuid = uuid.UUID(str(FamilyDetails.tid))
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid tid")
-
-        existing = (
-            db.query(nc_FamilyDetails)
-            .filter(
-                nc_FamilyDetails.tid == tid_uuid,
-                nc_FamilyDetails.deleted.is_(False),
-            )
-            .first()
-        )
-        if not existing:
-            return {"message": "Family record not found"}
-
-        if existing.job_code != employee.job_code:
-            raise HTTPException(status_code=403, detail="Not allowed to update this record")
-
-        existing.deleted = True
-        existing.updated_by = current_user["member_id"]
-        existing.update_time = datetime.now()
-
-        new_tid = str(uuid.uuid4())
-        new_row = nc_FamilyDetails(
-            tid=new_tid,
-            employee_code=employee.employee_code,
-            job_code=employee.job_code,
-            full_name=FamilyDetails.full_name,
-            relation_type=FamilyDetails.relation_type,
-            dob=FamilyDetails.dob,
-            gender=FamilyDetails.gender,
-            dependent=FamilyDetails.dependent,
-            created_by=current_user["member_id"],
-            deleted=False,
-        )
-        db.add(new_row)
+        employee = resolve_employee(current_user, db, employee_code)
+        current = owned_row(db, nc_FamilyDetails, familyDetails.tid, employee, "Family record")
+        provided = familyDetails.model_dump(exclude_unset=True)
+        provided.pop("tid", None)
+        changed = []
+        for field in FAMILY_FIELDS:
+            if field in provided:
+                track(current, field, provided[field], changed)
+        finalize_update(current, changed, actor_id(current_user), "family", current.tid, db)
         db.commit()
-
         return {
             "status": "success",
-            "message": "Member details updated successfully",
+            "message": "Member family details updated successfully",
             "member_id": str(current_user["member_id"]),
-            "fd_id": new_tid,
+            "fd_id": str(current.tid),
         }
-
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error updating family details: {str(e)}"
+        raise HTTPException(status_code=500, detail=f"Error updating family details: {exc}")
+
+
+@router.delete("/familyDetails", response_model=FamilyWriteResponse)
+def deleteFamilyDetails(
+    tid: UUID = Query(...),
+    employee_code: Optional[int] = Query(None),
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        employee = resolve_employee(current_user, db, employee_code)
+        current = owned_row(db, nc_FamilyDetails, tid, employee, "Family record")
+        nominee = (
+            db.query(nc_Nominee)
+            .filter(nc_Nominee.family_tid == current.tid, not_deleted(nc_Nominee.deleted))
+            .first()
         )
-
-
-
-
-
-
-
+        if nominee is not None:
+            raise HTTPException(status_code=409, detail="Remove nominees before deleting this family member")
+        changed = []
+        track(current, "deleted", True, changed)
+        finalize_update(current, changed, actor_id(current_user), "family", current.tid, db)
+        db.commit()
+        return {
+            "status": "success",
+            "message": "Family record deleted successfully",
+            "member_id": str(current_user["member_id"]),
+            "fd_id": str(current.tid),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Error deleting family details: {exc}")

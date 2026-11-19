@@ -1,219 +1,287 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query, File, UploadFile, Form
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import update
-from datetime import datetime
-from fastapi.encoders import jsonable_encoder
-from typing import Optional, Union
+
 import security
 from database import get_db
-from models.job_posting import nc_job_posting
 from models.employeeDetails import nc_EmployeeDetails
-from schemas.employeeDetails import employeeDetails
-from schemas.apiResponses import MessageResponse, EmployeeUpsertResponse, ViewPersonalDetailsResponse
-import uuid
-import os
-import shutil
-from pathlib import Path
+from schemas.employeeDetails import (
+    EmployeeCreate,
+    EmployeeUpdate,
+    EmployeeUpsertResponse,
+    PhotoUploadResponse,
+    ViewPersonalDetailsResponse,
+)
+from services.personal_info import (
+    actor_id,
+    build_full_name,
+    finalize_update,
+    iso,
+    not_deleted,
+    resolve_employee,
+    track,
+    work_email_for,
+)
+from services.uploads import PHOTO_MAX_BYTES, read_upload, remove_stored_file, resolve_stored_file, save_bytes
 
 router = APIRouter()
 
+PROFILE_FIELDS = {
+    "firstName": "first_name",
+    "middleName": "middle_name",
+    "lastName": "last_name",
+    "dob": "dob",
+    "gender": "gender",
+    "bloodGroup": "blood_group",
+    "maritalStatus": "marital_status",
+    "nationality": "nationality",
+    "fatherName": "father_name",
+    "motherName": "mother_name",
+    "spouseName": "spouse_name",
+    "marriageDate": "marriage_date",
+    "isDisabled": "is_disabled",
+    "disabilityDetail": "disability_detail",
+    "consentGiven": "consent_given",
+}
 
 
-# -------------- to add personal details of memebers ----------------------
+def _personal_data(employee: nc_EmployeeDetails, work_email: Optional[str]) -> dict:
+    return {
+        "job_code": str(employee.job_code),
+        "employee_code": employee.employee_code,
+        "first_name": employee.first_name,
+        "middle_name": employee.middle_name,
+        "last_name": employee.last_name,
+        "full_name": employee.full_name,
+        "dob": iso(employee.dob),
+        "gender": employee.gender,
+        "blood_group": employee.blood_group,
+        "marital_status": employee.marital_status,
+        "nationality": employee.nationality,
+        "profile_photograph": employee.profile_photograph,
+        "work_email": work_email,
+        "father_name": employee.father_name,
+        "mother_name": employee.mother_name,
+        "spouse_name": employee.spouse_name,
+        "marriage_date": iso(employee.marriage_date),
+        "is_disabled": bool(employee.is_disabled),
+        "disability_detail": employee.disability_detail,
+        "consent_given": bool(employee.consent_given),
+        "consent_at": iso(employee.consent_at),
+        "created_at": iso(employee.crdate_time),
+        "updated_at": iso(employee.update_time),
+    }
 
-@router.post("/addEmployeeDetails", response_model=Union[EmployeeUpsertResponse, MessageResponse])
+
+def _apply_profile_rules(employee: nc_EmployeeDetails, provided: dict) -> dict:
+    status = provided.get("maritalStatus", employee.marital_status)
+    marriage = provided["marriageDate"] if "marriageDate" in provided else employee.marriage_date
+    if status == "Married" and marriage is None:
+        raise HTTPException(status_code=422, detail="marriageDate is required when marital status is Married")
+    if "firstName" in provided and not provided["firstName"]:
+        raise HTTPException(status_code=422, detail="firstName cannot be empty")
+    if "lastName" in provided and not provided["lastName"]:
+        raise HTTPException(status_code=422, detail="lastName cannot be empty")
+
+    is_disabled = provided.get("isDisabled", employee.is_disabled)
+    if not is_disabled:
+        provided = dict(provided)
+        provided["disabilityDetail"] = None
+    return provided
+
+
+@router.post("/addEmployeeDetails", response_model=EmployeeUpsertResponse)
 def addEmployeeDetails(
-    employeeDetails: employeeDetails,
+    employeeDetails: EmployeeCreate,
     current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    
     try:
-        # check if member details already exist or not.
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"]).all()
-        if checkExistance:
-            return {
-                "message": "member details already exist"
-            }
-        else:
-            job_code = str(uuid.uuid4())
-            
-            newEmpDetails = nc_EmployeeDetails(
-                job_code =  job_code,
-                user_id = current_user["member_id"],
-                first_name = employeeDetails.firstName,
-                middle_name = employeeDetails.middleName,
-                last_name = employeeDetails.lastName,
-                full_name = str(employeeDetails.firstName) +" "+ str(employeeDetails.middleName) +" "+ str(employeeDetails.lastName),
-                dob = employeeDetails.dob,
-                gender = employeeDetails.gender,
-                blood_group = employeeDetails.bloodGroup,
-                marital_status = employeeDetails.maritalStatus,
-                nationality = employeeDetails.nationality,
-                profile_photograph = employeeDetails.profilephotograph,
-                created_by = current_user["member_id"],
-                deleted = False
-            )
+        user_id = actor_id(current_user)
+        existing = (
+            db.query(nc_EmployeeDetails)
+            .filter(nc_EmployeeDetails.user_id == user_id, not_deleted(nc_EmployeeDetails.deleted))
+            .first()
+        )
+        if existing:
+            raise HTTPException(status_code=409, detail="member details already exist")
 
-            db.add(newEmpDetails)
-            db.commit()
-            # commit all changes and return
-            return {
-                "status": "success",
-                "message": "Member details updated successfully",
-                "member_id": current_user["member_id"],
-                "job_code": job_code 
-            }
-
-
+        now = datetime.now(timezone.utc) if employeeDetails.consentGiven else None
+        created = nc_EmployeeDetails(
+            user_id=user_id,
+            first_name=employeeDetails.firstName,
+            middle_name=employeeDetails.middleName,
+            last_name=employeeDetails.lastName,
+            full_name=build_full_name(employeeDetails.firstName, employeeDetails.middleName, employeeDetails.lastName),
+            dob=employeeDetails.dob,
+            gender=employeeDetails.gender,
+            blood_group=employeeDetails.bloodGroup,
+            marital_status=employeeDetails.maritalStatus,
+            nationality=employeeDetails.nationality,
+            father_name=employeeDetails.fatherName,
+            mother_name=employeeDetails.motherName,
+            spouse_name=employeeDetails.spouseName,
+            marriage_date=employeeDetails.marriageDate,
+            is_disabled=employeeDetails.isDisabled,
+            disability_detail=employeeDetails.disabilityDetail,
+            consent_given=employeeDetails.consentGiven,
+            consent_at=now,
+            created_by=user_id,
+            deleted=False,
+        )
+        db.add(created)
+        db.commit()
+        db.refresh(created)
+        return {
+            "status": "success",
+            "message": "Member details added successfully",
+            "member_id": str(current_user["member_id"]),
+            "job_code": str(created.job_code),
+        }
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error adding employee profile: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error adding employee profile: {exc}")
 
-
-
-
-
-# -------------- to get personal details of memebers ----------------------
 
 @router.get("/viewPersonalDetails", response_model=ViewPersonalDetailsResponse)
 def viewPersonalDetails(
+    employee_code: Optional[int] = Query(None),
     current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     try:
-        # Convert member_id to UUID if it's a string
-        user_id_uuid = uuid.UUID(current_user["member_id"]) if isinstance(current_user["member_id"], str) else current_user["member_id"]
-        
-        # Get the employee details for the current user
-        employee_details = db.query(nc_EmployeeDetails).filter(
-            nc_EmployeeDetails.user_id == user_id_uuid,
-            nc_EmployeeDetails.deleted == False
-        ).first()
-        
-        # Check if employee details exist
-        if not employee_details:
-            raise HTTPException(
-                status_code=404,
-                detail="Employee details not found"
-            )
-        
-        # Return the employee details in a structured format
+        employee = resolve_employee(current_user, db, employee_code)
         return {
             "status": "success",
-            "data": {
-                "job_code": str(employee_details.job_code),
-                "employee_code": employee_details.employee_code,
-                "first_name": employee_details.first_name,
-                "middle_name": employee_details.middle_name,
-                "last_name": employee_details.last_name,
-                "full_name": employee_details.full_name,
-                "dob": employee_details.dob.isoformat() if employee_details.dob else None,
-                "gender": employee_details.gender,
-                "blood_group": employee_details.blood_group,
-                "marital_status": employee_details.marital_status,
-                "nationality": employee_details.nationality,
-                "profile_photograph": employee_details.profile_photograph,
-                "created_at": employee_details.crdate_time.isoformat() if employee_details.crdate_time else None,
-                "updated_at": employee_details.update_time.isoformat() if employee_details.update_time else None
-            }
+            "data": _personal_data(employee, work_email_for(db, employee)),
         }
-
     except HTTPException:
         raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error retrieving employee profile: {str(e)}"
-        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error retrieving employee profile: {exc}")
 
 
-
-
-
-
-
-
-
-
-# -------------- to update personal details of memebers ----------------------
-
-
-@router.put("/updatePersonalDetails", response_model=Union[EmployeeUpsertResponse, MessageResponse])
+@router.put("/updatePersonalDetails", response_model=EmployeeUpsertResponse)
 def updatePersonalDetails(
-    employeeDetails: employeeDetails,
+    employeeDetails: EmployeeUpdate,
+    employee_code: Optional[int] = Query(None),
     current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    
     try:
-        # check if there is any details persent or not to update.
-        checkExistance = db.query(nc_EmployeeDetails).filter(nc_EmployeeDetails.user_id == current_user["member_id"], nc_EmployeeDetails.deleted.is_(False)).all()
-        if not checkExistance:
-            return {
-                "message": "member details doesnot exist"
-            }
-        else:
-            # if details are present then update the details
-            # update current entry and mark it as deleted.
-            RowUpdate = (
-                db.query(nc_EmployeeDetails)
-                .filter(
-                    nc_EmployeeDetails.deleted.is_(False),
-                    nc_EmployeeDetails.user_id == current_user["member_id"]
-                )
-                .first()
-                )
-
-            if not RowUpdate:
-                raise HTTPException(status_code=404, detail="member details doesnot exist")
-
-            if RowUpdate:
-                RowUpdate.first_name = employeeDetails.firstName
-                RowUpdate.middle_name = employeeDetails.middleName
-                RowUpdate.last_name = employeeDetails.lastName
-                RowUpdate.full_name = str(employeeDetails.firstName) + " " + str(employeeDetails.middleName) + " " + str(employeeDetails.lastName)
-                RowUpdate.dob = employeeDetails.dob
-                RowUpdate.gender = employeeDetails.gender
-                RowUpdate.blood_group = employeeDetails.bloodGroup
-                RowUpdate.marital_status = employeeDetails.maritalStatus
-                RowUpdate.nationality = employeeDetails.nationality
-                RowUpdate.profile_photograph = employeeDetails.profilephotograph
-                RowUpdate.updated_by = current_user["member_id"]
-                RowUpdate.update_time = datetime.now()
-                db.commit()
-                db.refresh(RowUpdate)
-
-            # make a new entry with the updated details.
-            
-            # commit and return
-            return {
-                "status": "success",
-                "message": "Member details updated successfully",
-                "member_id": current_user["member_id"],
-                "job_code": str(RowUpdate.job_code) if RowUpdate else None
-            }
-
-    # if you face any exception then return the exception error.
+        employee = resolve_employee(current_user, db, employee_code)
+        provided = _apply_profile_rules(employee, employeeDetails.model_dump(exclude_unset=True))
+        changed = []
+        for key, value in provided.items():
+            track(employee, PROFILE_FIELDS[key], value, changed)
+        if any(field in changed for field in ("first_name", "middle_name", "last_name")):
+            track(
+                employee,
+                "full_name",
+                build_full_name(employee.first_name, employee.middle_name, employee.last_name),
+                changed,
+            )
+        if employee.consent_given and employee.consent_at is None:
+            track(employee, "consent_at", datetime.now(timezone.utc), changed)
+        if not employee.consent_given and employee.consent_at is not None:
+            track(employee, "consent_at", None, changed)
+        finalize_update(employee, changed, actor_id(current_user), "employee", employee.job_code, db)
+        db.commit()
+        return {
+            "status": "success",
+            "message": "Member details updated successfully",
+            "member_id": str(current_user["member_id"]),
+            "job_code": str(employee.job_code),
+        }
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error adding employee profile: {str(e)}"
+        raise HTTPException(status_code=500, detail=f"Error updating employee profile: {exc}")
+
+
+@router.delete("/personalDetails", response_model=EmployeeUpsertResponse)
+def deletePersonalDetails(
+    employee_code: int = Query(...),
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        security.require_roles(current_user, db, (2, 3))
+        employee = (
+            db.query(nc_EmployeeDetails)
+            .filter(
+                nc_EmployeeDetails.employee_code == employee_code,
+                not_deleted(nc_EmployeeDetails.deleted),
+            )
+            .first()
         )
+        if employee is None:
+            raise HTTPException(status_code=404, detail="Employee profile not found")
+        changed = []
+        track(employee, "deleted", True, changed)
+        finalize_update(employee, changed, actor_id(current_user), "employee", employee.job_code, db)
+        db.commit()
+        return {
+            "status": "success",
+            "message": "Member details deleted successfully",
+            "member_id": str(current_user["member_id"]),
+            "job_code": str(employee.job_code),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Error deleting employee profile: {exc}")
 
 
+@router.post("/uploadProfilePhoto", response_model=PhotoUploadResponse)
+def uploadProfilePhoto(
+    file: UploadFile = File(...),
+    employee_code: Optional[int] = Query(None),
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        employee = resolve_employee(current_user, db, employee_code)
+        data, kind, _content_type = read_upload(file, PHOTO_MAX_BYTES, {"jpg", "png", "webp"})
+        previous = employee.profile_photograph
+        relative = save_bytes(employee.employee_code, "photo", kind, data)
+        changed = []
+        track(employee, "profile_photograph", relative, changed)
+        finalize_update(employee, changed, actor_id(current_user), "employee", employee.job_code, db)
+        db.commit()
+        remove_stored_file(employee.employee_code, previous)
+        return {
+            "status": "success",
+            "message": "Profile photograph uploaded",
+            "profile_photograph": relative,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Error uploading profile photograph: {exc}")
 
 
-
-
-
+@router.get("/profilePhoto")
+def profilePhoto(
+    employee_code: Optional[int] = Query(None),
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        employee = resolve_employee(current_user, db, employee_code)
+        if not employee.profile_photograph:
+            raise HTTPException(status_code=404, detail="Profile photograph not found")
+        path = resolve_stored_file(employee.employee_code, employee.profile_photograph)
+        return FileResponse(path=str(path), filename=path.name)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error retrieving profile photograph: {exc}")

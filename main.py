@@ -1,8 +1,33 @@
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from endpoints import employeeDetails, user, job_posting, leaves, leave_hr, notifications, referral, contactinfo, familyDetails, bankDetails, compensationDetails, payslip, client, project, jobDetails
+from endpoints import (
+    bankDetails,
+    client,
+    compensationDetails,
+    contactinfo,
+    education,
+    emergencyContact,
+    employeeDetails,
+    employeeDocument,
+    familyDetails,
+    identification,
+    job_posting,
+    jobDetails,
+    leaves,
+    leave_hr,
+    nominee,
+    notifications,
+    onlinePresence,
+    payslip,
+    previousEmployment,
+    profileCompleteness,
+    project,
+    referral,
+    user,
+)
 from error_handling import register_exception_handlers
 
 
@@ -20,7 +45,8 @@ register_exception_handlers(app)
 def read_root():
     return {"message": "FastAPI is working!"}
 
-app.include_router(familyDetails.router, prefix = "/api/1.0", tags=["familyDetails"])
+
+app.include_router(familyDetails.router, prefix="/api/1.0", tags=["familyDetails"])
 app.include_router(contactinfo.router, prefix="/api/1.0", tags=["employeeContactInfo"])
 app.include_router(employeeDetails.router, prefix="/api/1.0", tags=["employeeProfile"])
 app.include_router(referral.router, prefix="/api/1.0", tags=["referrals"])
@@ -28,11 +54,22 @@ app.include_router(job_posting.router, prefix="/api/1.0", tags=["jobPosting"])
 app.include_router(user.router, prefix="/api/1.0", tags=["users"])
 app.include_router(bankDetails.router, prefix="/api/1.0", tags=["bankDetails"])
 app.include_router(compensationDetails.router, prefix="/api/1.0", tags=["compensationDetails"])
-app.include_router(payslip.router, prefix="/api/1.0", tags=["getAllPayslips"])
-app.include_router(client.router, prefix="/api/1.0", tags= ["clients"])
+app.include_router(payslip.router, prefix="/api/1.0", tags=["payslip"])
+app.include_router(client.router, prefix="/api/1.0", tags=["clients"])
 app.include_router(project.router, prefix="/api/1.0", tags=["projects"])
 app.include_router(jobDetails.router, prefix="/api/1.0", tags=["jobCodeDetails"])
+
+# Leave Management
 app.include_router(leaves.router, prefix="/api/1.0", tags=["leaves"])
 app.include_router(leave_hr.router, prefix="/api/1.0", tags=["leaveHr"])
 app.include_router(notifications.router, prefix="/api/1.0", tags=["notifications"])
-app.include_router(payslip.router, prefix="/api/1.0", tags=["payslip"])
+
+# Additional Employee Details modules
+app.include_router(identification.router, prefix="/api/1.0", tags=["identification"])
+app.include_router(onlinePresence.router, prefix="/api/1.0", tags=["onlinePresence"])
+app.include_router(emergencyContact.router, prefix="/api/1.0", tags=["emergencyContact"])
+app.include_router(education.router, prefix="/api/1.0", tags=["education"])
+app.include_router(previousEmployment.router, prefix="/api/1.0", tags=["previousEmployment"])
+app.include_router(nominee.router, prefix="/api/1.0", tags=["nominee"])
+app.include_router(employeeDocument.router, prefix="/api/1.0", tags=["employeeDocuments"])
+app.include_router(profileCompleteness.router, prefix="/api/1.0", tags=["profileCompleteness"])

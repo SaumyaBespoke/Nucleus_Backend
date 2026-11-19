@@ -1,7 +1,7 @@
 """leave management cutover
 
 Revision ID: e7a1c4b89f20
-Revises: 6653aefa3eac
+Revises: b7e3c1a09f21
 Create Date: 2026-11-18 15:20:00.000000
 
 """
@@ -14,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "e7a1c4b89f20"
-down_revision: Union[str, Sequence[str], None] = "6653aefa3eac"
+down_revision: Union[str, Sequence[str], None] = "b7e3c1a09f21"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
