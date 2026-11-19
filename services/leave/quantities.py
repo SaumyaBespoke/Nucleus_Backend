@@ -1,10 +1,9 @@
 """Decimal leave quantities.
 
-Annual entitlements are fixed: casual leave 7 days, sick leave 7 days,
-and earned leave 16 days. Monthly earned leave uses cumulative half-up
-rounding so the twelve credits total 16.0000. Casual and sick leave for a
-new joiner are one upfront prorated credit. This module does not read or
-write balances.
+The leave policy has one category, earned leave, with an annual entitlement
+of 24 days. Monthly earned leave uses cumulative half-up rounding, so each
+calendar month credits exactly 2.0000 and the twelve credits total 24.0000.
+This module does not read or write balances.
 """
 
 from datetime import date
@@ -12,9 +11,9 @@ from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 FOUR_PLACES = Decimal("0.0001")
 MONTHS_IN_YEAR = 12
-EL_ANNUAL_ENTITLEMENT = Decimal("16.0000")
-CL_ANNUAL_ENTITLEMENT = Decimal("7.0000")
-SL_ANNUAL_ENTITLEMENT = Decimal("7.0000")
+EL_ANNUAL_ENTITLEMENT = Decimal("24.0000")
+EL_MONTHLY_ACCRUAL = Decimal("2.0000")
+SUPPORTED_LEAVE_TYPES = frozenset({"EL"})
 SESSION_QUANTITY = Decimal("0.5000")
 MIN_LEAVE_YEAR = 2000
 MAX_LEAVE_YEAR = 9999
@@ -41,9 +40,10 @@ def round_half_up(value: Decimal) -> Decimal:
 
 
 def earned_leave_cumulative(month: int) -> Decimal:
-    """Return ``ROUND(16 * month / 12, 4)`` for month 0 through 12.
+    """Return ``ROUND(24 * month / 12, 4)`` for month 0 through 12.
 
-    Month 0 is defined as 0.0000. Month 12 is exactly 16.0000.
+    Month 0 is defined as 0.0000. Month 12 is exactly 24.0000. Every month
+    from 1 through 12 therefore credits exactly 2.0000.
     """
     month_number = _require_month(month, minimum=0)
     if month_number == 0:
@@ -57,8 +57,8 @@ def earned_leave_credit(month: int) -> Decimal:
     """Return the earned-leave credit posted for calendar month 1 through 12.
 
     ``credit(i) = cumulative(i) - cumulative(i - 1)``, with cumulative values
-    rounded half-up to four decimal places before subtraction. The credit is
-    not an independent rounding of ``16 / 12``.
+    rounded half-up to four decimal places before subtraction. With an
+    annual entitlement of 24, that credit is 2.0000 in every month.
     """
     month_number = _require_month(month, minimum=1)
     return earned_leave_cumulative(month_number) - earned_leave_cumulative(month_number - 1)
@@ -76,7 +76,7 @@ def earned_leave_credits_for_joiner(joining_month: int) -> tuple[Decimal, ...]:
 
 
 def eligible_upfront_months(joining_date: date, leave_year: int) -> int:
-    """Count casual/sick months from the joining month through December.
+    """Count months from the joining month through December.
 
     The joining month counts in full, whatever the day of that month.
     A joining date in an earlier year covers all twelve months of ``leave_year``.
@@ -96,11 +96,11 @@ def prorate_upfront(
     joining_date: date,
     leave_year: int,
 ) -> Decimal:
-    """Prorate one upfront casual or sick entitlement.
+    """Prorate an annual quantity by eligible months.
 
     The result is ``ROUND(annual_entitlement * eligible_months / 12, 4)``.
-    A 1 January joiner in ``leave_year`` receives the full entitlement.
-    Departure does not change this credit.
+    Earned leave does not use this function. Its monthly credit is
+    ``earned_leave_credit``.
     """
     entitlement = _require_entitlement(annual_entitlement)
     months = eligible_upfront_months(joining_date, leave_year)

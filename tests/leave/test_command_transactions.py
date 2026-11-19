@@ -7,6 +7,7 @@ rows they inserted.
 
 import calendar
 import itertools
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -28,7 +29,8 @@ from services.leave.quantities import earned_leave_credit
 
 _CODES = itertools.count(450000)
 SEVEN = Decimal("7.0000")
-SIXTEEN = Decimal("16.0000")
+TWO = Decimal("2.0000")
+TWENTY_FOUR = Decimal("24.0000")
 THIRTY = Decimal("30.0000")
 
 
@@ -101,7 +103,7 @@ def _policy(session, year: int) -> nc_leave_policy:
     specs = (
         ("CL", SEVEN, "upfront", "year_start", False, None, 1),
         ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", SIXTEEN, "monthly", "month_end", True, THIRTY, 3),
+        ("EL", TWENTY_FOUR, "monthly", "month_end", True, THIRTY, 3),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         session.add(
@@ -211,6 +213,39 @@ def _buckets(engine, job_code) -> list[_Bucket]:
         session.close()
 
 
+def _credited(engine, job_code) -> Decimal:
+    session = _maker(engine)()
+    try:
+        _require_scratch(session)
+        row = session.scalars(
+            select(nc_leave_balance).where(
+                nc_leave_balance.job_code == job_code,
+                nc_leave_balance.type_code == "EL",
+            )
+        ).one_or_none()
+        if row is None:
+            return Decimal("0.0000")
+        return row.credited_quantity
+    finally:
+        session.rollback()
+        session.close()
+
+
+def _employment(engine, job_code, joining: date | None, last_working: date | None = None) -> None:
+    session = _maker(engine)()
+    try:
+        _require_scratch(session)
+        employee = session.get(nc_EmployeeDetails, job_code)
+        employee.date_of_joining = joining
+        employee.last_working_date = last_working
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 def _entry_count(engine, job_code, entry_type: str) -> int:
     session = _maker(engine)()
     try:
@@ -264,61 +299,25 @@ def _delete(engine, identity: dict) -> None:
         session.close()
 
 
-def test_upfront_commits_employees_independently_and_retries(postgres_engine, monkeypatch):
+def test_upfront_command_does_not_allocate_casual_or_sick(postgres_engine, monkeypatch):
     _prepare(postgres_engine)
     year = _previous_month_end(date.today()).year
     identity = _seed(postgres_engine, year, 3)
     try:
         seeded = set(identity["job_codes"])
-        ordered = _ordered(postgres_engine, seeded)
-        assert set(ordered) == seeded
-        assert len(ordered) == 3
-        failing = ordered[1]
-        successful = [ordered[0], ordered[2]]
         original = commands._active_employees
         monkeypatch.setattr(commands, "_active_employees", _limit(original, seeded))
-        real_allocate = commands.allocate_upfront
-        state = {"fail": True}
-
-        def allocate(session, job_code, leave_year, type_code):
-            outcome = real_allocate(session, job_code, leave_year, type_code)
-            if state["fail"] and job_code == failing and type_code == "SL":
-                raise RuntimeError("forced employee failure")
-            return outcome
-
-        monkeypatch.setattr(commands, "allocate_upfront", allocate)
         factory = _maker(postgres_engine)
-        with pytest.raises(EmployeeBatchError) as caught:
-            execute_command(["upfront", "--year", str(year)], session_factory=factory)
-        assert [item.job_code for item in caught.value.failures] == [failing]
-        assert "Command" not in str(caught.value)
-
-        for job_code in successful:
-            buckets = _buckets(postgres_engine, job_code)
-            assert sorted(bucket.type_code for bucket in buckets) == ["CL", "SL"]
-            assert {bucket.original_quantity for bucket in buckets} == {SEVEN}
-            assert _entry_count(postgres_engine, job_code, "upfront_credit") == 2
-        assert _buckets(postgres_engine, failing) == []
-        assert _entry_count(postgres_engine, failing, "upfront_credit") == 0
-
-        kept = {
-            job_code: {bucket.leave_balance_bucket_id for bucket in _buckets(postgres_engine, job_code)}
-            for job_code in successful
-        }
-        state["fail"] = False
         assert execute_command(["upfront", "--year", str(year)], session_factory=factory) == (
             f"upfront {year}"
         )
-
-        for job_code in successful:
-            assert {
-                bucket.leave_balance_bucket_id for bucket in _buckets(postgres_engine, job_code)
-            } == kept[job_code]
-            assert _entry_count(postgres_engine, job_code, "upfront_credit") == 2
-        retried = _buckets(postgres_engine, failing)
-        assert sorted(bucket.type_code for bucket in retried) == ["CL", "SL"]
-        assert {bucket.original_quantity for bucket in retried} == {SEVEN}
-        assert _entry_count(postgres_engine, failing, "upfront_credit") == 2
+        assert execute_command(["upfront", "--year", str(year)], session_factory=factory) == (
+            f"upfront {year}"
+        )
+        for job_code in seeded:
+            assert _buckets(postgres_engine, job_code) == []
+            assert _entry_count(postgres_engine, job_code, "upfront_credit") == 0
+            assert _entry_count(postgres_engine, job_code, "monthly_accrual") == 0
     finally:
         _delete(postgres_engine, identity)
 
@@ -429,13 +428,10 @@ def test_year_end_commits_employees_independently_and_retries(postgres_engine, m
         for job_code in earlier:
             buckets = _buckets(postgres_engine, job_code)
             by_type = {bucket.type_code: bucket for bucket in buckets if bucket.source != "carry_forward"}
-            assert by_type["CL"].expired_quantity == SEVEN
-            assert by_type["SL"].expired_quantity == SEVEN
-            assert by_type["CL"].expiry_processed_at is not None
-            assert by_type["SL"].expiry_processed_at is not None
+            assert set(by_type) == {"EL"}
             assert by_type["EL"].expiry_processed_at is not None
             assert any(bucket.source == "carry_forward" for bucket in buckets)
-            assert _entry_count(postgres_engine, job_code, "expiry") == 2
+            assert _entry_count(postgres_engine, job_code, "expiry") == 0
             assert _entry_count(postgres_engine, job_code, "carry_forward_out") == 1
         failed_buckets = _buckets(postgres_engine, failing)
         assert failed_buckets
@@ -458,10 +454,195 @@ def test_year_end_commits_employees_independently_and_retries(postgres_engine, m
             assert _entry_count(postgres_engine, job_code, "carry_forward_out") == 1
         closed = _buckets(postgres_engine, failing)
         by_type = {bucket.type_code: bucket for bucket in closed if bucket.source != "carry_forward"}
-        assert by_type["CL"].expiry_processed_at is not None
+        assert set(by_type) == {"EL"}
         assert by_type["EL"].expiry_processed_at is not None
         assert any(bucket.source == "carry_forward" for bucket in closed)
-        assert _entry_count(postgres_engine, failing, "expiry") == 2
+        assert _entry_count(postgres_engine, failing, "expiry") == 0
         assert _entry_count(postgres_engine, failing, "carry_forward_out") == 1
+    finally:
+        _delete(postgres_engine, identity)
+
+
+def test_accrue_due_catches_up_missed_months_without_repeating(postgres_engine, monkeypatch):
+    _prepare(postgres_engine)
+    identity = _seed(postgres_engine, 2026, 2)
+    try:
+        seeded = set(identity["job_codes"])
+        original = commands._active_employees
+        monkeypatch.setattr(commands, "_active_employees", _limit(original, seeded))
+        factory = _maker(postgres_engine)
+        assert execute_command(
+            ["accrue", "--period", "2026-02-28"],
+            session_factory=factory,
+        ) == "accrue 2026-02-28"
+        kept = {
+            job_code: _buckets(postgres_engine, job_code)[0].leave_balance_bucket_id
+            for job_code in seeded
+        }
+        expected = (
+            date(2026, 1, 31),
+            date(2026, 2, 28),
+            date(2026, 3, 31),
+            date(2026, 4, 30),
+        )
+        assert execute_command(
+            ["accrue-due", "--as-of", "2026-05-01"],
+            session_factory=factory,
+        ) == "accrue-due 2026-01-31..2026-04-30"
+        assert execute_command(
+            ["accrue-due", "--as-of", "2026-05-20"],
+            session_factory=factory,
+        ) == "accrue-due 2026-01-31..2026-04-30"
+
+        for job_code in seeded:
+            buckets = _buckets(postgres_engine, job_code)
+            assert tuple(bucket.accrual_period for bucket in buckets) == expected
+            assert all(bucket.type_code == "EL" and bucket.original_quantity == TWO for bucket in buckets)
+            february = next(
+                bucket for bucket in buckets if bucket.accrual_period == date(2026, 2, 28)
+            )
+            assert february.leave_balance_bucket_id == kept[job_code]
+            assert _entry_count(postgres_engine, job_code, "monthly_accrual") == 4
+            assert _credited(postgres_engine, job_code) == Decimal("8.0000")
+    finally:
+        _delete(postgres_engine, identity)
+
+
+def test_accrue_due_follows_joining_and_last_working_dates(postgres_engine, monkeypatch):
+    _prepare(postgres_engine)
+    identity = _seed(postgres_engine, 2026, 3)
+    try:
+        seeded = set(identity["job_codes"])
+        ordered = _ordered(postgres_engine, seeded)
+        joined, left, missing = ordered
+        _employment(postgres_engine, joined, date(2026, 3, 15))
+        _employment(postgres_engine, left, date(2026, 1, 1), date(2026, 2, 10))
+        _employment(postgres_engine, missing, None)
+        original = commands._active_employees
+        monkeypatch.setattr(commands, "_active_employees", _limit(original, seeded))
+        assert execute_command(
+            ["accrue-due", "--as-of", "2026-05-01"],
+            session_factory=_maker(postgres_engine),
+        ) == "accrue-due 2026-01-31..2026-04-30"
+
+        joined_buckets = _buckets(postgres_engine, joined)
+        assert [bucket.accrual_period for bucket in joined_buckets] == [
+            date(2026, 3, 31),
+            date(2026, 4, 30),
+        ]
+        assert _credited(postgres_engine, joined) == Decimal("4.0000")
+        left_buckets = _buckets(postgres_engine, left)
+        assert [bucket.accrual_period for bucket in left_buckets] == [date(2026, 1, 31)]
+        assert left_buckets[0].original_quantity == TWO
+        assert _credited(postgres_engine, left) == TWO
+        assert _buckets(postgres_engine, missing) == []
+        assert _credited(postgres_engine, missing) == Decimal("0.0000")
+        assert _entry_count(postgres_engine, missing, "monthly_accrual") == 0
+    finally:
+        _delete(postgres_engine, identity)
+
+
+def test_accrue_due_retries_a_failed_employee_without_duplicating(postgres_engine, monkeypatch):
+    _prepare(postgres_engine)
+    identity = _seed(postgres_engine, 2026, 2)
+    try:
+        seeded = set(identity["job_codes"])
+        ordered = _ordered(postgres_engine, seeded)
+        failing, other = ordered
+        original = commands._active_employees
+        monkeypatch.setattr(commands, "_active_employees", _limit(original, seeded))
+        factory = _maker(postgres_engine)
+        assert execute_command(
+            ["accrue", "--period", "2026-01-31"],
+            session_factory=factory,
+        ) == "accrue 2026-01-31"
+        january_id = _buckets(postgres_engine, failing)[0].leave_balance_bucket_id
+        real_accrue = commands.accrue_month
+        state = {"fail": True}
+
+        def accrue(session, job_code, accrual_period, *, as_of):
+            outcome = real_accrue(session, job_code, accrual_period, as_of=as_of)
+            if state["fail"] and job_code == failing and accrual_period == date(2026, 2, 28):
+                raise RuntimeError("forced month failure")
+            return outcome
+
+        monkeypatch.setattr(commands, "accrue_month", accrue)
+        with pytest.raises(EmployeeBatchError) as caught:
+            execute_command(["accrue-due", "--as-of", "2026-05-01"], session_factory=factory)
+        assert [item.job_code for item in caught.value.failures] == [failing]
+
+        failed_buckets = _buckets(postgres_engine, failing)
+        assert [bucket.accrual_period for bucket in failed_buckets] == [date(2026, 1, 31)]
+        assert failed_buckets[0].leave_balance_bucket_id == january_id
+        assert failed_buckets[0].original_quantity == TWO
+        assert _credited(postgres_engine, failing) == TWO
+        assert _entry_count(postgres_engine, failing, "monthly_accrual") == 1
+        other_ids = tuple(
+            bucket.leave_balance_bucket_id for bucket in _buckets(postgres_engine, other)
+        )
+        assert len(other_ids) == 4
+        assert _credited(postgres_engine, other) == Decimal("8.0000")
+
+        state["fail"] = False
+        assert execute_command(
+            ["accrue-due", "--as-of", "2026-05-01"],
+            session_factory=factory,
+        ) == "accrue-due 2026-01-31..2026-04-30"
+        retried = _buckets(postgres_engine, failing)
+        assert retried[0].leave_balance_bucket_id == january_id
+        assert [bucket.accrual_period for bucket in retried] == [
+            date(2026, 1, 31),
+            date(2026, 2, 28),
+            date(2026, 3, 31),
+            date(2026, 4, 30),
+        ]
+        assert _entry_count(postgres_engine, failing, "monthly_accrual") == 4
+        assert _credited(postgres_engine, failing) == Decimal("8.0000")
+        assert tuple(
+            bucket.leave_balance_bucket_id for bucket in _buckets(postgres_engine, other)
+        ) == other_ids
+        assert _entry_count(postgres_engine, other, "monthly_accrual") == 4
+    finally:
+        _delete(postgres_engine, identity)
+
+
+def test_accrue_due_concurrent_runs_credit_each_month_once(postgres_engine, monkeypatch):
+    _prepare(postgres_engine)
+    identity = _seed(postgres_engine, 2026, 1)
+    try:
+        seeded = set(identity["job_codes"])
+        job_code = identity["job_codes"][0]
+        original = commands._active_employees
+        monkeypatch.setattr(commands, "_active_employees", _limit(original, seeded))
+        barrier = threading.Barrier(2)
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                barrier.wait(timeout=10)
+                execute_command(
+                    ["accrue-due", "--as-of", "2026-04-01"],
+                    session_factory=_maker(postgres_engine),
+                )
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+
+        assert all(not thread.is_alive() for thread in threads)
+        assert errors == []
+        buckets = _buckets(postgres_engine, job_code)
+        assert [bucket.accrual_period for bucket in buckets] == [
+            date(2026, 1, 31),
+            date(2026, 2, 28),
+            date(2026, 3, 31),
+        ]
+        assert all(bucket.original_quantity == TWO for bucket in buckets)
+        assert _entry_count(postgres_engine, job_code, "monthly_accrual") == 3
+        assert _credited(postgres_engine, job_code) == Decimal("6.0000")
     finally:
         _delete(postgres_engine, identity)

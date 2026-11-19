@@ -85,6 +85,25 @@ python -m alembic upgrade head
 
 There is no automatic migration step in this repository. Whatever starts the application in production has to run the command above as a separate step first.
 
+Leave revisions `e7a1c4b89f20`, `b7e2c91a4d08`, and `c3a91e7b4d20` are included in `head`. `c3a91e7b4d20` sets earned leave to 24 days and removes unused casual and sick type rows. It stops, without deleting history, when a casual or sick balance, request, or ledger row already exists. Do not run the upgrade against a shared database until that revision has been reviewed.
+
+## Monthly earned-leave accrual
+
+The API does not accrue leave when it starts. After the database is at `head`, schedule one process:
+
+```bash
+python -m workers.leave_monthly_accrual
+```
+
+Run it once after each month ends, with `DATABASE_URL` pointed at that database. Each run credits every missing month from January 2026 through the month that just ended, 2 days per month. A month already credited is not credited again, so a missed February and March are both posted by the next successful run. The run does not credit the month that is still in progress. An employee who joined during the year is credited from the joining month, and a last working date before a month ends skips that month. Year-end, expiry notices, approval reminders, and the notification worker stay separate commands, documented in `LEAVE_MANAGEMENT_PROJECT_ROADMAP.md`.
+
+Email delivery is not configured. The outbox worker writes in-app notifications and skips email until a sender is supplied to that worker. No SMTP host, port, or credential is read from the environment.
+
+Optional policy-document settings, both required before the Drive routes can read a file:
+
+- `GOOGLE_DRIVE_POLICY_FOLDER_ID`
+- `GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE`
+
 ## Troubleshooting
 
 ### Error: "database nucleus does not exist"

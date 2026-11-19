@@ -593,6 +593,43 @@ This document provides text-based API documentation for the current backend impl
 
 ---
 
+## Leave management
+
+All leave routes use the prefix `/api/1.0` and require a bearer token. The token user must be an active `nc_user` (`deleted` is false). The only leave category accepted by request, adjustment, and report filters is `EL`. A body or query that names `CL` or `SL` is rejected.
+
+Employees read and submit only their own leave. The reporting manager is copied from `nc_employee_details.reporting_manager_user_id` when the request is submitted. A manager decision is allowed only for that snapshotted approver. HR routes require `accessLevel` 5. Organization Admin (`accessLevel` 3) is not HR. An employee cannot change `date_of_joining`, `last_working_date`, or `reporting_manager_user_id` through these routes.
+
+### Employee
+
+- `GET /leaves/balances`
+- `POST /leaves/requests`
+- `GET /leaves/requests`
+- `GET /leaves/requests/{leave_request_code}`
+- `POST /leaves/requests/{leave_request_code}/cancellations`
+- `GET /leaves/approvals`
+- `POST /leaves/requests/{leave_request_code}/decision`
+- `GET /leaves/employment`
+- `GET /leaves/policy-documents`
+- `GET /leaves/policy-documents/{file_id}`
+
+### HR Admin, access level 5
+
+- `POST /leaves/requests/exceptions`
+- `POST /leaves/requests/{leave_request_code}/hr-decision`
+- `POST /leaves/requests/{leave_request_code}/hr-reverse`
+- `POST /leaves/requests/{leave_request_code}/hr-cancellations`
+- `POST /leaves/policy-versions`
+- `PATCH /leaves/policy/current`
+- `GET /leaves/holidays`
+- `POST /leaves/holidays`
+- `POST /leaves/holidays/{holiday_id}/corrections`
+- `POST /leaves/employees/{job_code}/joining-date`
+- `POST /leaves/employees/{job_code}/employment-dates`
+- `POST /leaves/adjustments`
+- `GET /leaves/reports/balances`, `/leaves/reports/requests`, `/leaves/reports/ledger`, and the matching `.csv` routes
+
+Interactive request and response schemas are the generated OpenAPI document. Balances change only through the leave ledger. A notification is written to the outbox in the same transaction as the leave change and is delivered later by `python -m services.leave.commands outbox-worker`.
+
 ## Optional: Swagger/OpenAPI UI
 
 If you run the service with Uvicorn, FastAPI auto-generates interactive docs:

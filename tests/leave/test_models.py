@@ -574,6 +574,12 @@ def test_leave_revision_matches_the_registered_models():
     removal_upgrade, removal_downgrade = removal.split("def downgrade", 1)
     assert 'op.drop_table("nc_leave_hr_reviewer")' in removal_upgrade
     assert 'op.create_table(\n        "nc_leave_hr_reviewer"' in removal_downgrade
+    policy = (versions / "c3a91e7b4d20_el_only_leave_policy.py").read_text(encoding="utf-8")
+    assert 'revision: str = "c3a91e7b4d20"' in policy
+    assert 'down_revision: Union[str, Sequence[str], None] = "b7e2c91a4d08"' in policy
+    assert "DELETE FROM nc_leave_type WHERE type_code IN ('CL', 'SL')" in policy
+    assert "annual_entitlement = 24.0000" in policy
+    assert "does not delete" in policy
     assert re.findall(r'op\.drop_table\("([^"]+)"', upgrade) == [
         "nc_leave_request",
         "nc_leave_balance",

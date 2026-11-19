@@ -31,7 +31,7 @@ from models.leave_request import (
     nc_leave_request_day,
 )
 from models.user import nc_user
-from services.leave.accrual_service import allocate_upfront
+from services.leave.accrual_service import accrue_month
 from services.leave.decision_service import decide
 from services.leave.ledger import LedgerPost, post_transaction
 from services.leave.request_service import (
@@ -130,9 +130,7 @@ def _policy(session) -> nc_leave_policy:
     session.add(policy)
     session.flush()
     specs = (
-        ("CL", SEVEN, "upfront", "year_start", False, None, 1),
-        ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", SIXTEEN, "monthly", "month_end", True, Decimal("30.0000"), 3),
+        ("EL", Decimal("24.0000"), "monthly", "month_end", True, Decimal("30.0000"), 1),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         session.add(
@@ -163,7 +161,7 @@ def _reviewer(session, *, active: bool = True, access_level: int = 1) -> nc_user
 
 def _credit(session, employee: nc_EmployeeDetails) -> None:
     employee.date_of_joining = date(YEAR, 1, 1)
-    allocate_upfront(session, employee.job_code, YEAR, "CL")
+    accrue_month(session, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
 
 
 def _submit(session, employee, manager: nc_user | None = None, **overrides):
@@ -171,7 +169,7 @@ def _submit(session, employee, manager: nc_user | None = None, **overrides):
         employee.reporting_manager_user_id = manager.user_id
     values = {
         "member_id": employee.user_id,
-        "type_code": "CL",
+        "type_code": "EL",
         "start_date": MONDAY,
         "end_date": MONDAY,
         "portion": "full",
@@ -220,7 +218,7 @@ def _balance(session, job_code) -> nc_leave_balance:
     balance = session.scalars(
         select(nc_leave_balance).where(
             nc_leave_balance.job_code == job_code,
-            nc_leave_balance.type_code == "CL",
+            nc_leave_balance.type_code == "EL",
             nc_leave_balance.leave_year == YEAR,
         )
     ).one()
@@ -232,7 +230,7 @@ def _bucket(session, job_code) -> nc_leave_balance_bucket:
     bucket = session.scalars(
         select(nc_leave_balance_bucket).where(
             nc_leave_balance_bucket.job_code == job_code,
-            nc_leave_balance_bucket.type_code == "CL",
+            nc_leave_balance_bucket.type_code == "EL",
         )
     ).one()
     session.refresh(bucket)
@@ -429,7 +427,7 @@ def test_pending_cancellation_releases_the_reserved_quantity(db):
     bucket = _bucket(db, employee.job_code)
     assert balance.reserved_quantity == ZERO
     assert balance.used_quantity == ZERO
-    assert balance.available_quantity == SEVEN
+    assert balance.available_quantity == Decimal("2.0000")
     assert bucket.reserved_quantity == ZERO
     assert bucket.used_quantity == ZERO
     assert len(_movements(db, employee.job_code, "reservation")) == len(before)
@@ -460,7 +458,7 @@ def test_employee_cancels_one_session_of_a_pending_full_day(db):
     balance = _balance(db, employee.job_code)
     assert balance.reserved_quantity == HALF
     assert balance.used_quantity == ZERO
-    assert balance.available_quantity == SIX_HALF
+    assert balance.available_quantity == Decimal("1.5000")
     assert second.leave_request_day_id not in {row.leave_request_day_id for row in releases}
 
 
@@ -491,7 +489,7 @@ def test_employee_cancels_an_approved_request_before_the_start_date(db):
     balance = _balance(db, employee.job_code)
     assert balance.used_quantity == ZERO
     assert balance.reserved_quantity == ZERO
-    assert balance.available_quantity == SEVEN
+    assert balance.available_quantity == Decimal("2.0000")
     assert _signature(db, employee.job_code) == before
     assert len(_movements(db, employee.job_code, "usage")) == len(before)
     assert len(_actions(db, submitted.leave_request_code, "approve")) == 1
@@ -561,7 +559,7 @@ def test_hr_can_cancel_approved_leave_on_or_after_the_start_date(db):
     assert stored.is_after_start is True
     balance = _balance(db, employee.job_code)
     assert balance.used_quantity == ZERO
-    assert balance.available_quantity == SEVEN
+    assert balance.available_quantity == Decimal("2.0000")
     assert sum(
         row.used_delta for row in _movements(db, employee.job_code, "restoration")
     ) == -ONE
@@ -634,7 +632,7 @@ def test_partial_approved_cancellation_restores_only_the_selected_quantity(db):
     balance = _balance(db, employee.job_code)
     bucket = _bucket(db, employee.job_code)
     assert balance.used_quantity == HALF
-    assert balance.available_quantity == SIX_HALF
+    assert balance.available_quantity == Decimal("1.5000")
     assert bucket.used_quantity == HALF
     assert _signature(db, employee.job_code) == before
     assert second.leave_request_day_id not in {
@@ -772,7 +770,7 @@ def test_replaying_a_cancellation_does_not_restore_balance_twice(db):
     } == movement_ids
     balance = _balance(db, employee.job_code)
     assert balance.used_quantity == ZERO
-    assert balance.available_quantity == SEVEN
+    assert balance.available_quantity == Decimal("2.0000")
     assert len(_cancellations(db, submitted.leave_request_code)) == 1
 
 
@@ -903,7 +901,7 @@ def test_expiry_processed_buckets_expire_released_and_restored_quantity(db):
             idempotency_key=f"expiry-pending:{bucket.leave_balance_bucket_id}",
             leave_balance_bucket_id=bucket.leave_balance_bucket_id,
             actor_kind="system",
-            expired_delta=SIX,
+            expired_delta=ONE,
         ),
     )
     bucket.expiry_processed_at = datetime.now(timezone.utc)
@@ -921,7 +919,7 @@ def test_expiry_processed_buckets_expire_released_and_restored_quantity(db):
     assert sum(row.expired_delta for row in released) == ONE
     pending_balance = _balance(db, employee.job_code)
     assert pending_balance.reserved_quantity == ZERO
-    assert pending_balance.expired_quantity == SEVEN
+    assert pending_balance.expired_quantity == Decimal("2.0000")
     assert pending_balance.available_quantity == ZERO
 
     approved_employee = _employee(db)
@@ -944,7 +942,7 @@ def test_expiry_processed_buckets_expire_released_and_restored_quantity(db):
             idempotency_key=f"expiry-approved:{approved_bucket.leave_balance_bucket_id}",
             leave_balance_bucket_id=approved_bucket.leave_balance_bucket_id,
             actor_kind="system",
-            expired_delta=SIX,
+            expired_delta=ONE,
         ),
     )
     approved_bucket.expiry_processed_at = datetime.now(timezone.utc)
@@ -962,7 +960,7 @@ def test_expiry_processed_buckets_expire_released_and_restored_quantity(db):
     assert sum(row.expired_delta for row in restored) == ONE
     approved_balance = _balance(db, approved_employee.job_code)
     assert approved_balance.used_quantity == ZERO
-    assert approved_balance.expired_quantity == SEVEN
+    assert approved_balance.expired_quantity == Decimal("2.0000")
     assert approved_balance.available_quantity == ZERO
 
 
@@ -1070,7 +1068,7 @@ def test_concurrent_cancellations_release_one_reservation(postgres_engine):
             balance = _balance(session, identity["job_code"])
             assert balance.reserved_quantity == ZERO
             assert balance.used_quantity == ZERO
-            assert balance.available_quantity == SEVEN
+            assert balance.available_quantity == Decimal("2.0000")
         finally:
             session.close()
             connection.close()

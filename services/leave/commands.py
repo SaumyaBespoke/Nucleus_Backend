@@ -28,10 +28,17 @@ event through ``workers.leave_outbox_worker`` and does not pass an
 email sender. No mail host, port, credential, or from-address is read.
 Email stays skipped until a real sender is supplied to the worker.
 
-This module does not install cron, Windows Task Scheduler, or any other
-scheduler. An operator can point an external scheduler at the commands
-below. ``--on`` is required; the module does not assume today's date.
-This module is not mounted on the FastAPI application.
+This module does not install cron or Windows Task Scheduler, and it is
+not mounted on the FastAPI application. ``accrue-due`` credits every
+eligible month from the version 1 effective date, 1 January 2026,
+through the last completed month. That last month is the month before
+``--as-of``, or before today when ``--as-of`` is omitted. A month that
+has not ended is not included. A missed schedule is caught up on the
+next run: each employee and month is posted through the existing accrual
+service, and a month that already has its credit is replayed. A host
+scheduler should run the command after a month has ended. The API
+process does not start it. ``--on`` is still required for notices and
+reminders.
 
 The operator environment is ``DATABASE_URL``. Tests use
 ``TEST_DATABASE_URL`` and never this command's application session.
@@ -42,6 +49,7 @@ at the intended database::
     python -m services.leave.commands upfront --year 2026
     python -m services.leave.commands accrue --period 2026-02-28
     python -m services.leave.commands accrue --period 2024-02-29
+    python -m services.leave.commands accrue-due --as-of 2026-03-01
     python -m services.leave.commands year-end --year 2026
     python -m services.leave.commands expiry-notices --on 2026-12-01
     python -m services.leave.commands approval-reminders --on 2026-11-08
@@ -90,9 +98,10 @@ from services.leave.outbox_service import requeue_outbox as _requeue_outbox
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 from services.leave.year_end_service import YearEndOutcome, process_year_end
 
-_UPFRONT_TYPES = ("CL", "SL")
+_UPFRONT_TYPES: tuple[str, ...] = ()
 _COMMAND_LOGGER = logging.getLogger("nucleus.leave.commands")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+VERSION_1_EFFECTIVE = date(2026, 1, 1)
 
 
 @dataclass(frozen=True)
@@ -124,10 +133,10 @@ class EmployeeBatchError(Exception):
 
 
 def run_upfront(session: Session, leave_year: int) -> tuple[AccrualOutcome, ...]:
-    """Allocate CL and SL for every active employee in ``leave_year``.
+    """Do not post upfront leave.
 
-    Employees whose joining date is null are skipped. A second call finds
-    the same idempotency keys and does not post again.
+    The current policy has no casual or sick leave. The command still
+    validates the year and visits each active employee, and it posts nothing.
     """
 
     if type(leave_year) is not int or leave_year < MIN_LEAVE_YEAR or leave_year > MAX_LEAVE_YEAR:
@@ -145,7 +154,7 @@ def _upfront_employee(
     job_code: uuid.UUID,
     leave_year: int,
 ) -> tuple[AccrualOutcome, ...]:
-    """Allocate CL and SL for one employee without committing."""
+    """Post no upfront credit for one employee."""
 
     return tuple(
         allocate_upfront(session, job_code, leave_year, type_code)
@@ -192,6 +201,25 @@ def _accrue_employee(
     return accrue_month(session, job_code, accrual_period, as_of=as_of)
 
 
+def _accrue_due_employee(
+    session: Session,
+    job_code: uuid.UUID,
+    periods: tuple[date, ...],
+    as_of: date,
+) -> tuple[AccrualOutcome, ...]:
+    """Accrue every due month for one employee without committing.
+
+    Months are posted in order. ``accrue_month`` skips a month the employee
+    had not joined or had already left, and it replays a month whose credit
+    is already stored. One failure rolls this employee back. Months committed
+    by an earlier run stay in place.
+    """
+
+    return tuple(
+        _accrue_employee(session, job_code, period, as_of) for period in periods
+    )
+
+
 def run_year_end(session: Session, leave_year: int) -> tuple[YearEndOutcome, ...]:
     """Close one leave year for every active employee and leave type.
 
@@ -222,7 +250,7 @@ def _year_end_employee(
             type_code=type_code,
             leave_year=leave_year,
         )
-        for type_code in ("CL", "SL", "EL")
+        for type_code in ("EL",)
     )
 
 
@@ -289,6 +317,20 @@ def execute_command(argv: list[str] | None, *, session_factory) -> str:
             session_factory,
             lambda session, job_code: _accrue_employee(
                 session, job_code, args.period, as_of
+            ),
+            command=label,
+        )
+        return label
+    if args.command == "accrue-due":
+        as_of = date.today() if args.as_of is None else args.as_of
+        periods = due_accrual_periods(as_of)
+        if not periods:
+            return "accrue-due none"
+        label = f"accrue-due {periods[0].isoformat()}..{periods[-1].isoformat()}"
+        _commit_each(
+            session_factory,
+            lambda session, job_code: _accrue_due_employee(
+                session, job_code, periods, as_of
             ),
             command=label,
         )
@@ -364,6 +406,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     upfront.add_argument("--year", type=int, required=True)
     accrue = commands.add_parser("accrue")
     accrue.add_argument("--period", type=_parse_period, required=True)
+    accrue_due = commands.add_parser("accrue-due")
+    accrue_due.add_argument("--as-of", type=_parse_on)
     year_end = commands.add_parser("year-end")
     year_end.add_argument("--year", type=int, required=True)
     expiry = commands.add_parser("expiry-notices")
@@ -511,6 +555,53 @@ def _require_year(leave_year: int) -> None:
         raise ValueError(
             f"leave_year must be an integer from {MIN_LEAVE_YEAR} to {MAX_LEAVE_YEAR - 1}"
         )
+
+
+def due_accrual_periods(as_of: date) -> tuple[date, ...]:
+    """Return month-ends from version 1 through the last completed month.
+
+    The first period is 31 January 2026. The last period is the month
+    before ``as_of``. The current month and every later month are omitted.
+    A date before 1 February 2026 has no completed version 1 month.
+    """
+
+    last = previous_completed_month_end(as_of)
+    year = VERSION_1_EFFECTIVE.year
+    month = VERSION_1_EFFECTIVE.month
+    first = date(year, month, calendar.monthrange(year, month)[1])
+    if last < first:
+        return ()
+    periods: list[date] = []
+    while True:
+        period = date(year, month, calendar.monthrange(year, month)[1])
+        if period > last:
+            break
+        periods.append(period)
+        if month == 12:
+            year += 1
+            month = 1
+        else:
+            month += 1
+    return tuple(periods)
+
+
+def previous_completed_month_end(as_of: date) -> date:
+    """Return the last day of the month before ``as_of``.
+
+    A run on 1 March selects 28 or 29 February as its last period. A run
+    during March still selects February, because the current month has not
+    ended. The result is the same value for every day of ``as_of``'s month.
+    """
+
+    if type(as_of) is not date:
+        raise ValueError("as_of must be a date")
+    year = as_of.year if as_of.month > 1 else as_of.year - 1
+    month = as_of.month - 1 if as_of.month > 1 else 12
+    if year < MIN_LEAVE_YEAR or year > MAX_LEAVE_YEAR:
+        raise ValueError(
+            f"leave_year must be an integer from {MIN_LEAVE_YEAR} to {MAX_LEAVE_YEAR}"
+        )
+    return date(year, month, calendar.monthrange(year, month)[1])
 
 
 def _parse_period(value: str) -> date:

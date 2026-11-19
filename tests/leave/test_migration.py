@@ -30,7 +30,7 @@ from models.employeeDetails import nc_EmployeeDetails
 from models.leave_notification import nc_leave_outbox, nc_notification
 from models.user import nc_user
 from security import create_jwt_token
-from services.leave.accrual_service import allocate_upfront
+from services.leave.accrual_service import accrue_month
 
 TARGET_DATABASE = "nucleus_phase13_migration"
 ADMIN_DATABASE = "postgres"
@@ -356,9 +356,7 @@ def _assert_seed(engine: Engine) -> None:
             )
         ).all()
         assert types == [
-            ("CL", "Casual Leave", Decimal("7.0000"), "upfront", True, "year_start", False, None, True, True, 1),
-            ("SL", "Sick Leave", Decimal("7.0000"), "upfront", True, "year_start", False, None, True, True, 2),
-            ("EL", "Earned Leave", Decimal("16.0000"), "monthly", True, "month_end", True, Decimal("30.0000"), True, True, 3),
+            ("EL", "Earned Leave", Decimal("24.0000"), "monthly", True, "month_end", True, Decimal("30.0000"), True, True, 3),
         ]
         assert connection.execute(text("SELECT to_regclass('public.nc_leave_hr_reviewer')")).scalar_one() is None
 
@@ -472,7 +470,12 @@ def _assert_api(engine: Engine) -> None:
         )
         setup.add_all((employee, other))
         setup.flush()
-        allocate_upfront(setup, employee.job_code, YEAR, "CL")
+        accrue_month(
+            setup,
+            employee.job_code,
+            date(YEAR, 1, 31),
+            as_of=date(YEAR, 1, 31),
+        )
         setup.commit()
         job_code = employee.job_code
         employee_id = employee_user.user_id
@@ -508,14 +511,15 @@ def _assert_api(engine: Engine) -> None:
                 params={"leave_year": YEAR},
             )
             assert balances.status_code == 200
-            assert balances.json()[0]["credited_quantity"] == "7.0000"
-            assert balances.json()[0]["available_quantity"] == "7.0000"
+            assert balances.json()[0]["credited_quantity"] == "2.0000"
+            assert balances.json()[0]["available_quantity"] == "2.0000"
+            assert balances.json()[0]["type_code"] == "EL"
 
             applied = client.post(
                 "/api/1.0/leaves/requests",
                 headers=_auth(employee_id),
                 json={
-                    "type_code": "CL",
+                    "type_code": "EL",
                     "start_date": MONDAY.isoformat(),
                     "end_date": MONDAY.isoformat(),
                     "portion": "full",
@@ -557,14 +561,14 @@ def _assert_api(engine: Engine) -> None:
                 headers=_auth(employee_id),
                 params={"leave_year": YEAR},
             )
-            assert released.json()[0]["available_quantity"] == "7.0000"
+            assert released.json()[0]["available_quantity"] == "2.0000"
             assert released.json()[0]["reserved_quantity"] == "0.0000"
 
             second = client.post(
                 "/api/1.0/leaves/requests",
                 headers=_auth(employee_id),
                 json={
-                    "type_code": "CL",
+                    "type_code": "EL",
                     "start_date": MONDAY.isoformat(),
                     "end_date": MONDAY.isoformat(),
                     "portion": "full",
@@ -593,7 +597,7 @@ def _assert_api(engine: Engine) -> None:
                 params={"leave_year": YEAR},
             )
             assert restored.json()[0]["used_quantity"] == "0.0000"
-            assert restored.json()[0]["available_quantity"] == "7.0000"
+            assert restored.json()[0]["available_quantity"] == "2.0000"
 
             employee_dates = client.post(
                 f"/api/1.0/leaves/employees/{job_code}/joining-date",
@@ -617,7 +621,7 @@ def _assert_api(engine: Engine) -> None:
             token = f"phase13-{next(_CODES)}"
             payload = {
                 "job_code": str(job_code),
-                "type_code": "CL",
+                "type_code": "EL",
                 "leave_year": YEAR,
                 "quantity": "1.0000",
                 "reason": "correction",
@@ -727,12 +731,12 @@ def test_phase13_migration_proof_and_api():
     engine = _engine(target_url)
     try:
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "b7e2c91a4d08"
+        assert _version(engine) == "c3a91e7b4d20"
         _assert_new_schema(engine)
         _assert_seed(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "b7e2c91a4d08"
+        assert _version(engine) == "c3a91e7b4d20"
         _assert_seed(engine)
 
         _migrate(engine, "6653aefa3eac", downgrade=True)
@@ -740,7 +744,7 @@ def test_phase13_migration_proof_and_api():
         _assert_legacy(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "b7e2c91a4d08"
+        assert _version(engine) == "c3a91e7b4d20"
         _assert_new_schema(engine)
         _assert_seed(engine)
         _assert_api(engine)

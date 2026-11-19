@@ -33,6 +33,7 @@ from models.employeeDetails import nc_EmployeeDetails
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
 from services.leave.identity import EmployeeNotFound
+from services.leave.quantities import EL_ANNUAL_ENTITLEMENT
 
 
 class _Omitted:
@@ -42,7 +43,7 @@ class _Omitted:
 _OMITTED = _Omitted()
 _ZERO = Decimal("0.0000")
 _FOUR_PLACES = Decimal("0.0001")
-_TYPES = ("CL", "SL", "EL")
+_TYPES = ("EL",)
 _OPERATIONAL = (
     "expiry_notice_lead_days",
     "approval_reminder_after_days",
@@ -484,7 +485,7 @@ def _type_rows(session: Session, policy: nc_leave_policy) -> list[nc_leave_type]
         ).all()
     )
     if {row.type_code for row in rows} != set(_TYPES) or len(rows) != len(_TYPES):
-        raise PolicyError("the open policy does not have CL, SL, and EL")
+        raise PolicyError("the open policy does not have EL")
     return rows
 
 
@@ -555,16 +556,15 @@ def _holiday_record(row: nc_company_holiday) -> HolidayRecord:
 
 def _entitlements(values: object) -> dict[str, Decimal]:
     if type(values) is not dict or set(values) != set(_TYPES):
-        raise PolicyError("entitlements must contain CL, SL, and EL")
-    stored: dict[str, Decimal] = {}
-    for code in _TYPES:
-        amount = values[code]
-        if type(amount) is not Decimal or not amount.is_finite() or amount < _ZERO:
-            raise PolicyError(f"{code} entitlement must be a non-negative Decimal")
-        if amount != amount.quantize(_FOUR_PLACES):
-            raise PolicyError(f"{code} entitlement must have four decimal places")
-        stored[code] = amount.quantize(_FOUR_PLACES)
-    return stored
+        raise PolicyError("entitlements must contain only EL")
+    amount = values["EL"]
+    if type(amount) is not Decimal or not amount.is_finite() or amount < _ZERO:
+        raise PolicyError("EL entitlement must be a non-negative Decimal")
+    if amount != amount.quantize(_FOUR_PLACES):
+        raise PolicyError("EL entitlement must have four decimal places")
+    if amount != EL_ANNUAL_ENTITLEMENT:
+        raise PolicyError("EL entitlement must be 24.0000")
+    return {"EL": EL_ANNUAL_ENTITLEMENT}
 
 
 def _operational_value(name: str, value: object) -> object:

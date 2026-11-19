@@ -22,7 +22,7 @@ from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.leave_request import nc_leave_request, nc_leave_request_day
 from models.user import nc_user
-from services.leave.accrual_service import allocate_upfront
+from services.leave.accrual_service import accrue_month
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 from services.leave.balance_service import validate_balance
 from services.leave.commands import execute_command, run_year_end
@@ -106,7 +106,7 @@ def _policy(session, year: int = YEAR) -> nc_leave_policy:
     specs = (
         ("CL", SEVEN, "upfront", "year_start", False, None, 1),
         ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", SIXTEEN, "monthly", "month_end", True, THIRTY, 3),
+        ("EL", Decimal("24.0000"), "monthly", "month_end", True, THIRTY, 3),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         session.add(
@@ -318,57 +318,37 @@ def test_reserved_el_stays_on_the_source_bucket(db):
     assert carried[0].source_bucket_id == bucket.leave_balance_bucket_id
 
 
-def test_cl_available_quantity_expires(db):
+def test_casual_and_sick_leave_are_not_closed(db):
     employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
-    result = process_year_end(
-        db, job_code=employee.job_code, type_code="CL", leave_year=YEAR
-    )
-    balance = _balance(db, employee.job_code, "CL", YEAR)
-    bucket = _buckets(db, employee.job_code, "CL", YEAR)[0]
-    assert result.status == "processed"
-    assert result.expired_quantity == SEVEN
-    assert result.carried_quantity == ZERO
-    assert balance.expired_quantity == SEVEN
-    assert balance.available_quantity == ZERO
-    assert balance.reserved_quantity == ZERO
-    assert bucket.expired_quantity == SEVEN
-    assert bucket.expiry_processed_at is not None
-    assert _buckets(db, employee.job_code, "CL", NEXT) == []
-    validate_balance(db, balance)
-
-
-def test_sl_available_quantity_expires(db):
-    employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "SL")
-    result = process_year_end(
-        db, job_code=employee.job_code, type_code="SL", leave_year=YEAR
-    )
-    balance = _balance(db, employee.job_code, "SL", YEAR)
-    assert result.expired_quantity == SEVEN
-    assert result.carried_quantity == ZERO
-    assert balance.expired_quantity == SEVEN
-    assert balance.available_quantity == ZERO
-    assert _movements(db, employee.job_code, "carry_forward_out") == []
-    validate_balance(db, balance)
+    for type_code in ("CL", "SL"):
+        with pytest.raises(YearEndError, match="leave type must be EL"):
+            process_year_end(
+                db, job_code=employee.job_code, type_code=type_code, leave_year=YEAR
+            )
+    assert _buckets(db, employee.job_code, "CL", YEAR) == []
+    assert _buckets(db, employee.job_code, "SL", YEAR) == []
 
 
 def test_release_after_expiry_does_not_restore_available_balance(db):
     employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    leave_type = db.scalars(
+        select(nc_leave_type).where(nc_leave_type.type_code == "EL")
+    ).one()
+    leave_type.carry_forward_cap = ZERO
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
     submitted = submit_request(
         db,
         member_id=employee.user_id,
-        type_code="CL",
+        type_code="EL",
         start_date=MONDAY,
         end_date=MONDAY,
         portion="full",
         submitted_at=_at(MONDAY),
     )
-    process_year_end(db, job_code=employee.job_code, type_code="CL", leave_year=YEAR)
-    held = _balance(db, employee.job_code, "CL", YEAR)
+    process_year_end(db, job_code=employee.job_code, type_code="EL", leave_year=YEAR)
+    held = _balance(db, employee.job_code, "EL", YEAR)
     assert held.reserved_quantity == ONE
-    assert held.expired_quantity == SIX
+    assert held.expired_quantity == ONE
     assert held.available_quantity == ZERO
 
     cancel_request(
@@ -380,12 +360,12 @@ def test_release_after_expiry_does_not_restore_available_balance(db):
         as_of=MONDAY,
     )
 
-    released = _balance(db, employee.job_code, "CL", YEAR)
+    released = _balance(db, employee.job_code, "EL", YEAR)
     releases = _movements(db, employee.job_code, "reservation_release")
     assert sum(row.reserved_delta for row in releases) == -ONE
     assert sum(row.expired_delta for row in releases) == ONE
     assert released.reserved_quantity == ZERO
-    assert released.expired_quantity == SEVEN
+    assert released.expired_quantity == Decimal("2.0000")
     assert released.available_quantity == ZERO
     validate_balance(db, released)
 
@@ -524,21 +504,21 @@ def _reverse_opening(session, bucket) -> None:
 
 def test_fully_reversed_credit_is_not_expired_or_carried(db):
     employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
-    bucket = _buckets(db, employee.job_code, "CL", YEAR)[0]
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
+    bucket = _buckets(db, employee.job_code, "EL", YEAR)[0]
     _reverse_opening(db, bucket)
 
     result = process_year_end(
-        db, job_code=employee.job_code, type_code="CL", leave_year=YEAR
+        db, job_code=employee.job_code, type_code="EL", leave_year=YEAR
     )
 
     db.refresh(bucket)
-    balance = _balance(db, employee.job_code, "CL", YEAR)
+    balance = _balance(db, employee.job_code, "EL", YEAR)
     assert result.status == "processed"
     assert result.expired_quantity == ZERO
     assert result.carried_quantity == ZERO
-    assert bucket.original_quantity == SEVEN
-    assert bucket.available_quantity == SEVEN
+    assert bucket.original_quantity == Decimal("2.0000")
+    assert bucket.available_quantity == Decimal("2.0000")
     assert bucket.expired_quantity == ZERO
     assert bucket.transferred_quantity == ZERO
     assert bucket.expiry_processed_at is not None
@@ -652,7 +632,7 @@ def test_year_bounds_match_and_keep_the_next_year_in_range(db):
 
 def test_inconsistent_source_rolls_back_without_partial_writes(db):
     employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
     db.execute(
         delete(nc_leave_transaction).where(
             nc_leave_transaction.job_code == employee.job_code
@@ -660,18 +640,18 @@ def test_inconsistent_source_rolls_back_without_partial_writes(db):
     )
     db.flush()
     with pytest.raises(YearEndError, match="credit ledger entry is missing"):
-        process_year_end(db, job_code=employee.job_code, type_code="CL", leave_year=YEAR)
+        process_year_end(db, job_code=employee.job_code, type_code="EL", leave_year=YEAR)
 
-    bucket = _buckets(db, employee.job_code, "CL", YEAR)[0]
+    bucket = _buckets(db, employee.job_code, "EL", YEAR)[0]
     assert bucket.expiry_processed_at is None
     assert bucket.expired_quantity == ZERO
     assert _movements(db, employee.job_code, "expiry") == []
-    assert _buckets(db, employee.job_code, "CL", NEXT) == []
+    assert _buckets(db, employee.job_code, "EL", NEXT) == []
 
 
 def test_year_end_command_replays_without_committing(db):
     employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
     calls, commit, rollback = _guard(db)
     try:
         first = run_year_end(db, YEAR)
@@ -686,13 +666,11 @@ def test_year_end_command_replays_without_committing(db):
         for item in first
         if item.job_code == employee.job_code
     }
-    assert ("CL", "processed") in statuses
-    assert ("SL", "absent") in statuses
-    assert ("EL", "absent") in statuses
+    assert statuses == {("EL", "processed")}
     replayed = {
         item.status
         for item in second
-        if item.job_code == employee.job_code and item.type_code == "CL"
+        if item.job_code == employee.job_code and item.type_code == "EL"
     }
     assert replayed == {"replayed"}
     def _refuse_database():
@@ -726,7 +704,7 @@ def test_concurrent_year_end_posts_one_expiry(postgres_engine):
             results["first"] = process_year_end(
                 session,
                 job_code=identity["job_code"],
-                type_code="CL",
+                type_code="EL",
                 leave_year=YEAR,
             )
             holder_ready.set()
@@ -751,7 +729,7 @@ def test_concurrent_year_end_posts_one_expiry(postgres_engine):
             results["second"] = process_year_end(
                 session,
                 job_code=identity["job_code"],
-                type_code="CL",
+                type_code="EL",
                 leave_year=YEAR,
             )
             session.commit()
@@ -787,10 +765,10 @@ def test_concurrent_year_end_posts_one_expiry(postgres_engine):
         try:
             expiries = _movements(session, identity["job_code"], "expiry")
             assert len(expiries) == 1
-            assert expiries[0].expired_delta == SEVEN
+            assert expiries[0].expired_delta == Decimal("2.0000")
             assert expiries[0].reserved_delta == ZERO
-            balance = _balance(session, identity["job_code"], "CL", YEAR)
-            assert balance.expired_quantity == SEVEN
+            balance = _balance(session, identity["job_code"], "EL", YEAR)
+            assert balance.expired_quantity == Decimal("2.0000")
             assert balance.available_quantity == ZERO
             assert balance.reserved_quantity == ZERO
         finally:
@@ -886,8 +864,15 @@ def _seed_casual(engine) -> dict:
     session, connection = _connected(engine)
     try:
         policy = _policy(session)
+        earned = session.scalars(
+            select(nc_leave_type).where(
+                nc_leave_type.leave_policy_id == policy.leave_policy_id,
+                nc_leave_type.type_code == "EL",
+            )
+        ).one()
+        earned.carry_forward_cap = Decimal("0.0000")
         employee = _employee(session)
-        allocate_upfront(session, employee.job_code, YEAR, "CL")
+        accrue_month(session, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
         identity = {
             "job_code": employee.job_code,
             "user_id": employee.user_id,

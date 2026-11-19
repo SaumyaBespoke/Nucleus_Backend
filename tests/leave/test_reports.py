@@ -20,7 +20,7 @@ from models.leave_ledger import nc_leave_transaction
 from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
-from services.leave.accrual_service import allocate_upfront
+from services.leave.accrual_service import accrue_month
 from services.leave.decision_service import decide
 from services.leave.report_service import (
     ReportError,
@@ -85,27 +85,23 @@ def test_balance_and_request_reports_match_posted_leave(db):
     ]
     by_employee = {row.job_code: row for row in balances}
     assert set(by_employee) == owned
-    assert by_employee[approved.job_code].type_code == "CL"
-    assert by_employee[approved.job_code].display_name == "CL leave"
-    assert by_employee[approved.job_code].credited_quantity == SEVEN
-    assert by_employee[approved.job_code].accrued_quantity == SEVEN
+    assert by_employee[approved.job_code].type_code == "EL"
+    assert by_employee[approved.job_code].display_name == "EL leave"
+    assert by_employee[approved.job_code].credited_quantity == Decimal("2.0000")
+    assert by_employee[approved.job_code].accrued_quantity == Decimal("2.0000")
     assert by_employee[approved.job_code].reserved_quantity == ZERO
     assert by_employee[approved.job_code].used_quantity == ONE
-    assert by_employee[approved.job_code].available_quantity == SIX
+    assert by_employee[approved.job_code].available_quantity == ONE
     assert by_employee[pending.job_code].reserved_quantity == HALF
     assert by_employee[pending.job_code].used_quantity == ZERO
-    assert by_employee[pending.job_code].available_quantity == SIX_HALF
-    sick = [
-        row
-        for row in balance_report(
+    assert by_employee[pending.job_code].available_quantity == Decimal("1.5000")
+    with pytest.raises(ReportError, match="must be EL"):
+        balance_report(
             db,
             actor_user_id=reviewer.user_id,
             leave_year=YEAR,
             type_code="SL",
         )
-        if row.job_code in owned
-    ]
-    assert sick == []
     assert [
         row
         for row in balance_report(
@@ -172,13 +168,13 @@ def test_ledger_report_lists_posted_lines_without_changing_them(db):
         line.leave_transaction_id for line in again
     ]
     assert sorted(line.entry_type for line in lines) == [
+        "monthly_accrual",
         "reservation",
         "reservation",
-        "upfront_credit",
         "usage",
         "usage",
     ]
-    assert sum(line.credited_delta for line in lines) == SEVEN
+    assert sum(line.credited_delta for line in lines) == Decimal("2.0000")
     assert sum(line.used_delta for line in lines) == ONE
     assert len({line.idempotency_key for line in lines}) == len(lines)
     assert _ledger_count(db, employee.job_code) == before
@@ -252,7 +248,7 @@ def test_csv_exports_the_same_report_rows(db):
         db,
         actor_user_id=reviewer.user_id,
         leave_year=YEAR,
-        type_code="CL",
+        type_code="EL",
     )
     request_text = request_report_csv(
         db,
@@ -273,23 +269,23 @@ def test_csv_exports_the_same_report_rows(db):
     assert balance_rows[0][0] == "job_code"
     assert balance_rows[0][-1] == "available_quantity"
     balance = _row_by(balance_rows, "job_code", str(employee.job_code))
-    assert balance["credited_quantity"] == "7.0000"
+    assert balance["credited_quantity"] == "2.0000"
     assert balance["used_quantity"] == "1.0000"
-    assert balance["available_quantity"] == "6.0000"
-    assert balance["type_code"] == "CL"
+    assert balance["available_quantity"] == "1.0000"
+    assert balance["type_code"] == "EL"
     request = _row_by(request_rows, "leave_request_code", str(submitted.leave_request_code))
     assert request["status"] == "approved"
     assert request["total_quantity"] == "1.0000"
     assert request["is_hr_exception"] == "false"
     assert sorted(row["entry_type"] for row in ledger_rows[1:]) == [
+        "monthly_accrual",
         "reservation",
         "reservation",
-        "upfront_credit",
         "usage",
         "usage",
     ]
-    upfront = next(row for row in ledger_rows[1:] if row["entry_type"] == "upfront_credit")
-    assert upfront["credited_delta"] == "7.0000"
+    accrued = next(row for row in ledger_rows[1:] if row["entry_type"] == "monthly_accrual")
+    assert accrued["credited_delta"] == "2.0000"
 
 
 def _parsed(text: str) -> list[dict[str, str] | list[str]]:
@@ -336,7 +332,7 @@ def _submit(session, employee, day: date, portion: str):
     return submit_request(
         session,
         member_id=employee.user_id,
-        type_code="CL",
+        type_code="EL",
         start_date=day,
         end_date=day,
         portion=portion,
@@ -346,7 +342,7 @@ def _submit(session, employee, day: date, portion: str):
 
 def _credit(session, employee: nc_EmployeeDetails) -> None:
     employee.date_of_joining = date(YEAR, 1, 1)
-    allocate_upfront(session, employee.job_code, YEAR, "CL")
+    accrue_month(session, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
 
 
 def _employee(session) -> nc_EmployeeDetails:
@@ -396,9 +392,7 @@ def _policy(session) -> None:
     session.add(policy)
     session.flush()
     specs = (
-        ("CL", SEVEN, "upfront", "year_start", False, None, 1),
-        ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", Decimal("16.0000"), "monthly", "month_end", True, Decimal("30.0000"), 3),
+        ("EL", Decimal("24.0000"), "monthly", "month_end", True, Decimal("30.0000"), 1),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         session.add(

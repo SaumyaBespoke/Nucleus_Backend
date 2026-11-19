@@ -71,7 +71,7 @@ from services.leave.identity import (
 )
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 
-_TYPE_CODES = frozenset({"CL", "SL", "EL"})
+_TYPE_CODES = frozenset({"EL"})
 _REQUEST_STATUSES = frozenset({"pending", "approved", "rejected", "cancelled"})
 _ACTIVE_SESSION = "uq_nc_leave_request_day_active_session"
 _CANCELLATION_ONCE = "uq_nc_leave_cancellation_day_once"
@@ -461,7 +461,7 @@ def _submit(
     hr_exception_by: uuid.UUID | None,
 ) -> SubmittedRequest:
     if type(type_code) is not str or type_code not in _TYPE_CODES:
-        raise RequestError("leave type is not valid")
+        raise RequestError("leave type must be EL")
     submitted = _require_submitted_at(submitted_at)
     policy = _policy_on(session, submitted.date())
     try:

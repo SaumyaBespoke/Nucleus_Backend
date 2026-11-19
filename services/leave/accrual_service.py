@@ -1,8 +1,11 @@
-"""Upfront CL/SL allocation and month-end earned-leave accrual.
+"""Month-end earned-leave accrual.
+
+Casual leave and sick leave are not credited. ``allocate_upfront`` refuses
+every type so a caller cannot post them.
 
 Quantities come from ``services.leave.quantities``. Buckets and ledger rows
-are written through the Phase 3 ledger. This module does not claw back
-casual or sick leave when an employee leaves.
+are written through the Phase 3 ledger. A month is credited once for an
+employee; a second call with the same period replays that credit.
 
 ``date_of_joining`` and ``last_working_date`` are not mapped on
 ``nc_EmployeeDetails`` yet. They are read by those names from the employee
@@ -32,10 +35,8 @@ from services.leave.quantities import (
     MAX_LEAVE_YEAR,
     MIN_LEAVE_YEAR,
     earned_leave_credit,
-    prorate_upfront,
 )
 
-_UPFRONT_TYPES = frozenset({"CL", "SL"})
 _ENTRY_FOR_SOURCE = {
     "upfront": "upfront_credit",
     "monthly_accrual": "monthly_accrual",
@@ -80,43 +81,18 @@ def allocate_upfront(
     leave_year: int,
     type_code: str,
 ) -> AccrualOutcome:
-    """Post one prorated CL or SL bucket for the leave year.
+    """Refuse an upfront credit.
 
-    The joining month counts as a full month. Months after the leave year
-    produce no bucket. ``last_working_date`` does not reduce this credit.
+    The current policy has no upfront leave category. Employee and year are
+    still validated so a bad argument is reported before the policy refusal.
+    Nothing is written.
     """
 
-    employee = _employee(session, job_code)
-    year = _leave_year(leave_year)
-    if type_code not in _UPFRONT_TYPES:
-        raise AccrualError("upfront allocation is only CL or SL")
-    period = date(year, 1, 1)
-    joining, last_working = _employment_dates(employee)
-    if joining is None:
-        return _skipped(employee, type_code, year, period, "date_of_joining is null")
-    _require_employment_order(joining, last_working)
-    if joining.year > year:
-        return _skipped(employee, type_code, year, period, "joined after the leave year")
-    leave_type = _leave_type(
-        session,
-        year,
-        type_code,
-        credit_method="upfront",
-        credit_timing="year_start",
-    )
-    quantity = prorate_upfront(_entitlement(leave_type), joining, year)
-    if quantity == ZERO:
-        return _skipped(employee, type_code, year, period, "joined after the leave year")
-    return _post_credit(
-        session,
-        employee=employee,
-        leave_type=leave_type,
-        leave_year=year,
-        accrual_period=period,
-        credit_date=period,
-        quantity=quantity,
-        source="upfront",
-    )
+    _employee(session, job_code)
+    _leave_year(leave_year)
+    if type(type_code) is not str:
+        raise AccrualError("leave type must be EL")
+    raise AccrualError("casual and sick leave are not available")
 
 
 def accrue_month(
@@ -156,7 +132,7 @@ def accrue_month(
         credit_timing="month_end",
     )
     if _entitlement(leave_type) != EL_ANNUAL_ENTITLEMENT:
-        raise AccrualError("earned leave entitlement must be 16.0000")
+        raise AccrualError("earned leave entitlement must be 24.0000")
     return _post_credit(
         session,
         employee=employee,
@@ -254,7 +230,7 @@ def _snapshot(
             session.add(row)
             session.flush()
     except IntegrityError:
-        session.expunge(row)
+        _discard(session, row)
         found = _find_snapshot(
             session, employee.job_code, leave_type.type_code, leave_year
         )
@@ -348,9 +324,16 @@ def _outbox(
             session.add(row)
             session.flush()
     except IntegrityError:
-        session.expunge(row)
+        _discard(session, row)
         if _outbox_by_key(session, key) is None:
             raise
+
+
+def _discard(session: Session, row: object) -> None:
+    """Drop an insert that the savepoint already removed, or that lost a race."""
+
+    if row in session:
+        session.expunge(row)
 
 
 def _employee(session: Session, job_code: uuid.UUID) -> nc_EmployeeDetails:

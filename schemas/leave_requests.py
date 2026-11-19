@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from schemas.leave_common import Quantity
 
 Portion = Literal["full", "first_half", "second_half"]
-LeaveTypeCode = Literal["CL", "SL", "EL"]
+LeaveTypeCode = Literal["EL"]
 
 
 class ApplyLeaveBody(BaseModel):

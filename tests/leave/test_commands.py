@@ -7,12 +7,19 @@ stand-in sessions; committed rows are proved in ``test_command_transactions``.
 
 import logging
 import uuid
+from pathlib import Path
 from datetime import date
 from types import SimpleNamespace
 
 import pytest
 
-from services.leave.commands import EmployeeBatchError, execute_command, main
+from services.leave.commands import (
+    EmployeeBatchError,
+    due_accrual_periods,
+    execute_command,
+    main,
+    previous_completed_month_end,
+)
 from workers.leave_outbox_worker import run as run_outbox_events
 
 
@@ -67,15 +74,13 @@ def _stderr(capsys) -> str:
     return captured.err
 
 
-def test_upfront_commits_each_employee_in_one_transaction(monkeypatch):
+def test_upfront_commits_each_employee_without_crediting(monkeypatch):
     first = uuid.uuid4()
     second = uuid.uuid4()
     sessions: list[_Session] = []
-    seen = []
 
-    def allocate(session, job_code, year, type_code):
-        session.events.append(type_code)
-        seen.append((job_code, year, type_code))
+    def allocate(*args, **kwargs):
+        raise AssertionError("upfront credited leave")
 
     monkeypatch.setattr("services.leave.commands._active_employees", _employees(first, second))
     monkeypatch.setattr("services.leave.commands.allocate_upfront", allocate)
@@ -89,17 +94,11 @@ def test_upfront_commits_each_employee_in_one_transaction(monkeypatch):
     assert sessions[0].committed is False
     assert sessions[0].rolled_back is True
     assert sessions[0].closed is True
-    assert sessions[1].events == ["CL", "SL", "commit"]
-    assert sessions[2].events == ["CL", "SL", "commit"]
+    assert sessions[1].events == ["commit"]
+    assert sessions[2].events == ["commit"]
     assert sessions[1].rolled_back is False
     assert sessions[2].rolled_back is False
     assert all(session.closed for session in sessions)
-    assert seen == [
-        (first, 2026, "CL"),
-        (first, 2026, "SL"),
-        (second, 2026, "CL"),
-        (second, 2026, "SL"),
-    ]
 
 
 def test_upfront_rejects_a_year_before_opening_a_session():
@@ -141,6 +140,131 @@ def test_accrual_accepts_month_end_including_leap_day(monkeypatch):
     employee_sessions = [session for session in sessions if session.committed]
     assert [session.events for session in employee_sessions] == [["EL", "commit"]] * 4
     assert all(session.closed for session in sessions)
+
+
+def test_accrue_due_credits_every_month_since_version_one(monkeypatch):
+    job_code = uuid.uuid4()
+    seen = []
+    sessions: list[_Session] = []
+
+    def accrue(session, requested, period, *, as_of):
+        session.events.append("EL")
+        seen.append((requested, period, as_of))
+
+    monkeypatch.setattr("services.leave.commands._active_employees", _employees(job_code))
+    monkeypatch.setattr("services.leave.commands.accrue_month", accrue)
+    message = execute_command(
+        ["accrue-due", "--as-of", "2026-05-15"],
+        session_factory=_factory(sessions),
+    )
+
+    periods = (
+        date(2026, 1, 31),
+        date(2026, 2, 28),
+        date(2026, 3, 31),
+        date(2026, 4, 30),
+    )
+    assert message == "accrue-due 2026-01-31..2026-04-30"
+    assert seen == [(job_code, period, date(2026, 5, 15)) for period in periods]
+    assert date(2026, 5, 31) not in [item[1] for item in seen]
+    assert [session.events for session in sessions if session.committed] == [
+        ["EL", "EL", "EL", "EL", "commit"]
+    ]
+
+
+def test_accrue_due_before_version_one_opens_no_session():
+    message = execute_command(
+        ["accrue-due", "--as-of", "2026-01-31"],
+        session_factory=_refuse,
+    )
+    assert message == "accrue-due none"
+
+
+def test_accrue_due_repeats_the_same_months(monkeypatch):
+    job_code = uuid.uuid4()
+    seen = []
+
+    def accrue(session, requested, period, *, as_of):
+        session.events.append("EL")
+        seen.append(period)
+
+    monkeypatch.setattr("services.leave.commands._active_employees", _employees(job_code))
+    monkeypatch.setattr("services.leave.commands.accrue_month", accrue)
+    factory_sessions: list[_Session] = []
+    for _ in range(2):
+        execute_command(
+            ["accrue-due", "--as-of", "2026-03-01"],
+            session_factory=_factory(factory_sessions),
+        )
+
+    assert seen == [
+        date(2026, 1, 31),
+        date(2026, 2, 28),
+        date(2026, 1, 31),
+        date(2026, 2, 28),
+    ]
+
+
+def test_accrue_due_failure_on_a_later_month_rolls_that_employee_back(monkeypatch):
+    first = uuid.uuid4()
+    second = uuid.uuid4()
+    sessions: list[_Session] = []
+
+    def accrue(session, requested, period, *, as_of):
+        session.events.append(period.isoformat())
+        if requested == first and period == date(2026, 2, 28):
+            raise RuntimeError("month failed")
+
+    monkeypatch.setattr(
+        "services.leave.commands._active_employees", _employees(first, second)
+    )
+    monkeypatch.setattr("services.leave.commands.accrue_month", accrue)
+    with pytest.raises(EmployeeBatchError) as caught:
+        execute_command(
+            ["accrue-due", "--as-of", "2026-04-01"],
+            session_factory=_factory(sessions),
+        )
+
+    assert [item.job_code for item in caught.value.failures] == [first]
+    employee_sessions = sessions[1:]
+    assert employee_sessions[0].committed is False
+    assert employee_sessions[0].rolled_back is True
+    assert employee_sessions[1].events == [
+        "2026-01-31",
+        "2026-02-28",
+        "2026-03-31",
+        "commit",
+    ]
+
+
+def test_previous_completed_month_is_stable_for_the_whole_month():
+    assert previous_completed_month_end(date(2024, 3, 1)) == date(2024, 2, 29)
+    assert previous_completed_month_end(date(2026, 3, 31)) == date(2026, 2, 28)
+    assert previous_completed_month_end(date(2026, 1, 15)) == date(2025, 12, 31)
+    assert previous_completed_month_end(date(2026, 4, 1)) == previous_completed_month_end(
+        date(2026, 4, 30)
+    )
+
+
+def test_due_periods_stop_at_the_last_completed_month():
+    assert due_accrual_periods(date(2026, 1, 15)) == ()
+    assert due_accrual_periods(date(2026, 2, 1)) == (date(2026, 1, 31),)
+    assert due_accrual_periods(date(2028, 3, 1))[-1] == date(2028, 2, 29)
+    march = due_accrual_periods(date(2026, 3, 31))
+    assert march == due_accrual_periods(date(2026, 3, 1))
+    assert march[-1] == date(2026, 2, 28)
+    assert date(2026, 3, 31) not in march
+
+
+def test_accrue_due_rejects_a_month_before_the_leave_range():
+    with pytest.raises(ValueError, match="2000 to 9999"):
+        execute_command(["accrue-due", "--as-of", "2000-01-01"], session_factory=_refuse)
+
+
+def test_api_module_does_not_start_monthly_accrual():
+    source = (Path(__file__).resolve().parents[2] / "main.py").read_text(encoding="utf-8")
+    assert "leave_monthly_accrual" not in source
+    assert "accrue-due" not in source
 
 
 def test_accrual_rejects_a_period_that_is_not_month_end(capsys):
@@ -192,15 +316,11 @@ def test_year_end_commits_every_type_for_one_employee_together(monkeypatch):
     )
 
     assert message == "year-end 2026"
-    assert seen == [
-        (job_code, "CL", 2026),
-        (job_code, "SL", 2026),
-        (job_code, "EL", 2026),
-    ]
+    assert seen == [(job_code, "EL", 2026)]
     assert len(sessions) == 2
     assert sessions[0].committed is False
     assert sessions[0].closed is True
-    assert sessions[1].events == ["CL", "SL", "EL", "commit"]
+    assert sessions[1].events == ["EL", "commit"]
     assert sessions[1].rolled_back is False
     assert sessions[1].closed is True
 
@@ -215,20 +335,23 @@ def test_year_end_rejects_a_year_that_cannot_open_the_next_snapshot():
 
 
 def _fail_on(failing: set[uuid.UUID]):
-    def allocate(session, job_code, year, type_code):
-        session.events.append(type_code)
-        if job_code in failing and type_code == "SL":
+    def accrue(session, job_code, accrual_period, *, as_of):
+        session.events.append("EL")
+        if job_code in failing:
             raise RuntimeError("forced employee failure")
 
-    return allocate
+    return accrue
 
 
 def _run_batch(monkeypatch, job_codes: tuple[uuid.UUID, ...], failing: set[uuid.UUID]):
     sessions: list[_Session] = []
     monkeypatch.setattr("services.leave.commands._active_employees", _employees(*job_codes))
-    monkeypatch.setattr("services.leave.commands.allocate_upfront", _fail_on(failing))
+    monkeypatch.setattr("services.leave.commands.accrue_month", _fail_on(failing))
     with pytest.raises(EmployeeBatchError) as caught:
-        execute_command(["upfront", "--year", "2026"], session_factory=_factory(sessions))
+        execute_command(
+            ["accrue", "--period", "2026-01-31"],
+            session_factory=_factory(sessions),
+        )
     return sessions, caught.value
 
 
@@ -239,9 +362,9 @@ def test_first_employee_failure_still_commits_later_employees(monkeypatch):
     assert [item.job_code for item in error.failures] == [first]
     assert "forced employee failure" in error.failures[0].error
     assert [session.events for session in sessions[1:]] == [
-        ["CL", "SL", "rollback"],
-        ["CL", "SL", "commit"],
-        ["CL", "SL", "commit"],
+        ["EL", "rollback"],
+        ["EL", "commit"],
+        ["EL", "commit"],
     ]
     assert all(session.closed for session in sessions)
 
@@ -252,9 +375,9 @@ def test_middle_employee_failure_keeps_earlier_and_later_commits(monkeypatch):
 
     assert [item.job_code for item in error.failures] == [middle]
     assert [session.events for session in sessions[1:]] == [
-        ["CL", "SL", "commit"],
-        ["CL", "SL", "rollback"],
-        ["CL", "SL", "commit"],
+        ["EL", "commit"],
+        ["EL", "rollback"],
+        ["EL", "commit"],
     ]
     assert sessions[1].rolled_back is False
     assert sessions[2].committed is False
@@ -267,7 +390,7 @@ def test_last_employee_failure_keeps_earlier_commits(monkeypatch):
 
     assert [item.job_code for item in error.failures] == [last]
     assert [session.committed for session in sessions[1:]] == [True, True, False]
-    assert sessions[3].events == ["CL", "SL", "rollback"]
+    assert sessions[3].events == ["EL", "rollback"]
     assert all(session.closed for session in sessions)
 
 
@@ -276,7 +399,7 @@ def test_all_employees_fail_and_every_session_closes(monkeypatch):
     sessions, error = _run_batch(monkeypatch, job_codes, set(job_codes))
 
     assert [item.job_code for item in error.failures] == list(job_codes)
-    assert [session.events for session in sessions[1:]] == [["CL", "SL", "rollback"]] * 3
+    assert [session.events for session in sessions[1:]] == [["EL", "rollback"]] * 3
     assert all(session.committed is False and session.closed for session in sessions)
 
 
@@ -294,21 +417,24 @@ def test_commit_failure_rolls_back_that_employee_and_continues(monkeypatch, capl
         _employees(first, middle, last),
     )
     monkeypatch.setattr(
-        "services.leave.commands.allocate_upfront",
-        lambda session, job_code, year, type_code: session.events.append(type_code),
+        "services.leave.commands.accrue_month",
+        lambda session, job_code, accrual_period, *, as_of: session.events.append("EL"),
     )
     with caplog.at_level(logging.WARNING, logger="nucleus.leave.commands"):
         with pytest.raises(EmployeeBatchError) as caught:
-            execute_command(["upfront", "--year", "2026"], session_factory=factory)
+            execute_command(
+                ["accrue", "--period", "2026-01-31"],
+                session_factory=factory,
+            )
 
     assert [item.job_code for item in caught.value.failures] == [middle]
     assert caught.value.failures[0].error == "RuntimeError: commit failed"
     assert "rollback failed" not in str(caught.value)
     assert "employee session rollback failed" in caplog.text
     assert [session.events for session in sessions[1:]] == [
-        ["CL", "SL", "commit"],
-        ["CL", "SL", "rollback"],
-        ["CL", "SL", "commit"],
+        ["EL", "commit"],
+        ["EL", "rollback"],
+        ["EL", "commit"],
     ]
     assert all(session.closed for session in sessions)
 
@@ -324,17 +450,17 @@ def test_batch_failure_exits_non_zero_without_sensitive_details(monkeypatch, cap
             SimpleNamespace(job_code=connected, first_name="Secret Name", emailID="person@example.com"),
         ]
 
-    def allocate(session, requested, year, type_code):
+    def accrue(session, requested, accrual_period, *, as_of):
         if requested == emailed:
             raise RuntimeError("notify person@example.com")
         raise RuntimeError("postgresql://user:secret-pass@localhost/db")
 
     monkeypatch.setattr("services.leave.commands._application_session", _factory(sessions))
     monkeypatch.setattr("services.leave.commands._active_employees", listed)
-    monkeypatch.setattr("services.leave.commands.allocate_upfront", allocate)
+    monkeypatch.setattr("services.leave.commands.accrue_month", accrue)
     with caplog.at_level(logging.WARNING, logger="nucleus.leave.commands"):
         with pytest.raises(SystemExit) as caught:
-            main(["upfront", "--year", "2026"])
+            main(["accrue", "--period", "2026-01-31"])
 
     assert caught.value.code == 1
     captured = capsys.readouterr()

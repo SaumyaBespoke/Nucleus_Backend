@@ -33,7 +33,7 @@ from models.leave_request import (
     nc_leave_request_day,
 )
 from models.user import nc_user
-from services.leave.accrual_service import allocate_upfront
+from services.leave.accrual_service import accrue_month
 from services.leave.decision_service import (
     DecisionConflict,
     DecisionError,
@@ -125,9 +125,7 @@ def _policy(session) -> nc_leave_policy:
     session.add(policy)
     session.flush()
     specs = (
-        ("CL", SEVEN, "upfront", "year_start", False, None, 1),
-        ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", SIXTEEN, "monthly", "month_end", True, Decimal("30.0000"), 3),
+        ("EL", Decimal("24.0000"), "monthly", "month_end", True, Decimal("30.0000"), 1),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         session.add(
@@ -158,7 +156,7 @@ def _reviewer(session, *, active: bool = True, access_level: int = 1) -> nc_user
 
 def _credit(session, employee: nc_EmployeeDetails) -> None:
     employee.date_of_joining = date(YEAR, 1, 1)
-    allocate_upfront(session, employee.job_code, YEAR, "CL")
+    accrue_month(session, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
 
 
 def _submit(session, employee, manager: nc_user | None = None, **overrides):
@@ -166,7 +164,7 @@ def _submit(session, employee, manager: nc_user | None = None, **overrides):
         employee.reporting_manager_user_id = manager.user_id
     values = {
         "member_id": employee.user_id,
-        "type_code": "CL",
+        "type_code": "EL",
         "start_date": MONDAY,
         "end_date": MONDAY,
         "portion": "full",
@@ -180,7 +178,7 @@ def _balance(session, job_code) -> nc_leave_balance:
     balance = session.scalars(
         select(nc_leave_balance).where(
             nc_leave_balance.job_code == job_code,
-            nc_leave_balance.type_code == "CL",
+            nc_leave_balance.type_code == "EL",
             nc_leave_balance.leave_year == YEAR,
         )
     ).one()
@@ -192,7 +190,7 @@ def _bucket(session, job_code) -> nc_leave_balance_bucket:
     bucket = session.scalars(
         select(nc_leave_balance_bucket).where(
             nc_leave_balance_bucket.job_code == job_code,
-            nc_leave_balance_bucket.type_code == "CL",
+            nc_leave_balance_bucket.type_code == "EL",
         )
     ).one()
     session.refresh(bucket)
@@ -656,7 +654,7 @@ def test_hr_reversal_restores_the_original_buckets(db):
     assert balance.used_quantity == ZERO
     assert balance.reserved_quantity == ZERO
     assert balance.expired_quantity == ZERO
-    assert balance.available_quantity == SEVEN
+    assert balance.available_quantity == Decimal("2.0000")
     assert all(
         day.blocks_calendar is False for day in _days(db, submitted.leave_request_code)
     )
@@ -680,7 +678,7 @@ def test_hr_reversal_after_expiry_does_not_restore_available_quantity(db):
             idempotency_key=f"expiry-test:{bucket.leave_balance_bucket_id}",
             leave_balance_bucket_id=bucket.leave_balance_bucket_id,
             actor_kind="system",
-            expired_delta=SIX,
+            expired_delta=ONE,
         ),
     )
     bucket.expiry_processed_at = datetime.now(timezone.utc)
@@ -694,7 +692,7 @@ def test_hr_reversal_after_expiry_does_not_restore_available_quantity(db):
     )
     approved = _balance(db, employee.job_code)
     assert approved.used_quantity == ONE
-    assert approved.expired_quantity == SIX
+    assert approved.expired_quantity == ONE
     assert approved.available_quantity == ZERO
 
     reverse_approval(
@@ -708,7 +706,7 @@ def test_hr_reversal_after_expiry_does_not_restore_available_quantity(db):
     restored = _bucket(db, employee.job_code)
     assert balance.used_quantity == ZERO
     assert balance.reserved_quantity == ZERO
-    assert balance.expired_quantity == SEVEN
+    assert balance.expired_quantity == Decimal("2.0000")
     assert balance.available_quantity == ZERO
     assert restored.available_quantity == ZERO
     assert sum(

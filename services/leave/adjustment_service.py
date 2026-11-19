@@ -40,7 +40,7 @@ from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 
 _ZERO = Decimal("0.0000")
 _FOUR_PLACES = Decimal("0.0001")
-_TYPES = frozenset({"CL", "SL", "EL"})
+_TYPES = frozenset({"EL"})
 _KEY_PREFIX = "hr-adjustment:"
 
 
@@ -482,7 +482,7 @@ def _credit_date(value: object, leave_year: int) -> date:
 
 def _type_code(value: object) -> str:
     if type(value) is not str or value not in _TYPES:
-        raise AdjustmentError("leave type is not valid")
+        raise AdjustmentError("leave type must be EL")
     return value
 
 

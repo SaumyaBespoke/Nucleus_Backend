@@ -345,7 +345,7 @@ def _hr_routes(code: uuid.UUID) -> tuple[tuple[str, str, dict | None], ...]:
             "/api/1.0/leaves/requests/exceptions",
             {
                 "job_code": target,
-                "type_code": "CL",
+                "type_code": "EL",
                 "start_date": "2026-03-02",
                 "end_date": "2026-03-02",
                 "portion": "full",
@@ -364,7 +364,7 @@ def _hr_routes(code: uuid.UUID) -> tuple[tuple[str, str, dict | None], ...]:
             "/api/1.0/leaves/policy-versions",
             {
                 "effective_from": "2027-01-01",
-                "entitlements": {"CL": "7.0000", "SL": "7.0000", "EL": "16.0000"},
+                "entitlements": {"EL": "24.0000"},
                 "saturday_is_weekend": True,
                 "sunday_is_weekend": True,
             },
@@ -400,7 +400,7 @@ def _hr_routes(code: uuid.UUID) -> tuple[tuple[str, str, dict | None], ...]:
             "/api/1.0/leaves/adjustments",
             {
                 "job_code": target,
-                "type_code": "CL",
+                "type_code": "EL",
                 "leave_year": 2026,
                 "quantity": "1.0000",
                 "reason": "correction",

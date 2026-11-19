@@ -25,7 +25,7 @@ from services.leave.balance_service import BalanceView, list_balances
 import security
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 
-_TYPES = frozenset({"CL", "SL", "EL"})
+_TYPES = frozenset({"EL"})
 _STATUSES = frozenset({"pending", "approved", "rejected", "cancelled"})
 
 
@@ -124,7 +124,7 @@ def balance_report(
 ) -> tuple[BalanceReportRow, ...]:
     """Return balance rows for ``leave_year``.
 
-    ``type_code`` limits the rows to one of CL, SL, or EL. Employees with
+    ``type_code`` limits the rows to EL. Employees with
     no snapshot are omitted.
     """
 
@@ -476,7 +476,7 @@ def _optional_type(value: object) -> str | None:
     if value is None:
         return None
     if type(value) is not str or value not in _TYPES:
-        raise ReportError("type_code must be CL, SL, or EL")
+        raise ReportError("type_code must be EL")
     return value
 
 

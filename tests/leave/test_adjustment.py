@@ -20,7 +20,7 @@ from models.leave_ledger import nc_leave_transaction
 from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
-from services.leave.accrual_service import allocate_upfront
+from services.leave.accrual_service import accrue_month
 from services.leave.adjustment_service import (
     AdjustmentError,
     AdjustmentForbidden,
@@ -113,9 +113,7 @@ def _policy(session) -> nc_leave_policy:
     session.add(policy)
     session.flush()
     specs = (
-        ("CL", SEVEN, "upfront", "year_start", False, None, 1),
-        ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", SIXTEEN, "monthly", "month_end", True, THIRTY, 3),
+        ("EL", Decimal("24.0000"), "monthly", "month_end", True, Decimal("30.0000"), 1),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         session.add(
@@ -159,7 +157,7 @@ def _adjust(session, actor, employee, **overrides):
     values = {
         "actor_user_id": actor.user_id,
         "job_code": employee.job_code,
-        "type_code": "CL",
+        "type_code": "EL",
         "leave_year": YEAR,
         "quantity": ONE_HALF,
         "reason": "verified attendance correction",
@@ -176,7 +174,7 @@ def test_positive_adjustment_posts_bucket_snapshot_and_ledger(db):
     result = _adjust(db, actor, employee)
     assert calls == []
 
-    balance = _balance(db, employee.job_code, "CL")
+    balance = _balance(db, employee.job_code, "EL")
     bucket = db.get(nc_leave_balance_bucket, result.leave_balance_bucket_id)
     ledger = db.get(nc_leave_transaction, result.leave_transaction_id)
     assert result.status == "posted"
@@ -212,7 +210,7 @@ def test_positive_adjustment_posts_bucket_snapshot_and_ledger(db):
 
 def test_negative_adjustment_writes_off_available_quantity(db):
     actor, employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
     bucket = db.scalars(
         select(nc_leave_balance_bucket).where(
             nc_leave_balance_bucket.job_code == employee.job_code
@@ -238,18 +236,18 @@ def test_negative_adjustment_writes_off_available_quantity(db):
     )
 
     db.refresh(bucket)
-    balance = _balance(db, employee.job_code, "CL")
+    balance = _balance(db, employee.job_code, "EL")
     assert first.status == "posted"
     assert second.status == "replayed"
     assert first.leave_transaction_id == second.leave_transaction_id
-    assert bucket.original_quantity == SEVEN
+    assert bucket.original_quantity == Decimal("2.0000")
     assert bucket.written_off_quantity == ONE_HALF
     assert bucket.reserved_quantity == ZERO
     assert bucket.used_quantity == ZERO
-    assert bucket.available_quantity == Decimal("5.5000")
-    assert balance.credited_quantity == SEVEN
+    assert bucket.available_quantity == Decimal("0.5000")
+    assert balance.credited_quantity == Decimal("2.0000")
     assert balance.written_off_quantity == ONE_HALF
-    assert balance.available_quantity == Decimal("5.5000")
+    assert balance.available_quantity == Decimal("0.5000")
     assert (
         db.scalar(
             select(func.count())
@@ -263,11 +261,11 @@ def test_negative_adjustment_writes_off_available_quantity(db):
 
 def test_negative_adjustment_refuses_to_consume_reserved_quantity(db):
     actor, employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
     submit_request(
         db,
         member_id=employee.user_id,
-        type_code="CL",
+        type_code="EL",
         start_date=MONDAY,
         end_date=MONDAY,
         portion="full",
@@ -276,7 +274,7 @@ def test_negative_adjustment_refuses_to_consume_reserved_quantity(db):
     bucket = db.scalars(
         select(nc_leave_balance_bucket).where(
             nc_leave_balance_bucket.job_code == employee.job_code,
-            nc_leave_balance_bucket.source == "upfront",
+            nc_leave_balance_bucket.source == "monthly_accrual",
         )
     ).one()
     before_reserved = bucket.reserved_quantity
@@ -293,21 +291,21 @@ def test_negative_adjustment_refuses_to_consume_reserved_quantity(db):
         )
 
     db.refresh(bucket)
-    balance = _balance(db, employee.job_code, "CL")
+    balance = _balance(db, employee.job_code, "EL")
     assert before_reserved == ONE
     assert bucket.reserved_quantity == ONE
     assert bucket.used_quantity == before_used == ZERO
     assert bucket.written_off_quantity == ZERO
     assert balance.reserved_quantity == ONE
     assert balance.written_off_quantity == ZERO
-    assert balance.available_quantity == SIX
+    assert balance.available_quantity == ONE
     assert _adjustment_count(db, "touches-reserved") == 0
     validate_balance(db, balance)
 
 
 def test_negative_adjustment_cannot_reduce_available_quantity_below_zero(db):
     actor, employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
     bucket = db.scalars(
         select(nc_leave_balance_bucket).where(
             nc_leave_balance_bucket.job_code == employee.job_code
@@ -325,10 +323,10 @@ def test_negative_adjustment_cannot_reduce_available_quantity_below_zero(db):
         )
 
     db.refresh(bucket)
-    balance = _balance(db, employee.job_code, "CL")
+    balance = _balance(db, employee.job_code, "EL")
     assert bucket.written_off_quantity == ZERO
-    assert bucket.available_quantity == SEVEN
-    assert balance.available_quantity == SEVEN
+    assert bucket.available_quantity == Decimal("2.0000")
+    assert balance.available_quantity == Decimal("2.0000")
     assert balance.written_off_quantity == ZERO
     assert _adjustment_count(db, "below-zero") == 0
     validate_balance(db, balance)
@@ -339,7 +337,7 @@ def test_duplicate_positive_token_does_not_double_post(db):
     first = _adjust(db, actor, employee, token="same-credit", quantity=ONE)
     second = _adjust(db, actor, employee, token="same-credit", quantity=ONE)
 
-    balance = _balance(db, employee.job_code, "CL")
+    balance = _balance(db, employee.job_code, "EL")
     assert first.status == "posted"
     assert second.status == "replayed"
     assert first.leave_balance_bucket_id == second.leave_balance_bucket_id
@@ -425,7 +423,7 @@ def test_deactivated_reviewer_cannot_adjust_after_the_lock(postgres_engine):
                 session,
                 actor_user_id=identity["other_id"],
                 job_code=identity["job_code"],
-                type_code="CL",
+                type_code="EL",
                 leave_year=YEAR,
                 quantity=ONE,
                 reason="stale authorization",
@@ -477,7 +475,7 @@ def test_deactivated_reviewer_cannot_adjust_after_the_lock(postgres_engine):
 
 def test_failed_adjustment_leaves_no_partial_records(db):
     actor, employee = _office(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
     bucket = db.scalars(
         select(nc_leave_balance_bucket).where(
             nc_leave_balance_bucket.job_code == employee.job_code
@@ -505,10 +503,10 @@ def test_failed_adjustment_leaves_no_partial_records(db):
         )
 
     db.refresh(bucket)
-    balance = _balance(db, employee.job_code, "CL")
+    balance = _balance(db, employee.job_code, "EL")
     assert bucket.written_off_quantity == ZERO
-    assert balance.credited_quantity == SEVEN
-    assert balance.available_quantity == SEVEN
+    assert balance.credited_quantity == Decimal("2.0000")
+    assert balance.available_quantity == Decimal("2.0000")
     assert (
         db.scalar(
             select(func.count())

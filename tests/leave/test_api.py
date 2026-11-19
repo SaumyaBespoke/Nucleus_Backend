@@ -23,7 +23,7 @@ from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
 from security import create_jwt_token
-from services.leave.accrual_service import allocate_upfront
+from services.leave.accrual_service import accrue_month
 
 _CODES = itertools.count(370000)
 YEAR = 2026
@@ -71,9 +71,7 @@ def policy(db):
     db.add(opened)
     db.flush()
     specs = (
-        ("CL", SEVEN, "upfront", "year_start", False, None, 1),
-        ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", Decimal("16.0000"), "monthly", "month_end", True, Decimal("30.0000"), 3),
+        ("EL", Decimal("24.0000"), "monthly", "month_end", True, Decimal("30.0000"), 1),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         db.add(
@@ -149,7 +147,7 @@ def test_employee_history_is_private_and_quantities_stay_decimal_strings(client,
         "/api/1.0/leaves/requests",
         headers=_auth(owner.user_id),
         json={
-            "type_code": "CL",
+            "type_code": "EL",
             "start_date": MONDAY.isoformat(),
             "end_date": MONDAY.isoformat(),
             "portion": "full",
@@ -158,8 +156,9 @@ def test_employee_history_is_private_and_quantities_stay_decimal_strings(client,
     )
 
     assert balances.status_code == 200
-    assert balances.json()[0]["credited_quantity"] == "7.0000"
-    assert balances.json()[0]["available_quantity"] == "7.0000"
+    assert balances.json()[0]["credited_quantity"] == "2.0000"
+    assert balances.json()[0]["available_quantity"] == "2.0000"
+    assert balances.json()[0]["type_code"] == "EL"
     assert "buckets" not in balances.json()[0]
     assert applied.status_code == 200
     body = applied.json()
@@ -196,7 +195,7 @@ def test_employee_history_is_private_and_quantities_stay_decimal_strings(client,
         headers=_auth(owner.user_id),
         json={
             "job_code": str(owner.job_code),
-            "type_code": "CL",
+            "type_code": "EL",
             "leave_year": YEAR,
             "quantity": "1.0000",
             "reason": "employee",
@@ -209,7 +208,7 @@ def test_employee_history_is_private_and_quantities_stay_decimal_strings(client,
         headers=_auth(reviewer.user_id),
         json={
             "job_code": str(owner.job_code),
-            "type_code": "CL",
+            "type_code": "EL",
             "leave_year": YEAR,
             "quantity": 1.5,
             "reason": "float",
@@ -248,7 +247,7 @@ def test_manager_queue_uses_the_authenticated_approver(client, db, policy):
         "/api/1.0/leaves/requests",
         headers=_auth(employee.user_id),
         json={
-            "type_code": "CL",
+            "type_code": "EL",
             "start_date": MONDAY.isoformat(),
             "end_date": MONDAY.isoformat(),
             "portion": "first_half",
@@ -340,7 +339,7 @@ def test_hr_dates_nulls_and_adjustment_replay(client, db, policy):
     token = f"token-{next(_CODES)}"
     payload = {
         "job_code": str(employee.job_code),
-        "type_code": "CL",
+        "type_code": "EL",
         "leave_year": YEAR,
         "quantity": "1.0000",
         "reason": "correction",
@@ -362,7 +361,7 @@ def test_hr_dates_nulls_and_adjustment_replay(client, db, policy):
         headers=_auth(reviewer.user_id),
         json={
             "job_code": str(employee.job_code),
-            "type_code": "CL",
+            "type_code": "EL",
             "leave_year": YEAR,
             "quantity": "1.0000",
             "reason": "missing date",
@@ -492,7 +491,7 @@ def _auth(user_id: uuid.UUID) -> dict[str, str]:
 
 def _credit(session, employee: nc_EmployeeDetails) -> None:
     employee.date_of_joining = JOINED
-    allocate_upfront(session, employee.job_code, YEAR, "CL")
+    accrue_month(session, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
 
 
 def _employee(session) -> tuple[nc_EmployeeDetails, nc_user]:

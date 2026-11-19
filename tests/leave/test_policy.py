@@ -25,7 +25,7 @@ from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_ty
 from models.leave_request import nc_leave_request
 from models.user import nc_user
 from schemas.leave_hr import PolicyPatchBody
-from services.leave.accrual_service import allocate_upfront
+from services.leave.accrual_service import accrue_month
 from services.leave.identity import EmployeeNotFound
 from services.leave.policy_service import (
     PolicyConflict,
@@ -129,9 +129,7 @@ def _policy(session, actor: nc_user | None = None) -> nc_leave_policy:
     session.add(policy)
     session.flush()
     specs = (
-        ("CL", SEVEN, "upfront", "year_start", False, None, 1),
-        ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", SIXTEEN, "monthly", "month_end", True, THIRTY, 3),
+        ("EL", Decimal("24.0000"), "monthly", "month_end", True, Decimal("30.0000"), 1),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         session.add(
@@ -154,8 +152,8 @@ def _policy(session, actor: nc_user | None = None) -> nc_leave_policy:
     return policy
 
 
-def _entitlements(el: Decimal = SIXTEEN) -> dict[str, Decimal]:
-    return {"CL": SEVEN, "SL": SEVEN, "EL": el}
+def _entitlements() -> dict[str, Decimal]:
+    return {"EL": Decimal("24.0000")}
 
 
 def test_only_hr_admin_can_read_policy(db):
@@ -179,15 +177,24 @@ def test_current_policy_can_be_read_and_the_next_january_opens(db):
     opened_view = get_current_policy(db, actor_user_id=actor.user_id)
     assert opened_view.leave_policy_id == current.leave_policy_id
     assert opened_view.effective_to is None
-    assert {item.type_code: item.annual_entitlement for item in opened_view.types}[
-        "EL"
-    ] == SIXTEEN
+    assert {item.type_code: item.annual_entitlement for item in opened_view.types} == {
+        "EL": Decimal("24.0000")
+    }
+    with pytest.raises(PolicyError, match="24.0000"):
+        open_next_policy(
+            db,
+            actor_user_id=actor.user_id,
+            effective_from=NEXT,
+            entitlements={"EL": EIGHTEEN},
+            saturday_is_weekend=True,
+            sunday_is_weekend=True,
+        )
 
     opened = open_next_policy(
         db,
         actor_user_id=actor.user_id,
         effective_from=NEXT,
-        entitlements=_entitlements(EIGHTEEN),
+        entitlements=_entitlements(),
         saturday_is_weekend=True,
         sunday_is_weekend=True,
     )
@@ -208,9 +215,9 @@ def test_current_policy_can_be_read_and_the_next_january_opens(db):
             nc_leave_type.type_code == "EL",
         )
     ).one()
-    assert old_el.annual_entitlement == SIXTEEN
+    assert old_el.annual_entitlement == Decimal("24.0000")
     assert {item.type_code: item.annual_entitlement for item in opened.types}["EL"] == (
-        EIGHTEEN
+        Decimal("24.0000")
     )
 
 
@@ -286,7 +293,7 @@ def test_operational_patch_cannot_change_el_entitlement(db):
             nc_leave_type.type_code == "EL",
         )
     ).one()
-    assert el.annual_entitlement == SIXTEEN
+    assert el.annual_entitlement == Decimal("24.0000")
     assert current.saturday_is_weekend is True
     assert current.sunday_is_weekend is True
     assert current.retroactive_window_days == 7
@@ -297,7 +304,7 @@ def test_operational_patch_cannot_change_el_entitlement(db):
     assert patched.outbox_backoff_seconds == 15
     assert patched.types
     assert {item.annual_entitlement for item in patched.types if item.type_code == "EL"} == {
-        SIXTEEN
+        Decimal("24.0000")
     }
 
 
@@ -353,11 +360,11 @@ def test_existing_request_keeps_its_policy_when_the_next_version_opens(db):
     actor = _reviewer(db)
     current = _policy(db, actor)
     employee = _employee(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
     submitted = submit_request(
         db,
         member_id=employee.user_id,
-        type_code="CL",
+        type_code="EL",
         start_date=MONDAY,
         end_date=MONDAY,
         portion="full",
@@ -381,7 +388,7 @@ def test_existing_request_keeps_its_policy_when_the_next_version_opens(db):
         db,
         actor_user_id=actor.user_id,
         effective_from=NEXT,
-        entitlements=_entitlements(EIGHTEEN),
+        entitlements=_entitlements(),
         saturday_is_weekend=True,
         sunday_is_weekend=True,
     )
@@ -406,7 +413,7 @@ def test_existing_request_keeps_its_policy_when_the_next_version_opens(db):
         == movements
     )
     stored_type = db.get(nc_leave_type, type_id)
-    assert stored_type.annual_entitlement == SEVEN
+    assert stored_type.annual_entitlement == Decimal("24.0000")
     assert stored_type.leave_policy_id == current.leave_policy_id
 
 
@@ -415,7 +422,7 @@ def test_reviewer_sets_joining_and_employment_dates_without_clearing_omitted_fie
     _policy(db, actor)
     employee = _employee(db)
     manager = _user(db)
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
     credited = db.scalars(
         select(nc_leave_balance.credited_quantity).where(
             nc_leave_balance.job_code == employee.job_code

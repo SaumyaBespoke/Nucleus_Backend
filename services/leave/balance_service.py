@@ -42,7 +42,7 @@ from models.leave_request import nc_leave_request, nc_leave_request_day
 from services.leave.ledger import ZERO, LedgerPost, post_transaction
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR, SESSION_QUANTITY
 
-_TYPE_CODES = frozenset({"CL", "SL", "EL"})
+_TYPE_CODES = frozenset({"EL"})
 _ACCRUAL_SOURCES = frozenset({"upfront", "monthly_accrual"})
 _COMPONENTS = (
     "reserved_quantity",
@@ -870,7 +870,7 @@ def _require_year(leave_year: int) -> None:
 
 def _require_type_code(type_code: str) -> None:
     if type_code not in _TYPE_CODES:
-        raise BalanceError("leave type is not valid")
+        raise BalanceError("leave type must be EL")
 
 
 def _postgresql(session: Session) -> bool:

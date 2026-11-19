@@ -43,7 +43,7 @@ from services.leave.ledger import LedgerPost, post_transaction
 from services.leave.quantities import MAX_LEAVE_YEAR, MIN_LEAVE_YEAR
 
 _ZERO = Decimal("0.0000")
-_TYPES = frozenset({"CL", "SL", "EL"})
+_TYPES = frozenset({"EL"})
 
 
 class YearEndError(ValueError):
@@ -506,7 +506,7 @@ def _carry_in_key(bucket: nc_leave_balance_bucket, to_year: int) -> str:
 
 def _type_code(value: object) -> str:
     if type(value) is not str or value not in _TYPES:
-        raise YearEndError("leave type is not valid")
+        raise YearEndError("leave type must be EL")
     return value
 
 

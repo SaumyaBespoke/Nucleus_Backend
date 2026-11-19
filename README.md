@@ -113,3 +113,19 @@ docker compose -f compose.dev.yml up -d
 ```
 
 The reset leaves an empty database. Apply migrations before starting the API. Startup will not create the tables.
+
+## Leave operations
+
+Leave is part of this API. The supported category is earned leave: 24 days a year, credited as 2 days after each month ends. Casual leave and sick leave are not accepted. Version 1 is effective on 1 January 2026.
+
+The API does not accrue leave, send email, or apply migrations when it starts. After `alembic upgrade head`, schedule `python -m workers.leave_monthly_accrual` once a month with `DATABASE_URL` set. A late or missed run credits each missing month back to January 2026 and does not credit a month twice. Architecture, authorization, the remaining operator commands, and the decisions still awaiting confirmation are in `LEAVE_MANAGEMENT_PROJECT_ROADMAP.md`.
+
+## Tests
+
+Leave tests use `TEST_DATABASE_URL` and refuse to run unless that URL names `nucleus_alembic_scratch`. They do not use `DATABASE_URL`.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/leave --ignore=tests/leave/test_migration.py -q --tb=line
+```
+
+`tests/leave/test_migration.py` creates and drops the disposable database `nucleus_phase13_migration`. Run it only when that disposable database is acceptable. It does not open `nucleus`.

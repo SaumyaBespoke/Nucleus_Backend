@@ -17,7 +17,7 @@ from models.employeeDetails import nc_EmployeeDetails
 from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.user import nc_user
-from services.leave.accrual_service import allocate_upfront
+from services.leave.accrual_service import accrue_month
 from services.leave.decision_service import DecisionError, decide, list_approvals
 from services.leave.identity import EmployeeNotFound
 from services.leave.request_service import (
@@ -67,9 +67,7 @@ def open_policy(db):
     db.add(policy)
     db.flush()
     specs = (
-        ("CL", SEVEN, "upfront", "year_start", False, None, 1),
-        ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", Decimal("16.0000"), "monthly", "month_end", True, Decimal("30.0000"), 3),
+        ("EL", Decimal("24.0000"), "monthly", "month_end", True, Decimal("30.0000"), 1),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         db.add(
@@ -300,7 +298,7 @@ def _submit(session, employee, day: date, portion: str):
     return submit_request(
         session,
         member_id=employee.user_id,
-        type_code="CL",
+        type_code="EL",
         start_date=day,
         end_date=day,
         portion=portion,
@@ -310,7 +308,7 @@ def _submit(session, employee, day: date, portion: str):
 
 def _credit(session, employee: nc_EmployeeDetails) -> None:
     employee.date_of_joining = date(YEAR, 1, 1)
-    allocate_upfront(session, employee.job_code, YEAR, "CL")
+    accrue_month(session, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
 
 
 def _employee(session) -> tuple[nc_EmployeeDetails, nc_user]:

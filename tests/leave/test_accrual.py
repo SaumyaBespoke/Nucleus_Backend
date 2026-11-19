@@ -31,13 +31,12 @@ from services.leave.commands import execute_command, run_accrue, run_upfront
 from services.leave.quantities import (
     earned_leave_credit,
     earned_leave_cumulative,
-    prorate_upfront,
 )
 
 _CODES = itertools.count(120000)
 ZERO = Decimal("0.0000")
-SEVEN = Decimal("7.0000")
-SIXTEEN = Decimal("16.0000")
+TWO = Decimal("2.0000")
+TWENTY_FOUR = Decimal("24.0000")
 YEAR = 2026
 
 
@@ -96,9 +95,7 @@ def _policy(session, year: int = YEAR) -> nc_leave_policy:
     session.add(policy)
     session.flush()
     specs = (
-        ("CL", SEVEN, "upfront", "year_start", False, None, 1),
-        ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", SIXTEEN, "monthly", "month_end", True, Decimal("30.0000"), 3),
+        ("EL", TWENTY_FOUR, "monthly", "month_end", True, Decimal("30.0000"), 1),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         session.add(
@@ -165,110 +162,40 @@ def _balance(session, job_code, type_code: str) -> nc_leave_balance:
     ).one()
 
 
-def test_january_and_december_upfront_proration(db):
-    _policy(db)
-    january = _employee(db)
-    december = _employee(db)
-    _join(january, date(YEAR, 1, 31))
-    _join(december, date(YEAR, 12, 15))
-
-    january_cl = allocate_upfront(db, january.job_code, YEAR, "CL")
-    january_sl = allocate_upfront(db, january.job_code, YEAR, "SL")
-    december_cl = allocate_upfront(db, december.job_code, YEAR, "CL")
-    december_sl = allocate_upfront(db, december.job_code, YEAR, "SL")
-
-    assert january_cl.quantity == SEVEN
-    assert january_sl.quantity == SEVEN
-    assert december_cl.quantity == prorate_upfront(SEVEN, date(YEAR, 12, 15), YEAR)
-    assert december_sl.quantity == december_cl.quantity
-    assert december_cl.quantity == Decimal("0.5833")
-    assert december_cl.quantity != SEVEN
-
-
-def test_upfront_posts_bucket_ledger_and_outbox(db):
-    _policy(db)
-    employee = _employee(db)
-    _join(employee, date(YEAR, 3, 15))
-
-    posted = allocate_upfront(db, employee.job_code, YEAR, "CL")
-
-    buckets = _buckets(db, employee.job_code, "CL")
-    transactions = _transactions(db, employee.job_code)
-    events = _outbox_rows(db, employee.job_code)
-    balance = _balance(db, employee.job_code, "CL")
-    validate_balance(db, balance)
-    assert posted.status == "posted"
-    assert len(buckets) == 1
-    assert buckets[0].source == "upfront"
-    assert buckets[0].credit_date == date(YEAR, 1, 1)
-    assert buckets[0].accrual_period == date(YEAR, 1, 1)
-    assert buckets[0].original_quantity == prorate_upfront(SEVEN, date(YEAR, 3, 15), YEAR)
-    assert buckets[0].idempotency_key == f"upfront:{employee.job_code}:CL:{YEAR}"
-    assert len(transactions) == 1
-    assert transactions[0].entry_type == "upfront_credit"
-    assert transactions[0].credited_delta == buckets[0].original_quantity
-    assert transactions[0].actor_kind == "system"
-    assert transactions[0].actor_user_id is None
-    assert transactions[0].idempotency_key == buckets[0].idempotency_key
-    assert len(events) == 1
-    assert events[0].event_type == "leave_accrued"
-    assert events[0].status == "pending"
-    assert events[0].idempotency_key == (
-        f"leave_accrued:{employee.job_code}:CL:{date(YEAR, 1, 1).isoformat()}"
-    )
-    assert type(balance.credited_quantity) is Decimal
-    assert balance.credited_quantity == buckets[0].original_quantity
-    assert balance.available_quantity == buckets[0].original_quantity
-
-
-def test_second_upfront_command_does_not_duplicate(db):
+def test_casual_and_sick_leave_are_not_allocated(db):
     _policy(db)
     employee = _employee(db)
     _join(employee, date(YEAR, 1, 1))
-    calls = []
-    commit = db.commit
 
-    def _commit(*args, **kwargs):
-        calls.append("commit")
-        return commit(*args, **kwargs)
+    for type_code in ("CL", "SL", "EL"):
+        with pytest.raises(AccrualError, match="casual and sick leave are not available"):
+            allocate_upfront(db, employee.job_code, YEAR, type_code)
 
-    db.commit = _commit
-    try:
-        first = run_upfront(db, YEAR)
-        second = run_upfront(db, YEAR)
-    finally:
-        db.commit = commit
-
-    buckets = _buckets(db, employee.job_code)
-    balance = _balance(db, employee.job_code, "CL")
-    own_first = [item for item in first if item.job_code == employee.job_code]
-    own_second = [item for item in second if item.job_code == employee.job_code]
-    assert calls == []
-    assert [item.status for item in own_first] == ["posted", "posted"]
-    assert [item.status for item in own_second] == ["replayed", "replayed"]
-    assert len(buckets) == 2
-    assert len(_transactions(db, employee.job_code)) == 2
-    assert len(_outbox_rows(db, employee.job_code)) == 2
-    assert balance.credited_quantity == SEVEN
-    validate_balance(db, balance)
+    assert _buckets(db, employee.job_code) == []
+    assert _transactions(db, employee.job_code) == []
+    assert _outbox_rows(db, employee.job_code) == []
 
 
-def test_upfront_is_not_reduced_when_the_employee_leaves(db):
+def test_upfront_command_posts_nothing(db):
     _policy(db)
     employee = _employee(db)
-    _join(employee, date(YEAR, 1, 1), date(YEAR, 3, 15))
+    _join(employee, date(YEAR, 1, 1))
 
-    posted = allocate_upfront(db, employee.job_code, YEAR, "SL")
+    first = run_upfront(db, YEAR)
+    second = run_upfront(db, YEAR)
 
-    assert posted.quantity == SEVEN
-    assert _balance(db, employee.job_code, "SL").credited_quantity == SEVEN
+    assert first == ()
+    assert second == ()
+    assert _buckets(db, employee.job_code) == []
+    assert _transactions(db, employee.job_code) == []
 
 
 def test_null_joining_date_skips_allocation(db):
     _policy(db)
     employee = _employee(db)
 
-    upfront = allocate_upfront(db, employee.job_code, YEAR, "CL")
+    with pytest.raises(AccrualError, match="casual and sick leave are not available"):
+        allocate_upfront(db, employee.job_code, YEAR, "CL")
     accrued = accrue_month(
         db,
         employee.job_code,
@@ -276,8 +203,6 @@ def test_null_joining_date_skips_allocation(db):
         as_of=_month_end(YEAR, 1),
     )
 
-    assert upfront.status == "skipped"
-    assert upfront.reason == "date_of_joining is null"
     assert accrued.status == "skipped"
     assert accrued.reason == "date_of_joining is null"
     assert _buckets(db, employee.job_code) == []
@@ -285,7 +210,7 @@ def test_null_joining_date_skips_allocation(db):
     assert _outbox_rows(db, employee.job_code) == []
 
 
-def test_monthly_accrual_totals_sixteen(db):
+def test_monthly_accrual_totals_twenty_four(db):
     _policy(db)
     employee = _employee(db)
     _join(employee, date(YEAR, 1, 1))
@@ -300,8 +225,8 @@ def test_monthly_accrual_totals_sixteen(db):
     balance = _balance(db, employee.job_code, "EL")
     validate_balance(db, balance)
     assert quantities == [earned_leave_credit(month) for month in range(1, 13)]
-    assert sum(quantities, ZERO) == SIXTEEN
-    assert balance.credited_quantity == SIXTEEN
+    assert sum(quantities, ZERO) == TWENTY_FOUR
+    assert balance.credited_quantity == TWENTY_FOUR
     assert len(_buckets(db, employee.job_code, "EL")) == 12
     january = next(
         bucket
@@ -310,7 +235,7 @@ def test_monthly_accrual_totals_sixteen(db):
     )
     assert january.source == "monthly_accrual"
     assert january.credit_date == _month_end(YEAR, 1)
-    assert january.original_quantity == Decimal("1.3333")
+    assert january.original_quantity == TWO
     assert _transactions(db, employee.job_code)[0].entry_type == "monthly_accrual"
 
 
@@ -332,9 +257,9 @@ def test_march_joiner_accrues_from_march_through_december(db):
     assert [item.accrual_period.month for item in skipped] == [1, 2]
     assert skipped[0].reason == "joined after the accrual period"
     assert posted[0].accrual_period == _month_end(YEAR, 3)
-    assert posted[0].quantity == Decimal("1.3333")
-    assert sum((item.quantity for item in posted), ZERO) == SIXTEEN - earned_leave_cumulative(2)
-    assert balance.credited_quantity == Decimal("13.3333")
+    assert posted[0].quantity == TWO
+    assert sum((item.quantity for item in posted), ZERO) == TWENTY_FOUR - earned_leave_cumulative(2)
+    assert balance.credited_quantity == Decimal("20.0000")
     assert len(_buckets(db, employee.job_code, "EL")) == 10
 
 
@@ -401,7 +326,7 @@ def test_second_monthly_accrual_does_not_duplicate(db):
     own_second = next(item for item in second if item.job_code == employee.job_code)
 
     assert own_first.status == "posted"
-    assert own_first.quantity == Decimal("1.3334")
+    assert own_first.quantity == TWO
     assert own_second.status == "replayed"
     assert own_second.quantity == own_first.quantity
     assert len(_buckets(db, employee.job_code, "EL")) == 1
@@ -423,8 +348,9 @@ def test_unique_conflict_during_insert_is_replayed(db, monkeypatch):
     _policy(db)
     employee = _employee(db)
     _join(employee, date(YEAR, 1, 1))
-    first = allocate_upfront(db, employee.job_code, YEAR, "CL")
-    credited = _balance(db, employee.job_code, "CL").credited_quantity
+    period = _month_end(YEAR, 1)
+    first = accrue_month(db, employee.job_code, period, as_of=period)
+    credited = _balance(db, employee.job_code, "EL").credited_quantity
     real_lookup = accrual_service._bucket_by_key
     hidden = {"used": False}
 
@@ -438,17 +364,17 @@ def test_unique_conflict_during_insert_is_replayed(db, monkeypatch):
         accrual_service, "_bucket_by_key", _hide_the_existing_bucket_once
     )
 
-    second = allocate_upfront(db, employee.job_code, YEAR, "CL")
+    second = accrue_month(db, employee.job_code, period, as_of=period)
 
     assert first.status == "posted"
     assert second.status == "replayed"
     assert second.leave_balance_bucket_id == first.leave_balance_bucket_id
     assert second.quantity == first.quantity
-    assert len(_buckets(db, employee.job_code, "CL")) == 1
+    assert len(_buckets(db, employee.job_code, "EL")) == 1
     assert len(_transactions(db, employee.job_code)) == 1
     assert len(_outbox_rows(db, employee.job_code)) == 1
-    assert _balance(db, employee.job_code, "CL").credited_quantity == credited
-    validate_balance(db, _balance(db, employee.job_code, "CL"))
+    assert _balance(db, employee.job_code, "EL").credited_quantity == credited
+    validate_balance(db, _balance(db, employee.job_code, "EL"))
 
 
 def test_rollback_leaves_no_accrual(db):
@@ -458,7 +384,6 @@ def test_rollback_leaves_no_accrual(db):
 
     with pytest.raises(RuntimeError, match="stop"):
         with db.begin_nested():
-            allocate_upfront(db, employee.job_code, YEAR, "CL")
             accrue_month(
                 db,
                 employee.job_code,

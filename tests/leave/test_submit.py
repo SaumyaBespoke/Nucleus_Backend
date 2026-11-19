@@ -27,7 +27,7 @@ from models.leave_request import (
     nc_leave_request_day,
 )
 from models.user import nc_user
-from services.leave.accrual_service import accrue_month, allocate_upfront
+from services.leave.accrual_service import accrue_month
 from services.leave.balance_service import reserve_request
 from services.leave.request_service import (
     RequestConflict,
@@ -51,9 +51,9 @@ NEXT_MONDAY = date(2026, 3, 9)
 HOLIDAY = date(2026, 3, 10)
 JANUARY_DAY = date(2026, 1, 15)
 FEBRUARY_DAY = date(2026, 2, 2)
-EARLY = date(2026, 1, 5)
-WITHIN_SEVEN = date(2026, 1, 12)
-OUTSIDE_SEVEN = date(2026, 1, 13)
+EARLY = date(2026, 2, 2)
+WITHIN_SEVEN = date(2026, 2, 9)
+OUTSIDE_SEVEN = date(2026, 2, 10)
 DECEMBER_DAY = date(2026, 12, 15)
 
 
@@ -124,9 +124,7 @@ def _policy(session) -> nc_leave_policy:
     session.add(policy)
     session.flush()
     specs = (
-        ("CL", SEVEN, "upfront", "year_start", False, None, 1),
-        ("SL", SEVEN, "upfront", "year_start", False, None, 2),
-        ("EL", SIXTEEN, "monthly", "month_end", True, Decimal("30.0000"), 3),
+        ("EL", Decimal("24.0000"), "monthly", "month_end", True, Decimal("30.0000"), 1),
     )
     for code, entitlement, method, timing, carry, cap, sort_order in specs:
         session.add(
@@ -160,7 +158,7 @@ def _type(session, policy: nc_leave_policy, type_code: str) -> nc_leave_type:
 
 def _credit_cl(session, employee: nc_EmployeeDetails) -> None:
     employee.date_of_joining = date(YEAR, 1, 1)
-    allocate_upfront(session, employee.job_code, YEAR, "CL")
+    accrue_month(session, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
 
 
 def _reviewer(session, *, active: bool) -> nc_user:
@@ -261,7 +259,7 @@ def _balance(session, job_code, type_code: str) -> nc_leave_balance:
 def _submit(session, employee, **overrides):
     values = {
         "member_id": employee.user_id,
-        "type_code": "CL",
+        "type_code": "EL",
         "start_date": MONDAY,
         "end_date": MONDAY,
         "portion": "full",
@@ -346,7 +344,7 @@ def test_full_day_submission_reserves_and_records_outbox(db):
     assert stored.leave_policy_id is not None
     assert stored.retroactive_window_days == 7
     assert stored.is_retroactive is False
-    balance = _balance(db, employee.job_code, "CL")
+    balance = _balance(db, employee.job_code, "EL")
     assert balance.reserved_quantity == ONE
     assert balance.used_quantity == ZERO
     assert len(_allocations(db, employee.job_code)) == 2
@@ -378,7 +376,7 @@ def test_half_day_reserves_only_the_selected_session(db):
     assert result.total_quantity == HALF
     assert [item.session for item in result.sessions] == ["first_half"]
     assert [day.session for day in _days(db, employee.job_code)] == ["first_half"]
-    balance = _balance(db, employee.job_code, "CL")
+    balance = _balance(db, employee.job_code, "EL")
     assert balance.reserved_quantity == HALF
     assert balance.used_quantity == ZERO
     assert len(_allocations(db, employee.job_code)) == 1
@@ -412,7 +410,7 @@ def test_pending_overlap_rejects_and_rolls_back(db):
         len(_reservations(db, employee.job_code)),
         len(_submitted_events(db, employee.job_code)),
     )
-    assert _balance(db, employee.job_code, "CL").reserved_quantity == HALF
+    assert _balance(db, employee.job_code, "EL").reserved_quantity == HALF
     assert db.get(nc_leave_request, first.leave_request_code).status == "pending"
 
 
@@ -425,7 +423,7 @@ def test_approved_overlap_is_rejected(db):
         db,
         employee,
         policy,
-        _type(db, policy, "CL"),
+        _type(db, policy, "EL"),
         MONDAY,
         status="approved",
         blocks=True,
@@ -439,7 +437,7 @@ def test_approved_overlap_is_rejected(db):
     assert _allocations(db, employee.job_code) == []
     assert _reservations(db, employee.job_code) == []
     assert _submitted_events(db, employee.job_code) == []
-    assert _balance(db, employee.job_code, "CL").reserved_quantity == ZERO
+    assert _balance(db, employee.job_code, "EL").reserved_quantity == ZERO
 
 
 def test_rejected_and_cancelled_do_not_block(db):
@@ -447,7 +445,7 @@ def test_rejected_and_cancelled_do_not_block(db):
     employee = _employee(db)
     _reviewer(db, active=True)
     _credit_cl(db, employee)
-    leave_type = _type(db, policy, "CL")
+    leave_type = _type(db, policy, "EL")
     rejected = _occupy(
         db,
         employee,
@@ -483,7 +481,7 @@ def test_rejected_and_cancelled_do_not_block(db):
         day.leave_request_code == cancelled.leave_request_code and day.blocks_calendar is False
         for day in stored_days
     )
-    assert _balance(db, employee.job_code, "CL").reserved_quantity == ONE
+    assert _balance(db, employee.job_code, "EL").reserved_quantity == ONE
 
 
 def test_cross_year_request_is_rejected(db):
@@ -538,7 +536,7 @@ def test_retroactive_within_seven_days_requires_reason_and_is_accepted(db):
     assert result.is_hr_exception is False
     assert stored.retroactive_window_days == 7
     assert stored.reason == "medical appointment"
-    assert _balance(db, employee.job_code, "CL").reserved_quantity == ONE
+    assert _balance(db, employee.job_code, "EL").reserved_quantity == ONE
 
 
 def test_retroactive_outside_window_requires_hr_exception(db):
@@ -566,7 +564,7 @@ def test_retroactive_outside_window_requires_hr_exception(db):
             db,
             reviewer_user_id=reviewer.user_id,
             job_code=employee.job_code,
-            type_code="CL",
+            type_code="EL",
             start_date=EARLY,
             end_date=EARLY,
             portion="full",
@@ -584,7 +582,7 @@ def test_retroactive_outside_window_requires_hr_exception(db):
             db,
             reviewer_user_id=reviewer.user_id,
             job_code=employee.job_code,
-            type_code="CL",
+            type_code="EL",
             start_date=EARLY,
             end_date=EARLY,
             portion="full",
@@ -598,7 +596,7 @@ def test_retroactive_outside_window_requires_hr_exception(db):
         db,
         reviewer_user_id=reviewer.user_id,
         job_code=employee.job_code,
-        type_code="CL",
+        type_code="EL",
         start_date=EARLY,
         end_date=EARLY,
         portion="full",
@@ -613,8 +611,8 @@ def test_retroactive_outside_window_requires_hr_exception(db):
     assert stored.hr_exception_by == reviewer.user_id
     assert stored.hr_exception_reason == "records were late"
     assert stored.submitted_by_user_id == reviewer.user_id
-    assert _balance(db, employee.job_code, "CL").reserved_quantity == ONE
-    assert _balance(db, employee.job_code, "CL").used_quantity == ZERO
+    assert _balance(db, employee.job_code, "EL").reserved_quantity == ONE
+    assert _balance(db, employee.job_code, "EL").used_quantity == ZERO
     actions = _actions(db, employee.job_code)
     assert len(actions) == 1
     assert actions[0].actor_kind == "hr"
@@ -665,22 +663,35 @@ def test_earned_leave_before_credit_date_is_rejected(db):
     assert bucket.reserved_quantity == ONE
 
 
+def test_casual_and_sick_requests_are_rejected(db):
+    _policy(db)
+    employee = _employee(db)
+    _credit_cl(db, employee)
+
+    for type_code in ("CL", "SL"):
+        with pytest.raises(RequestError, match="leave type must be EL"):
+            _submit(db, employee, type_code=type_code)
+
+    assert _requests(db, employee.job_code) == []
+    assert _balance(db, employee.job_code, "EL").reserved_quantity == ZERO
+
+
 def test_insufficient_balance_leaves_no_request(db):
     _policy(db)
     employee = _employee(db)
     _reviewer(db, active=True)
-    employee.date_of_joining = DECEMBER_DAY
-    allocate_upfront(db, employee.job_code, YEAR, "CL")
-    balance = _balance(db, employee.job_code, "CL")
-    assert balance.credited_quantity < ONE
+    employee.date_of_joining = date(YEAR, 1, 1)
+    accrue_month(db, employee.job_code, date(YEAR, 1, 31), as_of=date(YEAR, 1, 31))
+    balance = _balance(db, employee.job_code, "EL")
+    assert balance.credited_quantity == Decimal("2.0000")
 
     with pytest.raises(RequestConflict) as caught:
         _submit(
             db,
             employee,
-            start_date=DECEMBER_DAY,
-            end_date=DECEMBER_DAY,
-            submitted_at=_at(DECEMBER_DAY),
+            start_date=MONDAY,
+            end_date=date(YEAR, 3, 4),
+            submitted_at=_at(MONDAY),
         )
 
     assert caught.value.status_code == 409
@@ -691,7 +702,7 @@ def test_insufficient_balance_leaves_no_request(db):
     assert _actions(db, employee.job_code) == []
     assert _reservations(db, employee.job_code) == []
     assert _submitted_events(db, employee.job_code) == []
-    refreshed = _balance(db, employee.job_code, "CL")
+    refreshed = _balance(db, employee.job_code, "EL")
     assert refreshed.reserved_quantity == ZERO
     assert refreshed.used_quantity == ZERO
 
@@ -767,7 +778,7 @@ def test_submission_succeeds_without_manager_or_active_reviewer(db):
     assert result.status == "pending"
     assert result.routed_to == "hr"
     assert result.assigned_approver_user_id is None
-    balance = _balance(db, employee.job_code, "CL")
+    balance = _balance(db, employee.job_code, "EL")
     assert balance.reserved_quantity == result.total_quantity
     assert balance.used_quantity == ZERO
     events = _submitted_events(db, employee.job_code)
@@ -789,7 +800,7 @@ def test_replay_does_not_duplicate_reservations(db):
     reservation_ids = {
         row.leave_transaction_id for row in _reservations(db, employee.job_code)
     }
-    reserved = _balance(db, employee.job_code, "CL").reserved_quantity
+    reserved = _balance(db, employee.job_code, "EL").reserved_quantity
 
     replayed = reserve_request(
         db,
@@ -802,7 +813,7 @@ def test_replay_does_not_duplicate_reservations(db):
     assert {
         row.leave_transaction_id for row in _reservations(db, employee.job_code)
     } == reservation_ids
-    assert _balance(db, employee.job_code, "CL").reserved_quantity == reserved
+    assert _balance(db, employee.job_code, "EL").reserved_quantity == reserved
 
     with pytest.raises(RequestConflict):
         _submit(db, employee, portion="first_half")
@@ -814,7 +825,7 @@ def test_replay_does_not_duplicate_reservations(db):
         row.leave_transaction_id for row in _reservations(db, employee.job_code)
     } == reservation_ids
     assert len(_submitted_events(db, employee.job_code)) == 1
-    assert _balance(db, employee.job_code, "CL").reserved_quantity == reserved
+    assert _balance(db, employee.job_code, "EL").reserved_quantity == reserved
 
 
 def test_weekends_and_current_holidays_are_excluded(db):
@@ -1120,7 +1131,7 @@ def test_deactivated_reviewer_cannot_submit_an_exception_after_the_lock(postgres
                 session,
                 reviewer_user_id=identity["other_id"],
                 job_code=identity["job_code"],
-                type_code="CL",
+                type_code="EL",
                 start_date=EARLY,
                 end_date=EARLY,
                 portion="full",
