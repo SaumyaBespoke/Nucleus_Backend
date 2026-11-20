@@ -20,7 +20,12 @@ import models.project  # noqa: F401
 import models.client  # noqa: F401
 import models.jobDetails  # noqa: F401
 import models.leaves  # noqa: F401
-import models.payslip  # noqa: F401
+import models.payroll.audit  # noqa: F401
+import models.payroll.notifications  # noqa: F401
+import models.payroll.payslip_lines  # noqa: F401
+import models.payroll.payslips  # noqa: F401
+import models.payroll.runs  # noqa: F401
+import models.payroll.tax  # noqa: F401
 
 # Employee Details module models
 import models.emergencyContact  # noqa: F401

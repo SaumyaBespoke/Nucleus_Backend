@@ -1,4 +1,4 @@
-{# 
+{#
   Payslip template (dummy fields).
 
   Supported template variables:
@@ -7,6 +7,7 @@
   - period: { label, start_date, end_date, paid_days, lop_days, payment_date }
   - earnings_rows: [{ label, amount_formatted }]
   - deductions_rows: [{ label, amount_formatted }]
+  - employer_contributions_rows: [{ label, amount_formatted }]
   - totals: { gross_formatted, deductions_formatted, net_formatted, net_in_words }
   - meta: { generated_at }
 #}
@@ -150,6 +151,29 @@
           <div class="netAmount mono">{{ totals.net_formatted }}</div>
         </div>
       </section>
+
+      {% if employer_contributions_rows %}
+      <section class="panel">
+        <div class="sectionTitle">Employer Contributions</div>
+        <table class="moneyTable">
+          <thead>
+            <tr>
+              <th>Description</th>
+              <th class="amount">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in employer_contributions_rows %}
+              <tr>
+                <td>{{ row.label }}</td>
+                <td class="amount mono">{{ row.amount_formatted }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <div class="muted">Employer contributions are not deducted from your net pay.</div>
+      </section>
+      {% endif %}
 
       <section class="panel grid2 smallPrint">
         <div>

@@ -54,3 +54,8 @@ httpx==0.28.1
 PyPDF2==3.0.1
 google-api-python-client==2.202.0
 google-auth==2.62.2
+
+# Payslip PDF rendering and the conversational payslip assistant.
+# requests stays unpinned: google-api-core already requires requests>=2.33.
+jinja2==3.1.6
+playwright==1.58.0

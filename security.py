@@ -11,15 +11,19 @@ from sqlalchemy.orm import Session
 from database import JWT_ALGORITHM, JWT_EXP_MINUTES, JWT_SECRET, get_db
 
 # Central access levels. Login labels for 1, 2, and 3 stay the existing
-# strings. 5 is HR Admin. Any other integer is unsupported and is not admin.
+# strings. 4 is Payroll Admin. 5 is HR Admin. Any other integer is
+# unsupported and is not an administrator.
 EMPLOYEE = 1
 RECRUITER = 2
 ORGANIZATION_ADMIN = 3
+PAYROLL_ADMIN = 4
+PAYROLL_ADMIN_ACCESS_LEVEL = PAYROLL_ADMIN
 HR_ADMIN = 5
 ACCESS_ROLES = {
     EMPLOYEE: "user",
     RECRUITER: "recruiter",
     ORGANIZATION_ADMIN: "admin",
+    PAYROLL_ADMIN: "payroll_admin",
     HR_ADMIN: "hr_admin",
 }
 _HR_ADMIN_REQUIRED = "HR Admin access is required"

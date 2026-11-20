@@ -1,0 +1,85 @@
+"""Payroll Admin payslip queue and private PDF download endpoints."""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+import security
+from database import get_db
+from models.payroll.payslips import nc_payslip
+from models.payroll.runs import nc_payroll_run
+from models.user import nc_user
+from schemas.payroll.payslips import AdminPayslipListItem, AdminPayslipListResponse
+from services.payroll.pdf_storage import private_pdf_response, resolve_stored_payslip_pdf
+from services.payroll.access import require_active_payroll_admin
+from services.payroll.payslip_versions import latest_payslip_version_filter
+
+
+router = APIRouter()
+
+
+@router.get("/getAdminPayslips", response_model=AdminPayslipListResponse)
+def getAdminPayslips(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+    payroll_run_code: UUID = Query(...),
+    lifecycle_status: str | None = Query(default=None, pattern=r"^(draft|reviewed|rejected|published)$"),
+    include_history: bool = Query(default=False),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    """Return a Payroll Admin's payslip queue for one selected monthly run."""
+    require_active_payroll_admin(current_user, db)
+    payroll_run = db.query(nc_payroll_run).filter(nc_payroll_run.payroll_run_code == payroll_run_code).first()
+    if not payroll_run:
+        raise HTTPException(status_code=404, detail="Payroll run not found")
+    latest_version_filter = latest_payslip_version_filter()
+    queue_filter = [] if include_history else [latest_version_filter]
+    status_counts = dict(
+        db.query(nc_payslip.lifecycle_status, func.count(nc_payslip.payslip_code))
+        .filter(nc_payslip.payroll_run_code == payroll_run_code, *queue_filter)
+        .group_by(nc_payslip.lifecycle_status)
+        .all()
+    )
+    query = db.query(nc_payslip, nc_user).join(nc_user, nc_user.user_id == nc_payslip.job_code).filter(
+        nc_payslip.payroll_run_code == payroll_run_code, *queue_filter
+    )
+    if lifecycle_status:
+        query = query.filter(nc_payslip.lifecycle_status == lifecycle_status)
+    total = query.count()
+    rows = query.order_by(nc_payslip.created_at.desc(), nc_payslip.payslip_code.desc()).offset(offset).limit(limit).all()
+    return AdminPayslipListResponse(
+        status="success", message="Payroll Admin payslip queue fetched successfully",
+        payroll_run_code=str(payroll_run.payroll_run_code), pay_period=payroll_run.pay_period,
+        total=total, offset=offset, limit=limit, draft_count=status_counts.get("draft", 0),
+        reviewed_count=status_counts.get("reviewed", 0), rejected_count=status_counts.get("rejected", 0),
+        published_count=status_counts.get("published", 0),
+        payslips=[AdminPayslipListItem(
+            payslip_code=str(payslip.payslip_code), employee_user_id=str(employee.user_id),
+            employee_first_name=employee.firstName, employee_last_name=employee.lastName,
+            pay_period=payslip.pay_period, payslip_name=payslip.payslip_name,
+            lifecycle_status=payslip.lifecycle_status, version=payslip.version,
+            created_at=payslip.created_at, reviewed_at=payslip.reviewed_at,
+            rejected_at=payslip.rejected_at, rejection_reason=payslip.rejection_reason,
+            published_at=payslip.published_at,
+        ) for payslip, employee in rows],
+    )
+
+
+@router.get("/downloadAdminPayslip")
+def downloadAdminPayslip(
+    payslip_code: UUID = Query(...),
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Let a Payroll Admin download any payslip version, including a rejected one."""
+    require_active_payroll_admin(current_user, db)
+    payslip = db.query(nc_payslip).filter(
+        nc_payslip.payslip_code == payslip_code,
+    ).first()
+    if not payslip:
+        raise HTTPException(status_code=404, detail="Payslip not found")
+    resolved = resolve_stored_payslip_pdf(payslip)
+    return private_pdf_response(resolved)
