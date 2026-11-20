@@ -1,0 +1,85 @@
+"""Provider-independent chat model factory for the Nucleus assistant.
+
+OpenAI is the initial provider. The graph and tools depend only on the
+LangChain chat-model methods ``bind_tools`` and ``invoke``.
+"""
+
+import os
+
+from fastapi import HTTPException
+
+
+class ModelConfigurationError(Exception):
+    """The selected provider is missing a required setting."""
+
+
+def selected_provider() -> str:
+    """Return the configured provider, defaulting to OpenAI."""
+    return os.getenv("AI_MODEL_PROVIDER", "openai").strip().lower() or "openai"
+
+
+def _required(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise ModelConfigurationError(name)
+    return value
+
+
+def _build_openai():
+    _required("OPENAI_API_KEY")
+    model_name = _required("OPENAI_MODEL")
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=model_name,
+        api_key=os.environ["OPENAI_API_KEY"].strip(),
+        timeout=30,
+        max_tokens=400,
+    )
+
+
+def _build_anthropic():
+    _required("ANTHROPIC_API_KEY")
+    model_name = _required("ANTHROPIC_MODEL")
+    from langchain_anthropic import ChatAnthropic
+
+    return ChatAnthropic(
+        model=model_name,
+        api_key=os.environ["ANTHROPIC_API_KEY"].strip(),
+        max_tokens=400,
+        timeout=30,
+    )
+
+
+def _build_google():
+    _required("GOOGLE_API_KEY")
+    model_name = _required("GEMINI_MODEL")
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
+    return ChatGoogleGenerativeAI(
+        model=model_name,
+        google_api_key=os.environ["GOOGLE_API_KEY"].strip(),
+        max_output_tokens=400,
+        timeout=30,
+    )
+
+
+_BUILDERS = {
+    "openai": _build_openai,
+    "anthropic": _build_anthropic,
+    "google": _build_google,
+}
+
+
+def build_chat_model():
+    """Return a LangChain chat model for the selected provider."""
+    builder = _BUILDERS.get(selected_provider())
+    if builder is None:
+        raise HTTPException(status_code=503, detail="AI assistant is unavailable")
+    try:
+        model = builder()
+    except ModelConfigurationError:
+        raise HTTPException(status_code=503, detail="AI assistant is unavailable")
+    if not callable(getattr(model, "bind_tools", None)) or not callable(getattr(model, "invoke", None)):
+        raise HTTPException(status_code=503, detail="AI assistant is unavailable")
+    return model

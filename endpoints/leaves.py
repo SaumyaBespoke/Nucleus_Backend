@@ -7,8 +7,10 @@ from the employee record and are not accepted on these routes.
 
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 import security
@@ -34,6 +36,8 @@ from schemas.leave_requests import (
 from services.leave.balance_service import list_balances
 from services.leave.employment_service import read_own_employment
 from services.leave.policy_document_service import (
+    PolicyDocumentBytes,
+    download_policy_document,
     list_policy_documents,
     read_policy_document,
 )
@@ -233,3 +237,46 @@ def read_hr_policy_document(
 
     member_id = actor_id(current_user)
     return invoke(db, lambda: read_policy_document(db, member_id, file_id))
+
+
+def _policy_file_response(document: PolicyDocumentBytes, *, as_attachment: bool) -> Response:
+    disposition = "attachment" if as_attachment else "inline"
+    filename = document.download_filename
+    ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip() or "policy-document"
+    headers = {
+        "Content-Disposition": (
+            f"{disposition}; filename=\"{ascii_name}\"; "
+            f"filename*=UTF-8''{quote(filename)}"
+        ),
+        "Cache-Control": "no-store, private, max-age=0",
+        "Pragma": "no-cache",
+        "Expires": "0",
+        "X-Content-Type-Options": "nosniff",
+    }
+    return Response(content=document.content, media_type=document.mime_type, headers=headers)
+
+
+@router.get("/leaves/policy-documents/{file_id}/file")
+def view_hr_policy_document_file(
+    file_id: str,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Serve the original policy document for authenticated inline viewing."""
+
+    member_id = actor_id(current_user)
+    document = invoke(db, lambda: download_policy_document(db, member_id, file_id))
+    return _policy_file_response(document, as_attachment=False)
+
+
+@router.get("/leaves/policy-documents/{file_id}/download")
+def download_hr_policy_document_file(
+    file_id: str,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Serve the original policy document as an authenticated download."""
+
+    member_id = actor_id(current_user)
+    document = invoke(db, lambda: download_policy_document(db, member_id, file_id))
+    return _policy_file_response(document, as_attachment=True)

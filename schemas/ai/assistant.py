@@ -1,0 +1,222 @@
+"""Request and response contracts for the unified Nucleus assistant."""
+
+from dataclasses import asdict, is_dataclass
+from datetime import date, datetime
+from decimal import Decimal
+import json
+import uuid
+from typing import Optional
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+HISTORY_LIMIT = 12
+
+
+class AssistantChatTurn(BaseModel):
+    """One message already visible in the assistant window."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(pattern=r"^(user|assistant)$")
+    text: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("text")
+    @classmethod
+    def text_must_contain_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("text must be a non-empty string")
+        return stripped
+
+
+class AssistantChatRequest(BaseModel):
+    """The current message plus the turns already on screen."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=4000)
+    history: list[AssistantChatTurn] = Field(default_factory=list)
+    conversation_id: Optional[UUID] = None
+
+    @field_validator("message")
+    @classmethod
+    def message_must_contain_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("message must be a non-empty string")
+        return stripped
+
+    @field_validator("history")
+    @classmethod
+    def keep_latest_turns(cls, value: list[AssistantChatTurn]) -> list[AssistantChatTurn]:
+        return value[-HISTORY_LIMIT:]
+
+
+class ConfirmationResponse(BaseModel):
+    """A server-issued confirmation. The token is not a model argument."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=1, max_length=128)
+    conversation_id: UUID
+    expires_at: datetime
+    preview: dict
+
+
+class ConsumeConfirmationRequest(BaseModel):
+    """The explicit confirmation submitted by the authenticated client."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=1, max_length=128)
+    conversation_id: UUID
+
+
+class ConfirmedLeaveSession(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leave_request_day_id: UUID
+    leave_date: date
+    session: str
+    quantity: str
+
+
+class ConfirmedLeaveRequest(BaseModel):
+    """The leave request created by a consumed confirmation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leave_request_code: UUID
+    job_code: UUID
+    type_code: str
+    leave_year: int
+    status: str
+    routed_to: str
+    assigned_approver_user_id: Optional[UUID] = None
+    start_date: date
+    end_date: date
+    total_quantity: str
+    is_retroactive: bool
+    is_hr_exception: bool
+    sessions: list[ConfirmedLeaveSession]
+
+
+class ConfirmedLeaveCancellationSession(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leave_request_day_id: UUID
+    leave_cancellation_day_id: UUID
+    leave_date: date
+    session: str
+    quantity: str
+
+
+class ConfirmedLeaveCancellation(BaseModel):
+    """The cancellation recorded by a consumed confirmation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leave_cancellation_id: UUID
+    leave_request_code: UUID
+    status: str
+    actor_kind: str
+    is_after_start: bool
+    sessions: list[ConfirmedLeaveCancellationSession]
+
+
+class ConfirmedLeaveDecision(BaseModel):
+    """An approval or rejection that this confirmation applied."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leave_request_code: UUID
+    status: str
+    applied: bool
+    actor_kind: str
+    action_type: str
+    decided_at: datetime
+    leave_request_action_id: UUID
+
+
+class ConfirmedEmploymentUpdate(BaseModel):
+    """Employment fields stored by a consumed confirmation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_code: UUID
+    date_of_joining: Optional[date]
+    last_working_date: Optional[date]
+    reporting_manager_user_id: Optional[UUID]
+
+
+class ConfirmedPayrollPublication(BaseModel):
+    """Payroll run state stored by a consumed publication."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    payroll_run_code: UUID
+    pay_period: str
+    lifecycle_status: str
+    published_payslip_count: int
+    published_at: datetime
+
+
+class AssistantChatResponse(BaseModel):
+    """The assistant's final text for this turn."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1)
+    conversation_id: UUID
+    confirmation: Optional[ConfirmationResponse] = None
+
+
+class CreateConversationResponse(BaseModel):
+    """A newly issued conversation for the authenticated member."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: UUID
+
+
+class ConversationMessageItem(BaseModel):
+    """One persisted user or assistant turn."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: UUID
+    role: str = Field(pattern=r"^(user|assistant)$")
+    text: str = Field(min_length=1, max_length=4000)
+    created_at: datetime
+
+
+class ConversationHistoryResponse(BaseModel):
+    """A paged slice of one owned conversation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: UUID
+    total: int = Field(ge=0)
+    offset: int = Field(ge=0)
+    limit: int = Field(ge=1, le=50)
+    messages: list[ConversationMessageItem]
+
+
+def dump_tool_result(value) -> str:
+    """Encode a service result without provider-specific message types."""
+    return json.dumps(_jsonable(value), default=str)
+
+
+def _jsonable(value):
+    if hasattr(value, "model_dump"):
+        return _jsonable(value.model_dump(mode="json"))
+    if is_dataclass(value):
+        return _jsonable(asdict(value))
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, (datetime, date, uuid.UUID, Decimal)):
+        return str(value)
+    return value

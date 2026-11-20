@@ -1,0 +1,218 @@
+"""Unified Nucleus assistant. The Payslip routes stay on their own module."""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+import security
+from database import get_db
+from schemas.ai.assistant import (
+    AssistantChatRequest,
+    AssistantChatResponse,
+    ConfirmationResponse,
+    ConsumeConfirmationRequest,
+    ConversationHistoryResponse,
+    CreateConversationResponse,
+    ConfirmedEmploymentUpdate,
+    ConfirmedLeaveCancellation,
+    ConfirmedPayrollPublication,
+    ConfirmedLeaveDecision,
+    ConfirmedLeaveRequest,
+)
+from services.ai.confirmation import (
+    CONVERSATION_UNAVAILABLE,
+    ConversationUnavailable,
+    bind_conversation,
+    clear_confirmation_context,
+    confirmation_failure,
+    ensure_conversation,
+    execute_confirmation,
+    take_confirmation,
+)
+from services.ai.errors import rollback_session
+from services.ai.graph import run_assistant
+from services.ai.leave.policy_qa import bind_policy_cache, clear_policy_cache
+from services.ai.memory import (
+    HISTORY_PAGE_LIMIT,
+    append_messages,
+    bind_memory_context,
+    clear_memory_context,
+    harvest_context,
+    list_messages,
+    load_context,
+    load_model_history,
+    merge_context,
+    save_context,
+    take_context_updates,
+)
+
+
+router = APIRouter()
+
+
+def _client_history(history) -> list[dict]:
+    turns = []
+    for turn in list(history or []):
+        text = turn.text if hasattr(turn, "text") else turn["text"]
+        role = turn.role if hasattr(turn, "role") else turn["role"]
+        if role in {"user", "assistant"} and text:
+            turns.append({"role": role, "text": text})
+    return turns
+
+
+@router.post("/ai/conversations", response_model=CreateConversationResponse)
+def create_conversation(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Issue a new conversation for the signed-in member."""
+    user = security.get_request_user(current_user, db)
+    member_id = UUID(str(user.user_id))
+    try:
+        conversation_id = ensure_conversation(member_id, None)
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="AI assistant is unavailable") from exc
+    return CreateConversationResponse(conversation_id=conversation_id)
+
+
+@router.get(
+    "/ai/conversations/{conversation_id}/messages",
+    response_model=ConversationHistoryResponse,
+)
+def conversation_history(
+    conversation_id: UUID,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=HISTORY_PAGE_LIMIT),
+):
+    """Return a page of persisted turns for an owned conversation."""
+    user = security.get_request_user(current_user, db)
+    member_id = UUID(str(user.user_id))
+    try:
+        page = list_messages(
+            member_id,
+            conversation_id,
+            offset=offset,
+            limit=limit,
+        )
+    except ConversationUnavailable as exc:
+        raise HTTPException(status_code=404, detail=CONVERSATION_UNAVAILABLE) from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="AI assistant is unavailable") from exc
+    return ConversationHistoryResponse(**page)
+
+
+@router.post("/ai/chat", response_model=AssistantChatResponse)
+def nucleus_chat(
+    body: AssistantChatRequest,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Answer one HRMS request. A proposal does not perform a write."""
+    user = security.get_request_user(current_user, db)
+    member_id = UUID(str(user.user_id))
+    try:
+        conversation_id = ensure_conversation(member_id, body.conversation_id)
+        stored_history = load_model_history(member_id, conversation_id)
+        context = load_context(member_id, conversation_id)
+    except ConversationUnavailable as exc:
+        raise HTTPException(status_code=404, detail=CONVERSATION_UNAVAILABLE) from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="AI assistant is unavailable") from exc
+    # Prefer server-owned turns. Client history is only a bootstrap when the
+    # client has not yet been issued a conversation id.
+    if stored_history:
+        history = stored_history
+    elif body.conversation_id is None:
+        history = _client_history(body.history)
+    else:
+        history = []
+    bind_conversation(conversation_id)
+    bind_memory_context()
+    bind_policy_cache(context)
+    try:
+        message = run_assistant(
+            body.message,
+            history,
+            current_user,
+            db,
+            context=context,
+        )
+        grant = take_confirmation()
+        confirmation = None
+        if grant is not None and grant.conversation_id == conversation_id:
+            harvest_context(grant.preview)
+            confirmation = ConfirmationResponse(
+                token=grant.token,
+                conversation_id=grant.conversation_id,
+                expires_at=grant.expires_at,
+                preview=grant.preview,
+            )
+        updates = take_context_updates()
+        if updates:
+            try:
+                save_context(
+                    member_id,
+                    conversation_id,
+                    merge_context(context, updates),
+                )
+            except ConversationUnavailable as exc:
+                raise HTTPException(status_code=404, detail=CONVERSATION_UNAVAILABLE) from exc
+            except SQLAlchemyError as exc:
+                raise HTTPException(status_code=503, detail="AI assistant is unavailable") from exc
+        try:
+            append_messages(
+                member_id,
+                conversation_id,
+                [
+                    {"role": "user", "text": body.message},
+                    {"role": "assistant", "text": message},
+                ],
+            )
+        except ConversationUnavailable as exc:
+            raise HTTPException(status_code=404, detail=CONVERSATION_UNAVAILABLE) from exc
+        except SQLAlchemyError as exc:
+            raise HTTPException(status_code=503, detail="AI assistant is unavailable") from exc
+        return AssistantChatResponse(
+            message=message,
+            conversation_id=conversation_id,
+            confirmation=confirmation,
+        )
+    finally:
+        clear_confirmation_context()
+        clear_memory_context()
+        clear_policy_cache()
+
+
+@router.post(
+    "/ai/confirmations/consume",
+    response_model=(
+        ConfirmedLeaveRequest
+        | ConfirmedLeaveCancellation
+        | ConfirmedLeaveDecision
+        | ConfirmedEmploymentUpdate
+        | ConfirmedPayrollPublication
+    ),
+)
+def consume_confirmation(
+    body: ConsumeConfirmationRequest,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Consume one confirmation and run its stored mutation."""
+    user = security.get_request_user(current_user, db)
+    member_id = UUID(str(user.user_id))
+    try:
+        result = execute_confirmation(
+            db,
+            member_id=member_id,
+            token=body.token,
+            conversation_id=body.conversation_id,
+        )
+    except Exception as exc:
+        rollback_session(db)
+        raise confirmation_failure(exc) from exc
+    return result

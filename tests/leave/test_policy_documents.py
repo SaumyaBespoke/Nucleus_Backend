@@ -23,10 +23,16 @@ from services.leave.policy_document_service import (
     PolicyDocumentNotFound,
     PolicyDocumentUnavailable,
     PolicyFile,
+    download_policy_document,
     drive_from_environment,
+    extract_passages,
     extract_text,
     list_policy_documents,
+    policy_document_download_path,
+    policy_document_text_path,
+    policy_document_view_path,
     read_policy_document,
+    safe_download_filename,
 )
 
 _CODES = itertools.count(520000)
@@ -129,6 +135,22 @@ def _employee(session, user):
 def test_pdf_and_docx_text_are_extracted():
     assert extract_text(_pdf("Leave Policy"), _PDF) == "Leave Policy"
     assert extract_text(_docx("Maternity leave"), _DOCX) == "Maternity leave"
+    pdf_passages = extract_passages(_pdf("Leave Policy"), _PDF)
+    assert pdf_passages[0].page == 1
+    assert pdf_passages[0].text == "Leave Policy"
+    docx_passages = extract_passages(_docx("Maternity leave"), _DOCX)
+    assert docx_passages[0].section == "section-1"
+    assert docx_passages[0].text == "Maternity leave"
+    assert policy_document_text_path("file-123") == "/api/1.0/leaves/policy-documents/file-123"
+    assert policy_document_view_path("file-123") == "/api/1.0/leaves/policy-documents/file-123/file"
+    assert policy_document_download_path("file-123") == (
+        "/api/1.0/leaves/policy-documents/file-123/download"
+    )
+    assert safe_download_filename("Leave Policy.pdf", _PDF) == "Leave Policy.pdf"
+    assert safe_download_filename("Leave Policy", _DOCX) == "Leave Policy.docx"
+    assert "/" not in safe_download_filename("../secret.pdf", _PDF)
+    assert "\\" not in safe_download_filename("a\\b.pdf", _PDF)
+    assert ":" not in safe_download_filename("a:b.pdf", _PDF)
 
 
 def test_missing_trashed_and_updated_files(db, monkeypatch):

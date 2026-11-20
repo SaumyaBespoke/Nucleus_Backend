@@ -104,6 +104,30 @@ Optional policy-document settings, both required before the Drive routes can rea
 - `GOOGLE_DRIVE_POLICY_FOLDER_ID`
 - `GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE`
 
+## Unified AI assistant migrations (future approved deploy)
+
+The unified assistant stores conversations, messages, and single-use confirmation hashes in PostgreSQL. These revisions are present in the repository and **must not** be applied until an explicit deployment approval for the target database:
+
+| Revision | Purpose |
+|----------|---------|
+| `20261120_20` | `nc_ai_conversation`, `nc_ai_confirmation` (token hash only) |
+| `20261120_21` | `nc_ai_message`, conversation `context` / `updated_at` |
+
+Safe plan for a **non-production validation** database first:
+
+1. Confirm `DATABASE_URL` points at the intended isolated database (never the live application DB by accident).
+2. `alembic current` and verify identity of the database name.
+3. `alembic upgrade 20261120_21` only after approval.
+4. Smoke-test `/api/1.0/ai/conversations`, `/api/1.0/ai/chat`, and `/api/1.0/ai/confirmations/consume`.
+5. Repeat on production only with a change window and backup.
+
+Required AI environment variables (values are secrets; keep them out of source control):
+
+- `AI_MODEL_PROVIDER` (`openai` default, or `anthropic` / `google`)
+- Matching provider key and model name (`OPENAI_API_KEY` + `OPENAI_MODEL`, or Anthropic/Google equivalents)
+
+The API process must reach the same database that holds these AI tables. No separate confirmation worker is required; consume runs in the request transaction. Optional post-commit payroll email delivery is best-effort after a successful publish commit.
+
 ## Troubleshooting
 
 ### Error: "database nucleus does not exist"

@@ -610,7 +610,9 @@ Employees read and submit only their own leave. The reporting manager is copied 
 - `POST /leaves/requests/{leave_request_code}/decision`
 - `GET /leaves/employment`
 - `GET /leaves/policy-documents`
-- `GET /leaves/policy-documents/{file_id}`
+- `GET /leaves/policy-documents/{file_id}` (extracted text)
+- `GET /leaves/policy-documents/{file_id}/file` (original file, inline)
+- `GET /leaves/policy-documents/{file_id}/download` (original file, attachment)
 
 ### HR Admin, access level 5
 

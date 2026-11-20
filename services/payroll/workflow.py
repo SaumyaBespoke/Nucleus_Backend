@@ -55,8 +55,12 @@ def payroll_run_completeness(db, *, payroll_run, missing_basis: str, offset: int
     }
 
 
-def publish_payroll_run(db, *, payroll_run, payroll_admin) -> tuple[list, list[str], datetime]:
-    """Publish every reviewed payslip while keeping unresolved colleagues in the same month."""
+def apply_payroll_run_publication(db, *, payroll_run, payroll_admin) -> tuple[list, list[str], datetime]:
+    """Publish reviewed payslips inside the caller's transaction.
+
+    This reads each stored PDF to keep the existing availability rule. It does
+    not create, replace, or delete a file, and it does not commit.
+    """
     was_published = payroll_run.lifecycle_status == "published"
     payslips = current_run_payslips_query(db, payroll_run.payroll_run_code, lock=True).all()
     if not payslips:
@@ -81,27 +85,33 @@ def publish_payroll_run(db, *, payroll_run, payroll_admin) -> tuple[list, list[s
         payroll_run.published_at = published_at
     payroll_run.updated_by = payroll_admin.user_id
     payroll_run.updated_at = published_at
+    notifications = queue_payslip_published_notifications(db, payslips_to_publish, payroll_admin.user_id)
+    db.flush()
+    notification_codes = [str(notification.notification_code) for notification in notifications]
+    record_payroll_event(
+        db,
+        actor_user_id=payroll_admin.user_id,
+        action=(
+            "published_payslips_added_to_closed_payroll"
+            if was_published
+            else ("payroll_run_published" if payroll_run.lifecycle_status == "published" else "payroll_run_partially_published")
+        ),
+        payroll_run_code=payroll_run.payroll_run_code,
+        details={
+            "published_payslip_count": len(payslips_to_publish),
+            "lifecycle_status": payroll_run.lifecycle_status,
+        },
+    )
+    return payslips_to_publish, notification_codes, published_at
+
+
+def publish_payroll_run(db, *, payroll_run, payroll_admin) -> tuple[list, list[str], datetime]:
+    """Publish reviewed payslips and commit for the existing payroll route."""
     try:
-        notifications = queue_payslip_published_notifications(db, payslips_to_publish, payroll_admin.user_id)
-        db.flush()
-        notification_codes = [str(notification.notification_code) for notification in notifications]
-        record_payroll_event(
-            db,
-            actor_user_id=payroll_admin.user_id,
-            action=(
-                "published_payslips_added_to_closed_payroll"
-                if was_published
-                else ("payroll_run_published" if payroll_run.lifecycle_status == "published" else "payroll_run_partially_published")
-            ),
-            payroll_run_code=payroll_run.payroll_run_code,
-            details={
-                "published_payslip_count": len(payslips_to_publish),
-                "lifecycle_status": payroll_run.lifecycle_status,
-            },
-        )
+        published = apply_payroll_run_publication(db, payroll_run=payroll_run, payroll_admin=payroll_admin)
         db.commit()
         db.refresh(payroll_run)
     except SQLAlchemyError:
         db.rollback()
         raise
-    return payslips_to_publish, notification_codes, published_at
+    return published

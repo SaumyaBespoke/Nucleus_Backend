@@ -14,6 +14,7 @@ from database import JWT_ALGORITHM, JWT_EXP_MINUTES, JWT_SECRET, get_db
 # strings. 4 is Payroll Admin. 5 is HR Admin. Any other integer is
 # unsupported and is not an administrator.
 EMPLOYEE = 1
+EMPLOYEE_ACCESS_LEVEL = EMPLOYEE
 RECRUITER = 2
 ORGANIZATION_ADMIN = 3
 PAYROLL_ADMIN = 4

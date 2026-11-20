@@ -26,6 +26,7 @@ import models.payroll.payslip_lines  # noqa: F401
 import models.payroll.payslips  # noqa: F401
 import models.payroll.runs  # noqa: F401
 import models.payroll.tax  # noqa: F401
+import models.ai_confirmation  # noqa: F401
 
 # Employee Details module models
 import models.emergencyContact  # noqa: F401

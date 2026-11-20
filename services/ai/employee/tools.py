@@ -1,0 +1,269 @@
+"""Employee Details tools.
+
+Profile ownership stays in the existing personal-information service.
+The assistant receives a reduced profile. The Employee Details API response
+is unchanged. HR employment updates prepare a confirmation and do not write
+during the proposal.
+"""
+
+from datetime import date
+from typing import Optional
+from uuid import UUID
+
+from fastapi import HTTPException
+from langchain_core.tools import tool
+from pydantic import BaseModel, ConfigDict, Field
+
+import security
+from models.employeeDetails import nc_EmployeeDetails
+from models.jobDetails import nc_job_role
+from services.ai.confirmation import propose_confirmation, require_conversation_id
+from services.ai.employee.mutations import (
+    SET_JOINING_DATE,
+    SET_LAST_WORKING_DATE,
+    SET_REPORTING_MANAGER,
+)
+from services.ai.errors import rollback_session, tool_result
+from services.personal_info import not_deleted, profile_completeness, resolve_employee, work_email_for
+
+
+PROFILE_UNAVAILABLE = "The employee profile could not be read."
+COMPLETENESS_UNAVAILABLE = "The profile completeness could not be read."
+JOB_ROLE_UNAVAILABLE = "The job role could not be read."
+AMBIGUOUS_EMPLOYEE = "Multiple employee records exist for this user"
+AMBIGUOUS_JOB_ROLE = "Multiple job roles exist for this employee"
+
+
+class ProfileArguments(BaseModel):
+    """Optional employee code. The signed-in user is never accepted here."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    employee_code: Optional[int] = Field(default=None, ge=1)
+
+
+class JoiningDateArguments(BaseModel):
+    """The employee record and joining date. The actor is not accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_code: UUID
+    date_of_joining: Optional[date]
+
+
+class LastWorkingDateArguments(BaseModel):
+    """The employee record and last working date. The actor is not accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_code: UUID
+    last_working_date: Optional[date]
+
+
+class ReportingManagerArguments(BaseModel):
+    """The employee record and reporting manager. The actor is not accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_code: UUID
+    reporting_manager_user_id: Optional[UUID]
+
+
+class EmptyArguments(BaseModel):
+    """No model-supplied identity. The signed-in user is the only subject."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def assistant_profile(employee, work_email: Optional[str]) -> dict:
+    """Name and work identity only. Health, family, and file details stay out."""
+    return {
+        "employee_code": employee.employee_code,
+        "full_name": employee.full_name,
+        "first_name": employee.first_name,
+        "middle_name": employee.middle_name,
+        "last_name": employee.last_name,
+        "work_email": work_email,
+    }
+
+
+def assistant_completeness(result: dict) -> dict:
+    """Completion percentage and missing section names only."""
+    return {
+        "percent": result["percent"],
+        "missing": list(result["missing"]),
+    }
+
+
+def _one_row(rows, message: str):
+    """Return the only row, or refuse when the authenticated user has several."""
+    found = list(rows)
+    if len(found) > 1:
+        raise HTTPException(status_code=409, detail=message)
+    return found[0] if found else None
+
+
+def own_job_role(current_user: dict, db) -> dict:
+    """Read the signed-in user's job title and responsibilities.
+
+    Deleted employee rows are excluded with the same ``not_deleted`` rule as
+    profile reads: a false or null flag remains visible. More than one
+    visible employee row, or more than one role for that job, is a conflict.
+    The member id always comes from the request.
+    """
+    employee = _one_row(
+        db.query(nc_EmployeeDetails)
+        .filter(
+            nc_EmployeeDetails.user_id == current_user["member_id"],
+            not_deleted(nc_EmployeeDetails.deleted),
+        )
+        .limit(2)
+        .all(),
+        AMBIGUOUS_EMPLOYEE,
+    )
+    role = None
+    if employee is not None:
+        role = _one_row(
+            db.query(nc_job_role)
+            .filter(nc_job_role.job_code == employee.job_code)
+            .limit(2)
+            .all(),
+            AMBIGUOUS_JOB_ROLE,
+        )
+    return {
+        "job_title": None if role is None else role.job_role,
+        "responsibilities": None if role is None else role.job_responsiblities,
+    }
+
+
+def _hr_updates_allowed(current_user: dict, db) -> bool:
+    """Register employment updates only for an active access-level 5 user."""
+    # Request sessions have no login attribute. Test doubles expose the
+    # already loaded login so registration does not consume their query queue.
+    login = getattr(db, "user", None)
+    if login is not None and hasattr(login, "accessLevel"):
+        return login.deleted is False and login.accessLevel == security.HR_ADMIN
+    try:
+        security.require_roles(current_user, db, (security.HR_ADMIN,))
+    except HTTPException:
+        return False
+    except Exception:
+        rollback_session(db)
+        return False
+    return True
+
+
+def _propose_employment(db, member_id, tool_name, arguments, preview, unavailable):
+    def _propose():
+        security.require_roles({"member_id": str(member_id)}, db, (security.HR_ADMIN,))
+        propose_confirmation(
+            member_id=member_id,
+            conversation_id=require_conversation_id(),
+            tool_name=tool_name,
+            arguments=arguments,
+            preview=preview,
+        )
+        return {"confirmation_required": True, "preview": preview}
+
+    return tool_result(db, _propose, unavailable)
+
+
+def employee_tools(current_user: dict, db) -> list:
+    """Return the employee reads. HR updates are added only for access level 5."""
+
+    @tool("view_employee_profile", args_schema=ProfileArguments)
+    def view_employee_profile(employee_code: Optional[int] = None) -> str:
+        """Read the name and work email of an employee the signed-in user may see."""
+
+        def _read():
+            employee = resolve_employee(current_user, db, employee_code)
+            return assistant_profile(employee, work_email_for(db, employee))
+
+        return tool_result(db, _read, PROFILE_UNAVAILABLE)
+
+    @tool("read_profile_completeness", args_schema=ProfileArguments)
+    def read_profile_completeness(employee_code: Optional[int] = None) -> str:
+        """Read the completion percentage and missing sections the signed-in user may see."""
+
+        def _read():
+            employee = resolve_employee(current_user, db, employee_code)
+            return assistant_completeness(profile_completeness(db, employee))
+
+        return tool_result(db, _read, COMPLETENESS_UNAVAILABLE)
+
+    @tool("read_job_role", args_schema=EmptyArguments)
+    def read_job_role() -> str:
+        """Read the signed-in user's job title and responsibilities."""
+
+        def _read():
+            return own_job_role(current_user, db)
+
+        return tool_result(db, _read, JOB_ROLE_UNAVAILABLE)
+
+    tools = [view_employee_profile, read_profile_completeness, read_job_role]
+    if not _hr_updates_allowed(current_user, db):
+        return tools
+    member_id = UUID(str(current_user["member_id"]))
+
+    @tool("propose_joining_date", args_schema=JoiningDateArguments)
+    def propose_joining_date(job_code: UUID, date_of_joining: Optional[date]) -> str:
+        """Prepare an HR update of an employee's joining date. This does not write it."""
+        arguments = {
+            "job_code": str(job_code),
+            "date_of_joining": None if date_of_joining is None else date_of_joining.isoformat(),
+        }
+        preview = {"action": SET_JOINING_DATE, **arguments}
+        return _propose_employment(
+            db,
+            member_id,
+            SET_JOINING_DATE,
+            arguments,
+            preview,
+            "The joining date could not be prepared.",
+        )
+
+    @tool("propose_last_working_date", args_schema=LastWorkingDateArguments)
+    def propose_last_working_date(job_code: UUID, last_working_date: Optional[date]) -> str:
+        """Prepare an HR update of an employee's last working date. This does not write it."""
+        arguments = {
+            "job_code": str(job_code),
+            "last_working_date": None if last_working_date is None else last_working_date.isoformat(),
+        }
+        preview = {"action": SET_LAST_WORKING_DATE, **arguments}
+        return _propose_employment(
+            db,
+            member_id,
+            SET_LAST_WORKING_DATE,
+            arguments,
+            preview,
+            "The last working date could not be prepared.",
+        )
+
+    @tool("propose_reporting_manager", args_schema=ReportingManagerArguments)
+    def propose_reporting_manager(
+        job_code: UUID,
+        reporting_manager_user_id: Optional[UUID],
+    ) -> str:
+        """Prepare an HR update of an employee's reporting manager. This does not write it."""
+        arguments = {
+            "job_code": str(job_code),
+            "reporting_manager_user_id": None
+            if reporting_manager_user_id is None
+            else str(reporting_manager_user_id),
+        }
+        preview = {"action": SET_REPORTING_MANAGER, **arguments}
+        return _propose_employment(
+            db,
+            member_id,
+            SET_REPORTING_MANAGER,
+            arguments,
+            preview,
+            "The reporting manager could not be prepared.",
+        )
+
+    tools.extend([
+        propose_joining_date,
+        propose_last_working_date,
+        propose_reporting_manager,
+    ])
+    return tools

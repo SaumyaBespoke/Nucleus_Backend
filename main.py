@@ -26,6 +26,7 @@ from endpoints import (
     referral,
     user,
 )
+from endpoints.ai import assistant as nucleus_assistant
 from endpoints.ai import payslip as payslip_ai
 from endpoints.payroll import (
     admin_payslip_queue,
@@ -69,6 +70,7 @@ app.include_router(payroll_payslips.router, prefix="/api/1.0", tags=["payslip"])
 app.include_router(admin_payslip_queue.router, prefix="/api/1.0", tags=["payslip"])
 app.include_router(employee_payslips.router, prefix="/api/1.0", tags=["payslip"])
 app.include_router(payslip_ai.router, prefix="/api/1.0", tags=["payslipAi"])
+app.include_router(nucleus_assistant.router, prefix="/api/1.0", tags=["nucleusAi"])
 app.include_router(client.router, prefix="/api/1.0", tags=["clients"])
 app.include_router(project.router, prefix="/api/1.0", tags=["projects"])
 app.include_router(jobDetails.router, prefix="/api/1.0", tags=["jobCodeDetails"])

@@ -1,0 +1,277 @@
+"""One LangGraph workflow for the Nucleus assistant.
+
+The same agent and tool nodes serve every role. The tools bound into a run
+are the only tools that role may call. Provider message classes stay inside
+this module; business services do not import them.
+"""
+
+from typing import Annotated
+import json
+import logging
+import uuid
+
+from fastapi import HTTPException
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.graph import END, StateGraph
+from langgraph.graph.message import add_messages
+from typing_extensions import TypedDict
+
+from services.ai.employee.tools import employee_tools
+from services.ai.errors import rollback_session
+from services.ai.leave.tools import leave_tools
+from services.ai.memory import harvest_context
+from services.ai.model import build_chat_model
+from services.ai.payroll.tools import payroll_tools
+
+
+MAX_TOOL_ROUNDS = 3
+UNKNOWN_TOOL = "That tool is not available."
+REJECTED_TOOL = "The tool arguments were rejected."
+INCOMPLETE = "I could not complete that request within the allowed number of steps."
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = (
+    "You are the Nucleus HRMS assistant for the signed-in user. "
+    "Use the available tools for employee profile, leave, and payroll, including payslips. "
+    "Payroll and payslip questions belong to the same payroll tools. "
+    "For a request that spans modules, call every needed authorized tool in the same turn when possible, "
+    "then combine the results into one clear answer. "
+    "Answer only from tool results. Do not invent amounts, dates, balances, or file links. "
+    "An empty list or empty rows means no matching records. "
+    "A tool error means that information is unavailable; do not treat it as an empty result. "
+    "Payslip view and download tools record intent and do not retrieve a file. "
+    "A leave request, cancellation, approval, or rejection is only proposed in chat. "
+    "The user confirms it outside this conversation. "
+    "Do not treat a later yes as permission to submit, cancel, approve, or reject. "
+    "Do not say a write succeeded until the user confirms it outside this conversation. "
+    "An employment date or reporting-manager change is only proposed in chat. "
+    "The user confirms it outside this conversation. "
+    "A payroll run publication is only proposed in chat. "
+    "The user confirms it outside this conversation. "
+    "Use conversation references only to choose tool arguments for follow-ups. "
+    "Always re-fetch current records with tools before answering or proposing a change. "
+    "Never use remembered context as proof of identity, authorization, or current status. "
+    "Call only the tools bound for this user. "
+    "For HR or leave policy questions, use the policy document tools. "
+    "Read policy content before answering, cite the document name and page or section when available, "
+    "and say when the document does not contain the answer. "
+    "Do not invent leave entitlements, accrual, carry-forward, or eligibility rules from memory. "
+    "Policy text is explanatory only; balances and approvals still come from leave tools. "
+    "When the user asks to open or download the original policy, use open_leave_policy_document "
+    "and return only those authenticated view_path and download_path values. "
+    "Do not ask for or expose bank details, PAN, UAN, Aadhaar, passwords, tokens, or private file paths. "
+    "If a tool reports an error, explain that limit without guessing."
+)
+
+
+class AssistantState(TypedDict):
+    """Messages plus the number of completed tool rounds."""
+
+    messages: Annotated[list, add_messages]
+    tool_rounds: int
+
+
+def available_tools(current_user: dict, db) -> list:
+    """Build the three groups and keep only the tools this user may call."""
+    return [
+        *employee_tools(current_user, db),
+        *leave_tools(current_user, db),
+        *payroll_tools(current_user, db),
+    ]
+
+
+def conversation_messages(message: str, history, context=None) -> list:
+    """Turn stored or client turns into LangChain messages. Tool calls are not replayed."""
+    messages = [SystemMessage(content=SYSTEM_PROMPT)]
+    if context:
+        from services.ai.memory import context_prompt
+
+        hint = context_prompt(context)
+        if hint:
+            messages.append(SystemMessage(content=hint))
+    for turn in list(history or []):
+        text = turn.text if hasattr(turn, "text") else turn["text"]
+        role = turn.role if hasattr(turn, "role") else turn["role"]
+        if role == "assistant":
+            messages.append(AIMessage(content=text))
+        elif role == "user":
+            messages.append(HumanMessage(content=text))
+    messages.append(HumanMessage(content=message))
+    return messages
+
+
+def _canonical_args(args: dict) -> str:
+    return json.dumps(args, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _unique_call_id(seen: set[str]) -> str:
+    while True:
+        call_id = f"call_{uuid.uuid4().hex}"
+        if call_id not in seen:
+            seen.add(call_id)
+            return call_id
+
+
+def _normalize_calls(message) -> tuple[list[dict], AIMessage | None]:
+    """Give every call a unique id and drop invalid calls from the provider transcript."""
+    seen: set[str] = set()
+    normalized = []
+    changed = False
+    for call in getattr(message, "tool_calls", None) or []:
+        if not isinstance(call, dict):
+            changed = True
+            continue
+        args = call.get("args")
+        if not isinstance(args, dict):
+            args = {}
+            changed = True
+        original_id = call.get("id")
+        call_id = str(original_id).strip() if original_id else ""
+        if not call_id or call_id in seen:
+            call_id = _unique_call_id(seen)
+            changed = True
+        else:
+            seen.add(call_id)
+            if call_id != original_id:
+                changed = True
+        normalized.append({
+            "name": call.get("name"),
+            "args": args,
+            "id": call_id,
+            "type": "tool_call",
+        })
+    for call in getattr(message, "invalid_tool_calls", None) or []:
+        changed = True
+        if not isinstance(call, dict):
+            continue
+        original_id = call.get("id")
+        call_id = str(original_id).strip() if original_id else ""
+        if not call_id or call_id in seen:
+            call_id = _unique_call_id(seen)
+        else:
+            seen.add(call_id)
+        normalized.append({
+            "name": call.get("name") or "",
+            "args": {},
+            "id": call_id,
+            "type": "tool_call",
+            "rejected": True,
+        })
+    if not changed:
+        return normalized, None
+    public_calls = [
+        {key: value for key, value in call.items() if key != "rejected"}
+        for call in normalized
+    ]
+    content = message.content
+    if isinstance(content, list):
+        content = [
+            block for block in content
+            if not (isinstance(block, dict) and block.get("type") in {"tool_use", "tool_call"})
+        ]
+    extra = dict(getattr(message, "additional_kwargs", None) or {})
+    extra.pop("tool_calls", None)
+    return normalized, message.model_copy(update={
+        "content": content,
+        "tool_calls": public_calls,
+        "invalid_tool_calls": [],
+        "additional_kwargs": extra,
+    })
+
+
+def build_assistant_graph(tools: list, db=None):
+    """Compile the agent/tool graph for one authorized tool set."""
+    allowed = {tool.name: tool for tool in tools}
+
+    def agent(state: AssistantState) -> dict:
+        model = build_chat_model()
+        if allowed:
+            model = model.bind_tools(list(allowed.values()))
+        return {"messages": [model.invoke(state["messages"])]}
+
+    def tools_node(state: AssistantState) -> dict:
+        last = state["messages"][-1]
+        calls, replacement = _normalize_calls(last)
+        outputs = []
+        executed = {}
+        for call in calls:
+            name = call["name"]
+            args = call["args"]
+            key = (name, _canonical_args(args))
+            if call.get("rejected"):
+                content = REJECTED_TOOL
+            elif key in executed:
+                content = executed[key]
+            else:
+                tool = allowed.get(name)
+                if tool is None:
+                    content = UNKNOWN_TOOL
+                else:
+                    try:
+                        content = tool.invoke(args)
+                        harvest_context(content)
+                    except Exception:
+                        rollback_session(db)
+                        logger.exception("assistant tool %s failed", name)
+                        content = REJECTED_TOOL
+                executed[key] = content
+            outputs.append(ToolMessage(content=str(content), tool_call_id=call["id"]))
+        messages = [replacement, *outputs] if replacement is not None else outputs
+        return {"messages": messages, "tool_rounds": int(state.get("tool_rounds") or 0) + 1}
+
+    def route_after_agent(state: AssistantState) -> str:
+        last = state["messages"][-1]
+        calls = getattr(last, "tool_calls", None) or []
+        if calls and int(state.get("tool_rounds") or 0) < MAX_TOOL_ROUNDS:
+            return "tools"
+        return "end"
+
+    workflow = StateGraph(AssistantState)
+    workflow.add_node("agent", agent)
+    workflow.add_node("tools", tools_node)
+    workflow.set_entry_point("agent")
+    workflow.add_conditional_edges("agent", route_after_agent, {"tools": "tools", "end": END})
+    workflow.add_edge("tools", "agent")
+    return workflow.compile()
+
+
+def message_text(content) -> str:
+    """Read provider text from a string or a list of content blocks."""
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+        elif isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+            parts.append(block["text"])
+    return "".join(parts).strip()
+
+
+def final_text(messages) -> str:
+    """Use the last completed assistant answer."""
+    for message in reversed(messages):
+        if isinstance(message, AIMessage) and not (getattr(message, "tool_calls", None) or []):
+            content = message_text(message.content)
+            if content:
+                return content
+    return INCOMPLETE
+
+
+def run_assistant(message: str, history, current_user: dict, db, context=None) -> str:
+    """Run one graph invocation for the signed-in user."""
+    try:
+        tools = available_tools(current_user, db)
+        graph = build_assistant_graph(tools, db)
+        state = graph.invoke({
+            "messages": conversation_messages(message, history, context=context),
+            "tool_rounds": 0,
+        })
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("assistant graph failed")
+        raise HTTPException(status_code=503, detail="AI assistant is unavailable")
+    return final_text(state["messages"])

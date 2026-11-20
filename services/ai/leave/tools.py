@@ -1,0 +1,754 @@
+"""LMS tools.
+
+The signed-in member id comes from the request, not from model arguments.
+Leave services keep their own ownership and approver checks. Submission,
+cancellation, approval, and rejection prepare a confirmation and do not
+write during the proposal.
+"""
+
+from datetime import date, datetime, timezone
+from typing import Literal, Optional
+from uuid import UUID
+
+from fastapi import HTTPException
+from langchain_core.tools import tool
+from pydantic import BaseModel, ConfigDict, Field
+
+import security
+from services.ai.confirmation import propose_confirmation, require_conversation_id
+from services.ai.errors import rollback_session, tool_result
+from services.ai.leave.mutations import (
+    APPROVE_ASSIGNED_LEAVE,
+    CANCEL_OWN_LEAVE,
+    REJECT_ASSIGNED_LEAVE,
+    SUBMIT_LEAVE_REQUEST,
+)
+from services.leave.balance_service import list_balances
+from services.leave.decision_service import list_approvals
+from services.leave.employment_service import read_own_employment
+from services.leave.identity import EmployeeNotFound, resolve_active_employee
+from services.leave.notification_service import list_notifications
+from services.ai.leave.policy_qa import (
+    available_policy_documents,
+    policy_content_result,
+    policy_open_result,
+)
+from services.leave.policy_service import list_current_holidays
+from services.leave.report_service import balance_report, request_report
+from services.leave.request_service import get_own_request, list_own_requests
+
+
+class EmptyArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProposeLeaveArguments(BaseModel):
+    """The leave request to confirm. The member id is not accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type_code: Literal["EL"]
+    start_date: date
+    end_date: date
+    portion: Literal["full", "first_half", "second_half"]
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
+class ProposeCancellationArguments(BaseModel):
+    """Sessions of the signed-in employee's own request. The actor is not accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leave_request_code: UUID
+    session_ids: list[UUID] = Field(min_length=1)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class ProposeApprovalArguments(BaseModel):
+    """An approval of a request assigned to the signed-in member."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leave_request_code: UUID
+    comment: Optional[str] = Field(default=None, max_length=500)
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
+class ProposeRejectionArguments(BaseModel):
+    """A rejection of a request assigned to the signed-in member."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leave_request_code: UUID
+    reason: str = Field(min_length=1, max_length=500)
+    comment: Optional[str] = Field(default=None, max_length=500)
+
+
+class YearArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leave_year: Optional[int] = Field(default=None, ge=1, le=9999)
+
+
+class RequestListArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leave_year: Optional[int] = Field(default=None, ge=1, le=9999)
+    status: Optional[str] = None
+
+
+class RequestArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leave_request_code: UUID
+
+
+class ApprovalArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Optional[str] = None
+
+
+class HolidayYearArguments(BaseModel):
+    """One calendar year. The signed-in HR Admin is not accepted here."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    year: int = Field(ge=1, le=9999)
+
+
+class HrBalanceArguments(BaseModel):
+    """One leave year. Employee identity is not accepted from the model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leave_year: int = Field(ge=2000, le=9999)
+
+
+class HrRequestArguments(BaseModel):
+    """One leave year and an optional request status the report already allows."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leave_year: int = Field(ge=2000, le=9999)
+    status: Optional[Literal["pending", "approved", "rejected", "cancelled"]] = None
+
+
+class PolicyDocumentArguments(BaseModel):
+    """One policy file. Actor identity is not accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+
+
+class PolicyContentArguments(BaseModel):
+    """Policy content for a question. Actor identity is not accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    question: Optional[str] = Field(default=None, min_length=1, max_length=500)
+
+
+LEAVE_UNAVAILABLE = "The leave information could not be read."
+POLICY_UNAVAILABLE = "The policy document could not be read."
+NOTIFICATION_LIMIT = 20
+OWN_RESULT_LIMIT = 100
+REPORT_LIMIT = 100
+_EARNED_LEAVE = "EL"
+_BALANCE_QUANTITIES = (
+    "entitled_quantity",
+    "accrued_quantity",
+    "credited_quantity",
+    "carried_in_quantity",
+    "reserved_quantity",
+    "used_quantity",
+    "expired_quantity",
+    "transferred_quantity",
+    "written_off_quantity",
+    "available_quantity",
+)
+
+
+def _policy_documents_allowed(db, member_id: UUID) -> bool:
+    """Register the policy list only for a caller the service would accept.
+
+    ``EmployeeNotFound`` is an authorization result and leaves the transaction
+    usable. Any other failure, including a database error, rolls the session
+    back and omits the tool.
+    """
+    try:
+        resolve_active_employee(db, member_id)
+    except EmployeeNotFound:
+        try:
+            return security.is_hr_admin(db, member_id) is True
+        except Exception:
+            rollback_session(db)
+            return False
+    except Exception:
+        rollback_session(db)
+        return False
+    return True
+
+
+def _notification_view(record) -> dict:
+    return {
+        "title": record.title,
+        "body": record.body,
+        "created_at": record.created_at,
+        "read_at": record.read_at,
+    }
+
+
+def _hr_reports_allowed(current_user: dict, db) -> bool:
+    """Register the HR reports only for an active access-level 5 user."""
+    try:
+        security.require_roles(current_user, db, (security.HR_ADMIN,))
+    except HTTPException:
+        return False
+    except Exception:
+        rollback_session(db)
+        return False
+    return True
+
+
+def _holiday_view(record) -> dict:
+    return {
+        "holiday_name": record.holiday_name,
+        "holiday_date": record.holiday_date,
+    }
+
+
+def _balance_view(row) -> dict:
+    view = {
+        "job_code": row.job_code,
+        "type_code": row.type_code,
+        "display_name": row.display_name,
+        "leave_year": row.leave_year,
+    }
+    for name in _BALANCE_QUANTITIES:
+        view[name] = getattr(row, name)
+    return view
+
+
+def _request_view(row) -> dict:
+    return {
+        "leave_request_code": row.leave_request_code,
+        "job_code": row.job_code,
+        "type_code": row.type_code,
+        "leave_year": row.leave_year,
+        "status": row.status,
+        "start_date": row.start_date,
+        "end_date": row.end_date,
+        "total_quantity": row.total_quantity,
+        "routed_to": row.routed_to,
+        "assigned_approver_user_id": row.assigned_approver_user_id,
+        "submitted_by_user_id": row.submitted_by_user_id,
+        "submitted_at": row.submitted_at,
+        "is_hr_exception": row.is_hr_exception,
+    }
+
+
+def _bounded(rows, project) -> dict:
+    """Keep the service result intact and expose at most the report limit.
+
+    The service still returns its full query. This slice keeps that order and
+    does not change the service.
+    """
+    visible = [project(row) for row in list(rows)[:REPORT_LIMIT]]
+    return {"rows": visible, "truncated": len(rows) > REPORT_LIMIT}
+
+
+def _allow(row, names: tuple[str, ...]) -> dict:
+    """Copy only the named fields. Every name is required.
+
+    A missing mapping key or attribute fails the read. Extra mapping keys and
+    attributes are dropped.
+    """
+    if isinstance(row, dict):
+        return {name: row[name] for name in names}
+    return {name: getattr(row, name) for name in names}
+
+
+def _recent(rows, project, limit: int) -> dict:
+    """Keep the newest ``limit`` rows without reversing the service order.
+
+    ``list_own_requests`` and ``list_approvals`` return the oldest start date
+    first. The newest rows are the tail of that sequence, and they stay in
+    that order. ``truncated`` is true only when older rows were omitted.
+    """
+    selected = list(rows)
+    visible = selected[max(len(selected) - limit, 0):]
+    return {
+        "rows": [project(row) for row in visible],
+        "truncated": len(selected) > limit,
+    }
+
+
+_BALANCE_FIELDS = (
+    "leave_balance_id",
+    "job_code",
+    "leave_type_id",
+    "type_code",
+    "display_name",
+    "leave_year",
+    *_BALANCE_QUANTITIES,
+)
+_BUCKET_FIELDS = (
+    "leave_balance_bucket_id",
+    "source",
+    "credit_date",
+    "source_credit_date",
+    "original_quantity",
+    "reserved_quantity",
+    "used_quantity",
+    "expired_quantity",
+    "transferred_quantity",
+    "written_off_quantity",
+    "available_quantity",
+)
+_SESSION_FIELDS = (
+    "leave_request_day_id",
+    "leave_date",
+    "session",
+    "quantity",
+    "blocks_calendar",
+)
+_REQUEST_FIELDS = (
+    "leave_request_code",
+    "job_code",
+    "type_code",
+    "leave_year",
+    "status",
+    "routed_to",
+    "assigned_approver_user_id",
+    "submitted_by_user_id",
+    "start_date",
+    "end_date",
+    "total_quantity",
+    "submitted_at",
+)
+_ACTION_FIELDS = (
+    "leave_request_action_id",
+    "action_type",
+    "actor_user_id",
+    "actor_kind",
+    "comment",
+    "reason",
+    "created_at",
+)
+_CANCELLATION_SESSION_FIELDS = (
+    "leave_cancellation_day_id",
+    "leave_request_day_id",
+    "leave_date",
+    "session",
+    "quantity",
+)
+_CANCELLATION_FIELDS = (
+    "leave_cancellation_id",
+    "requested_by_user_id",
+    "actor_kind",
+    "reason",
+    "is_after_start",
+    "created_at",
+)
+_EMPLOYMENT_FIELDS = (
+    "job_code",
+    "date_of_joining",
+    "last_working_date",
+    "reporting_manager_user_id",
+    "active",
+    "user_status",
+)
+
+
+def _nested(row, name: str):
+    """Return a required nested collection. A missing name fails the read."""
+    if isinstance(row, dict):
+        return row[name]
+    return getattr(row, name)
+
+
+def _balance_snapshot(row) -> dict:
+    view = _allow(row, _BALANCE_FIELDS)
+    view["buckets"] = [_allow(bucket, _BUCKET_FIELDS) for bucket in _nested(row, "buckets")]
+    return view
+
+
+def _request_history(row) -> dict:
+    view = _allow(row, _REQUEST_FIELDS)
+    view["sessions"] = [_allow(session, _SESSION_FIELDS) for session in _nested(row, "sessions")]
+    return view
+
+
+def _request_detail(row) -> dict:
+    view = _allow(
+        row,
+        _REQUEST_FIELDS + (
+            "reason",
+            "is_retroactive",
+            "is_hr_exception",
+            "hr_exception_reason",
+            "decided_at",
+        ),
+    )
+    view["sessions"] = [_allow(session, _SESSION_FIELDS) for session in _nested(row, "sessions")]
+    view["actions"] = [_allow(action, _ACTION_FIELDS) for action in _nested(row, "actions")]
+    view["cancellations"] = [
+        {
+            **_allow(cancellation, _CANCELLATION_FIELDS),
+            "sessions": [
+                _allow(session, _CANCELLATION_SESSION_FIELDS)
+                for session in _nested(cancellation, "sessions")
+            ],
+        }
+        for cancellation in _nested(row, "cancellations")
+    ]
+    return view
+
+
+def _approval_item(row) -> dict:
+    view = _allow(
+        row,
+        (
+            "leave_request_code",
+            "job_code",
+            "type_code",
+            "leave_year",
+            "status",
+            "routed_to",
+            "assigned_approver_user_id",
+            "start_date",
+            "end_date",
+            "total_quantity",
+            "submitted_at",
+        ),
+    )
+    view["sessions"] = [_allow(session, _SESSION_FIELDS) for session in _nested(row, "sessions")]
+    return view
+
+
+def leave_tools(current_user: dict, db) -> list:
+    """Return own-leave and own-approval reads."""
+    member_id = UUID(str(current_user["member_id"]))
+
+    @tool("list_leave_balances", args_schema=YearArguments)
+    def list_leave_balances(leave_year: Optional[int] = None) -> str:
+        """Read the signed-in employee's leave balances."""
+
+        def _read():
+            employee = resolve_active_employee(db, member_id)
+            year = datetime.now(timezone.utc).year if leave_year is None else leave_year
+            return [
+                _balance_snapshot(row)
+                for row in list_balances(db, job_code=employee.job_code, leave_year=year)
+            ]
+
+        return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+    @tool("list_leave_requests", args_schema=RequestListArguments)
+    def list_leave_requests(
+        leave_year: Optional[int] = None,
+        status: Optional[str] = None,
+    ) -> str:
+        """Read the signed-in employee's leave requests.
+
+        At most the newest 100 requests are returned. They stay in the
+        service order, oldest start date first within that window. The result
+        has ``rows`` and ``truncated``. ``truncated`` is true when older
+        requests were omitted.
+        """
+
+        def _read():
+            return _recent(
+                list_own_requests(
+                    db,
+                    member_id=member_id,
+                    leave_year=leave_year,
+                    status=status,
+                ),
+                _request_history,
+                OWN_RESULT_LIMIT,
+            )
+
+        return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+    @tool("get_leave_request", args_schema=RequestArguments)
+    def get_leave_request(leave_request_code: UUID) -> str:
+        """Read one leave request owned by the signed-in employee."""
+
+        def _read():
+            return _request_detail(get_own_request(
+                db,
+                member_id=member_id,
+                leave_request_code=leave_request_code,
+            ))
+
+        return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+    @tool("read_employment_facts", args_schema=EmptyArguments)
+    def read_employment_facts() -> str:
+        """Read the signed-in employee's joining date and reporting manager."""
+
+        def _read():
+            return _allow(read_own_employment(db, member_id), _EMPLOYMENT_FIELDS)
+
+        return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+    @tool("list_leave_approvals", args_schema=ApprovalArguments)
+    def list_leave_approvals(status: Optional[str] = None) -> str:
+        """Read leave requests assigned to the signed-in approver.
+
+        At most the newest 100 approvals are returned. They stay in the
+        service order, oldest start date first within that window. The result
+        has ``rows`` and ``truncated``. ``truncated`` is true when older
+        approvals were omitted.
+        """
+
+        def _read():
+            return _recent(
+                list_approvals(db, actor_user_id=member_id, status=status),
+                _approval_item,
+                OWN_RESULT_LIMIT,
+            )
+
+        return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+    @tool("list_leave_notifications", args_schema=EmptyArguments)
+    def list_leave_notifications() -> str:
+        """Read the latest leave notifications for the signed-in user."""
+
+        def _read():
+            # list_notifications is newest first and is not limited in the service.
+            # Ownership is checked again, then the newest rows are kept.
+            rows = list_notifications(db, user_id=member_id)
+            owned = [
+                row for row in rows
+                if str(row.recipient_user_id) == str(member_id)
+            ]
+            return [_notification_view(row) for row in owned[:NOTIFICATION_LIMIT]]
+
+        return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+    @tool("propose_leave_request", args_schema=ProposeLeaveArguments)
+    def propose_leave_request(
+        type_code: str,
+        start_date: date,
+        end_date: date,
+        portion: str,
+        reason: Optional[str] = None,
+    ) -> str:
+        """Prepare the signed-in employee's leave request. This does not submit it."""
+
+        def _propose():
+            arguments = {
+                "type_code": type_code,
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "portion": portion,
+                "reason": reason,
+            }
+            preview = {"action": SUBMIT_LEAVE_REQUEST, **arguments}
+            propose_confirmation(
+                member_id=member_id,
+                conversation_id=require_conversation_id(),
+                tool_name=SUBMIT_LEAVE_REQUEST,
+                arguments=arguments,
+                preview=preview,
+            )
+            return {"confirmation_required": True, "preview": preview}
+
+        return tool_result(db, _propose, "The leave request could not be prepared.")
+
+    @tool("propose_leave_cancellation", args_schema=ProposeCancellationArguments)
+    def propose_leave_cancellation(
+        leave_request_code: UUID,
+        session_ids: list[UUID],
+        reason: str,
+    ) -> str:
+        """Prepare cancellation of the signed-in employee's own leave. This does not cancel it."""
+
+        def _propose():
+            arguments = {
+                "leave_request_code": str(leave_request_code),
+                "session_ids": [str(item) for item in session_ids],
+                "reason": reason,
+            }
+            preview = {"action": CANCEL_OWN_LEAVE, **arguments}
+            propose_confirmation(
+                member_id=member_id,
+                conversation_id=require_conversation_id(),
+                tool_name=CANCEL_OWN_LEAVE,
+                arguments=arguments,
+                preview=preview,
+            )
+            return {"confirmation_required": True, "preview": preview}
+
+        return tool_result(db, _propose, "The leave cancellation could not be prepared.")
+
+    @tool("propose_leave_approval", args_schema=ProposeApprovalArguments)
+    def propose_leave_approval(
+        leave_request_code: UUID,
+        comment: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> str:
+        """Prepare approval of a request assigned to the signed-in member. This does not approve it."""
+
+        def _propose():
+            arguments = {
+                "leave_request_code": str(leave_request_code),
+                "decision": "approve",
+                "comment": comment,
+                "reason": reason,
+            }
+            preview = {"action": APPROVE_ASSIGNED_LEAVE, **arguments}
+            propose_confirmation(
+                member_id=member_id,
+                conversation_id=require_conversation_id(),
+                tool_name=APPROVE_ASSIGNED_LEAVE,
+                arguments=arguments,
+                preview=preview,
+            )
+            return {"confirmation_required": True, "preview": preview}
+
+        return tool_result(db, _propose, "The leave approval could not be prepared.")
+
+    @tool("propose_leave_rejection", args_schema=ProposeRejectionArguments)
+    def propose_leave_rejection(
+        leave_request_code: UUID,
+        reason: str,
+        comment: Optional[str] = None,
+    ) -> str:
+        """Prepare rejection of a request assigned to the signed-in member. This does not reject it."""
+
+        def _propose():
+            arguments = {
+                "leave_request_code": str(leave_request_code),
+                "decision": "reject",
+                "comment": comment,
+                "reason": reason,
+            }
+            preview = {"action": REJECT_ASSIGNED_LEAVE, **arguments}
+            propose_confirmation(
+                member_id=member_id,
+                conversation_id=require_conversation_id(),
+                tool_name=REJECT_ASSIGNED_LEAVE,
+                arguments=arguments,
+                preview=preview,
+            )
+            return {"confirmation_required": True, "preview": preview}
+
+        return tool_result(db, _propose, "The leave rejection could not be prepared.")
+
+    tools = [
+        list_leave_balances,
+        list_leave_requests,
+        get_leave_request,
+        read_employment_facts,
+        list_leave_approvals,
+        list_leave_notifications,
+        propose_leave_request,
+        propose_leave_cancellation,
+        propose_leave_approval,
+        propose_leave_rejection,
+    ]
+    if _policy_documents_allowed(db, member_id):
+        @tool("list_leave_policy_documents", args_schema=EmptyArguments)
+        def list_leave_policy_documents() -> str:
+            """List leave policy document names and ids. Does not download file contents."""
+
+            def _read():
+                return available_policy_documents(db, member_id)
+
+            return tool_result(db, _read, POLICY_UNAVAILABLE)
+
+        @tool("read_leave_policy_content", args_schema=PolicyContentArguments)
+        def read_leave_policy_content(
+            file_id: Optional[str] = None,
+            question: Optional[str] = None,
+        ) -> str:
+            """Read the HR/leave policy text needed to answer a policy question.
+
+            Returns extracted passages with page or section references. The text
+            explains policy only; leave balances and entitlements still come from
+            leave services.
+            """
+
+            def _read():
+                return policy_content_result(
+                    db,
+                    member_id,
+                    file_id=file_id,
+                    question=question,
+                )
+
+            return tool_result(db, _read, POLICY_UNAVAILABLE)
+
+        @tool("open_leave_policy_document", args_schema=PolicyDocumentArguments)
+        def open_leave_policy_document(file_id: Optional[str] = None) -> str:
+            """Return authenticated Nucleus view and download paths for the original policy file."""
+
+            def _read():
+                return policy_open_result(db, member_id, file_id=file_id)
+
+            return tool_result(db, _read, POLICY_UNAVAILABLE)
+
+        tools.extend([
+            list_leave_policy_documents,
+            read_leave_policy_content,
+            open_leave_policy_document,
+        ])
+    if _hr_reports_allowed(current_user, db):
+        @tool("list_company_holidays", args_schema=HolidayYearArguments)
+        def list_company_holidays(year: int) -> str:
+            """List current company holiday names and dates for one year."""
+
+            def _read():
+                security.require_roles(current_user, db, (security.HR_ADMIN,))
+                rows = list_current_holidays(db, actor_user_id=member_id, year=year)
+                return [_holiday_view(row) for row in rows]
+
+            return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+        @tool("list_hr_leave_balances", args_schema=HrBalanceArguments)
+        def list_hr_leave_balances(leave_year: int) -> str:
+            """List Earned Leave balances for one year. At most 100 rows are returned."""
+
+            def _read():
+                security.require_roles(current_user, db, (security.HR_ADMIN,))
+                rows = balance_report(
+                    db,
+                    actor_user_id=member_id,
+                    leave_year=leave_year,
+                    type_code=_EARNED_LEAVE,
+                )
+                return _bounded(rows, _balance_view)
+
+            return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+        @tool("list_hr_leave_requests", args_schema=HrRequestArguments)
+        def list_hr_leave_requests(
+            leave_year: int,
+            status: Optional[str] = None,
+        ) -> str:
+            """List leave requests for one year. At most 100 rows are returned."""
+
+            def _read():
+                security.require_roles(current_user, db, (security.HR_ADMIN,))
+                rows = request_report(
+                    db,
+                    actor_user_id=member_id,
+                    leave_year=leave_year,
+                    status=status,
+                )
+                return _bounded(rows, _request_view)
+
+            return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+        tools.extend([
+            list_company_holidays,
+            list_hr_leave_balances,
+            list_hr_leave_requests,
+        ])
+    return tools
