@@ -25,7 +25,11 @@ from services.payroll.calculation_rules import (
     payable_days_for_period,
 )
 from services.payroll.audit import record_payroll_event
-from services.payroll.pdf_generation import delete_generated_payslip, generate_payslip_pdf
+from services.payroll.payslip_documents import (
+    attach_generated_payslip_pdf,
+    delete_stored_payslip_document,
+)
+from services.payroll.storage.types import PayslipDocumentStorageError
 from services.payroll.tax_calculation import tax_year_for_period, tax_year_months
 
 
@@ -309,7 +313,7 @@ def calculate_payroll_run(db, *, payroll_run: nc_payroll_run, payroll_admin, cal
     ready_job_codes = [employee.job_code for _, employee, _, _, _ in ready_employees]
     bank_by_job = {bank.job_code: bank for bank in db.query(nc_BankDetails).filter(nc_BankDetails.job_code.in_(ready_job_codes)).all()}
     job_by_job = {job.job_code: job for job in db.query(nc_job_role).filter(nc_job_role.job_code.in_(ready_job_codes)).all()}
-    generated_files: list[str] = []
+    generated_documents = []
     try:
         for user, employee, _, compensation, paid_days in ready_employees:
             earnings, deductions, gross_earnings, total_deductions, net_pay = calculate_basic_salary(
@@ -366,8 +370,13 @@ def calculate_payroll_run(db, *, payroll_run: nc_payroll_run, payroll_admin, cal
             payslip.calculation_snapshot = snapshot
             db.add(payslip)
             db.flush()
-            payslip.payslip_file_path = generate_payslip_pdf(snapshot, payroll_run.pay_period, str(payslip.payslip_code))
-            generated_files.append(payslip.payslip_file_path)
+            stored = attach_generated_payslip_pdf(
+                payslip,
+                snapshot=snapshot,
+                pay_period=payroll_run.pay_period,
+                employee_code=employee.employee_code,
+            )
+            generated_documents.append(stored)
             for index, (line_type, row) in enumerate(
                 [("earning", row) for row in earnings] + [("deduction", row) for row in deductions], start=1
             ):
@@ -394,16 +403,21 @@ def calculate_payroll_run(db, *, payroll_run: nc_payroll_run, payroll_admin, cal
             },
         )
         db.commit()
+    except PayslipDocumentStorageError as exc:
+        db.rollback()
+        for stored in generated_documents:
+            delete_stored_payslip_document(stored)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (ValueError, SQLAlchemyError) as exc:
         db.rollback()
-        for file_path in generated_files:
-            delete_generated_payslip(file_path)
+        for stored in generated_documents:
+            delete_stored_payslip_document(stored)
         if isinstance(exc, ValueError):
             raise HTTPException(status_code=422, detail=str(exc))
         raise
     except Exception:
         db.rollback()
-        for file_path in generated_files:
-            delete_generated_payslip(file_path)
+        for stored in generated_documents:
+            delete_stored_payslip_document(stored)
         raise
     return PayrollCalculationResult(generated_payslip_count=len(ready_employees), skipped_employees=skipped_employees)

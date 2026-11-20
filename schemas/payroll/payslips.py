@@ -112,14 +112,28 @@ class ReplaceRejectedPayslipRequest(CorrectPayslipRequest):
 class ReplaceRejectedPayslipResponse(CorrectPayslipResponse):
     pass
 
+class EmployeePayslipLineItem(BaseModel):
+    """One earning or deduction line on an owned published payslip."""
+
+    line_key: str
+    display_label: str
+    amount: Optional[str] = None
+    line_type: str
+
+
 class EmployeePayslipListItem(BaseModel):
     """The safe, employee-facing summary of one published payslip."""
 
     payslip_code: str
     pay_period: str
-    payslip_name: str
+    payslip_name: Optional[str] = None
     version: int
     published_at: Optional[datetime] = None
+    lifecycle_status: Optional[str] = None
+    gross_earnings: Optional[str] = None
+    total_deductions: Optional[str] = None
+    net_pay: Optional[str] = None
+    has_document: bool = False
 
 
 class EmployeePayslipListResponse(BaseModel):
@@ -129,3 +143,67 @@ class EmployeePayslipListResponse(BaseModel):
     offset: int
     limit: int
     payslips: List[EmployeePayslipListItem]
+
+
+class EmployeePayslipDetailResponse(BaseModel):
+    """Owned published payslip amounts and line items for chat and self-service."""
+
+    status: str
+    message: str
+    payslip_code: str
+    pay_period: str
+    payslip_name: Optional[str] = None
+    version: int
+    published_at: Optional[datetime] = None
+    lifecycle_status: Optional[str] = None
+    gross_earnings: Optional[str] = None
+    total_deductions: Optional[str] = None
+    net_pay: Optional[str] = None
+    has_document: bool = False
+    earnings: List[EmployeePayslipLineItem] = Field(default_factory=list)
+    deductions: List[EmployeePayslipLineItem] = Field(default_factory=list)
+
+
+class MissingPayslipDocumentItem(BaseModel):
+    """One payslip row that has no stored PDF locator."""
+
+    payslip_code: str
+    employee_user_id: Optional[str] = None
+    pay_period: Optional[str] = None
+    lifecycle_status: str
+    version: int
+    payslip_storage_provider: Optional[str] = None
+    has_local_path: bool = False
+    has_drive_file_id: bool = False
+
+
+class MissingPayslipDocumentResponse(BaseModel):
+    status: str
+    message: str
+    total: int
+    offset: int
+    limit: int
+    missing_count: int
+    payslips: List[MissingPayslipDocumentItem]
+
+
+class UnreadablePayslipDocumentItem(BaseModel):
+    """Payslip that names a locator but whose stored PDF cannot be read."""
+
+    payslip_code: str
+    employee_user_id: Optional[str] = None
+    pay_period: Optional[str] = None
+    lifecycle_status: str
+    version: int
+    payslip_storage_provider: Optional[str] = None
+    reason: str
+
+
+class UnreadablePayslipDocumentResponse(BaseModel):
+    status: str
+    message: str
+    total: int
+    offset: int
+    limit: int
+    unreadable_count: int
+    payslips: List[UnreadablePayslipDocumentItem]

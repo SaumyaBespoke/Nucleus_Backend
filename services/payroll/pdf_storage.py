@@ -1,43 +1,32 @@
-import os
+"""Compatibility helpers for payslip PDF storage roots and private responses.
+
+Document attach/resolve/delete for local and Google Drive live in
+``services.payroll.payslip_documents``. This module keeps the historical
+``PAYSLIP_STORAGE_ROOT`` export and Path-based local helpers.
+"""
+
 from pathlib import Path
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
 
+from services.payroll.storage.config import PROJECT_ROOT, local_storage_root
 
-# This module lives in services/payroll; the repository root is two levels up.
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_configured_storage_root = Path(os.getenv("PAYSLIP_STORAGE_ROOT", "payslips/output"))
-PAYSLIP_STORAGE_ROOT = (
-    _configured_storage_root
-    if _configured_storage_root.is_absolute()
-    else PROJECT_ROOT / _configured_storage_root
-).resolve()
+PAYSLIP_STORAGE_ROOT = local_storage_root()
 
 
 def resolve_stored_payslip_pdf(payslip, unavailable_detail: str = "Payslip PDF is unavailable") -> Path:
-    """Return a private, minimally validated payslip PDF or raise a safe error."""
-    if not payslip.payslip_file_path:
-        raise HTTPException(status_code=409, detail=unavailable_detail)
+    """Return a local filesystem Path for a local payslip PDF.
 
-    requested = Path(payslip.payslip_file_path)
-    resolved = requested.resolve() if requested.is_absolute() else (PROJECT_ROOT / requested).resolve()
-    try:
-        resolved.relative_to(PAYSLIP_STORAGE_ROOT)
-    except ValueError:
-        raise HTTPException(status_code=409, detail=unavailable_detail)
+    Prefer ``serve_payslip_pdf`` or ``verify_payslip_document_available`` for
+    callers that must support Google Drive as well.
+    """
+    from services.payroll.payslip_documents import load_payslip_document
 
-    if resolved.suffix.lower() != ".pdf" or not resolved.is_file():
-        raise HTTPException(status_code=409, detail=unavailable_detail)
-
-    try:
-        with resolved.open("rb") as payslip_file:
-            if payslip_file.read(5) != b"%PDF-":
-                raise HTTPException(status_code=409, detail=unavailable_detail)
-    except OSError:
-        raise HTTPException(status_code=409, detail=unavailable_detail)
-
-    return resolved
+    document = load_payslip_document(payslip, unavailable_detail=unavailable_detail)
+    if document.path:
+        return Path(document.path)
+    raise HTTPException(status_code=409, detail=unavailable_detail)
 
 
 def private_pdf_response(path: Path, *, filename: str | None = None) -> FileResponse:

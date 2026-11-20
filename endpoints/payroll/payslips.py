@@ -21,9 +21,14 @@ from schemas.payroll.payslips import (
     ReplaceRejectedPayslipRequest,
     ReplaceRejectedPayslipResponse,
 )
-from services.payroll.pdf_storage import resolve_stored_payslip_pdf
+from models.employeeDetails import nc_EmployeeDetails
 from services.payroll.notifications import deliver_notification_emails, queue_payslip_published_notifications
-from services.payroll.pdf_generation import delete_generated_payslip, generate_payslip_pdf
+from services.payroll.payslip_documents import (
+    attach_generated_payslip_pdf,
+    delete_stored_payslip_document,
+    verify_payslip_document_available,
+)
+from services.payroll.storage import PayslipDocumentStorageError
 from services.payroll.audit import record_payroll_event
 from services.payroll.access import require_active_payroll_admin
 from services.payroll.payslip_versions import (
@@ -198,7 +203,7 @@ def publishPayslip(
                 detail="The payslip is linked to a payroll run that no longer exists",
             )
 
-    resolve_stored_payslip_pdf(
+    verify_payslip_document_available(
         payslip,
         unavailable_detail="Payslip PDF is unavailable for publication",
     )
@@ -279,7 +284,11 @@ def _create_replacement_draft(
     event_action: str,
     retain_payroll_run_link: bool,
 ):
-    """Persist a new immutable draft/PDF/line set for a corrected payslip version."""
+    """Persist a new immutable draft/PDF/line set for a corrected payslip version.
+
+    The superseded payslip PDF is retained for audit; only the new draft's
+    stored document is cleaned up if this transaction fails.
+    """
     if not source.pay_period or not source.calculation_snapshot:
         raise HTTPException(status_code=409, detail="This legacy payslip has no stored calculation snapshot to replace")
     if has_newer_payslip_version(db, source):
@@ -316,12 +325,17 @@ def _create_replacement_draft(
         correction_reason=request.correction_reason.strip(), supersedes_payslip_code=source.payslip_code,
         created_by=payroll_admin.user_id,
     )
-    generated_path = None
+    generated_document = None
     try:
         db.add(replacement)
         db.flush()
-        generated_path = generate_payslip_pdf(snapshot, source.pay_period, str(replacement.payslip_code))
-        replacement.payslip_file_path = generated_path
+        employee_code = _employee_code_for_payslip(db, source)
+        generated_document = attach_generated_payslip_pdf(
+            replacement,
+            snapshot=snapshot,
+            pay_period=source.pay_period,
+            employee_code=employee_code,
+        )
         for index, line in enumerate(request.earnings, start=1):
             db.add(nc_payslip_line(
                 payslip_code=replacement.payslip_code, line_type="earning", line_key=line.line_key,
@@ -344,15 +358,36 @@ def _create_replacement_draft(
         )
         db.commit()
         db.refresh(replacement)
+    except PayslipDocumentStorageError as exc:
+        db.rollback()
+        delete_stored_payslip_document(generated_document)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except SQLAlchemyError:
         db.rollback()
-        delete_generated_payslip(generated_path)
+        delete_stored_payslip_document(generated_document)
         raise
     except Exception:
         db.rollback()
-        delete_generated_payslip(generated_path)
+        delete_stored_payslip_document(generated_document)
         raise
     return replacement
+
+
+def _employee_code_for_payslip(db: Session, payslip: nc_payslip) -> str:
+    """Resolve the employee code used in Drive folder layout."""
+    snapshot = payslip.employee_snapshot if isinstance(payslip.employee_snapshot, dict) else {}
+    code = snapshot.get("employee_code")
+    if code not in (None, ""):
+        return str(code)
+    employee = (
+        db.query(nc_EmployeeDetails)
+        .filter(nc_EmployeeDetails.user_id == payslip.job_code)
+        .order_by(nc_EmployeeDetails.employee_code.asc())
+        .first()
+    )
+    if employee is None or employee.employee_code is None:
+        raise HTTPException(status_code=409, detail="Employee code is unavailable for payslip storage")
+    return str(employee.employee_code)
 
 
 @router.post("/correctPayslip", response_model=CorrectPayslipResponse, status_code=status.HTTP_201_CREATED)

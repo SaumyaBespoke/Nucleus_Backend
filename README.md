@@ -63,16 +63,16 @@ The database is stored in the Docker volume `nucleus_postgres_data` and remains 
 
 ## Configuration
 
-The application and the development database read these values from `.env`:
+The application and the development database read these values from `.env` (see `.env.example` for the full template):
 
-- `DATABASE_URL`
-- `JWT_SECRET`
-- `JWT_ALGORITHM`
-- `JWT_EXP_MINUTES`
-- `POSTGRES_DB`
-- `POSTGRES_USER`
-- `POSTGRES_PASSWORD`
-- `POSTGRES_PORT`
+- `DATABASE_URL`, `JWT_SECRET`, `JWT_ALGORITHM`, `JWT_EXP_MINUTES`, `DATA_ENCRYPTION_KEY`
+- Compose DB: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT`
+- Unified AI: `AI_MODEL_PROVIDER` plus the selected provider key/model
+- Optional HR policy Drive: `GOOGLE_DRIVE_POLICY_FOLDER_ID`, `GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE`
+- Modular payslips: `PAYSLIP_STORAGE_PROVIDER` (`local` or `google_drive`), `PAYSLIP_STORAGE_ROOT`, and optional `PAYSLIP_GOOGLE_DRIVE_FOLDER_ID` / `PAYSLIP_GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE` (separate from policy Drive settings). Historical Drive payslips remain readable when the default provider is `local` only if the payslip Drive credentials stay configured. Apply Alembic revision `20261121_22` together with the matching ORM columns before enabling Drive. Replacement drafts attach a new PDF and retain the superseded payslip PDF for audit. Admin reports: `listPayslipsMissingDocuments` and `listPayslipsUnreadableDocuments` (report-only; do not bulk-delete Drive objects).
+- Optional payroll email: `PAYROLL_EMAIL_ENABLED` plus SMTP settings
+
+There is one unified AI assistant (`/api/1.0/ai/*`). There is no standalone Payslip AI.
 
 `.env` is ignored by Git. Commit `.env.example`, and keep real credentials and secrets out of Git.
 

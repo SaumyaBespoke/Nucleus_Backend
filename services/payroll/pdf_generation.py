@@ -4,7 +4,9 @@ from pathlib import Path
 
 from payslips.render_payslip import ROOT as PAYSLIP_ROOT
 from payslips.render_payslip import build_context_from_payslip_snapshot, render_html, render_pdf
-from services.payroll.pdf_storage import PAYSLIP_STORAGE_ROOT, PROJECT_ROOT
+from services.payroll.storage.config import PROJECT_ROOT, local_storage_root
+
+PAYSLIP_STORAGE_ROOT = local_storage_root()
 
 
 def generate_payslip_pdf(snapshot: dict, pay_period: str, payslip_code: str) -> str:
@@ -13,6 +15,7 @@ def generate_payslip_pdf(snapshot: dict, pay_period: str, payslip_code: str) -> 
     html = render_html(build_context_from_payslip_snapshot(snapshot))
     temporary_path = output_path.with_suffix(".tmp.pdf")
     try:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
         render_pdf(html, PAYSLIP_ROOT / "templates" / "payslip.css", temporary_path)
         temporary_path.replace(output_path)
     except Exception:

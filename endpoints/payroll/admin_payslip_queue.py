@@ -11,8 +11,17 @@ from database import get_db
 from models.payroll.payslips import nc_payslip
 from models.payroll.runs import nc_payroll_run
 from models.user import nc_user
-from schemas.payroll.payslips import AdminPayslipListItem, AdminPayslipListResponse
-from services.payroll.pdf_storage import private_pdf_response, resolve_stored_payslip_pdf
+from schemas.payroll.payslips import (
+    AdminPayslipListItem,
+    AdminPayslipListResponse,
+    MissingPayslipDocumentItem,
+    MissingPayslipDocumentResponse,
+    UnreadablePayslipDocumentItem,
+    UnreadablePayslipDocumentResponse,
+)
+from services.payroll.payslip_documents import serve_payslip_pdf
+from services.payroll.missing_documents import list_payslips_missing_documents
+from services.payroll.storage_reconciliation import list_payslips_unreadable_documents
 from services.payroll.access import require_active_payroll_admin
 from services.payroll.payslip_versions import latest_payslip_version_filter
 
@@ -81,5 +90,79 @@ def downloadAdminPayslip(
     ).first()
     if not payslip:
         raise HTTPException(status_code=404, detail="Payslip not found")
-    resolved = resolve_stored_payslip_pdf(payslip)
-    return private_pdf_response(resolved)
+    return serve_payslip_pdf(payslip)
+
+
+@router.get("/listPayslipsMissingDocuments", response_model=MissingPayslipDocumentResponse)
+def listPayslipsMissingDocuments(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+    pay_period: str | None = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    lifecycle_status: str | None = Query(
+        default=None,
+        pattern=r"^(draft|reviewed|rejected|published)$",
+    ),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    """Report payslips that have no stored PDF. Does not regenerate files."""
+    require_active_payroll_admin(current_user, db)
+    result = list_payslips_missing_documents(
+        db,
+        pay_period=pay_period,
+        lifecycle_status=lifecycle_status,
+        offset=offset,
+        limit=limit,
+    )
+    return MissingPayslipDocumentResponse(
+        status="success",
+        message="Payslips missing documents listed successfully",
+        total=result["total"],
+        offset=result["offset"],
+        limit=result["limit"],
+        missing_count=result["missing_count"],
+        payslips=[MissingPayslipDocumentItem(**item) for item in result["payslips"]],
+    )
+
+
+@router.get("/listPayslipsUnreadableDocuments", response_model=UnreadablePayslipDocumentResponse)
+def listPayslipsUnreadableDocuments(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+    pay_period: str | None = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    lifecycle_status: str | None = Query(
+        default=None,
+        pattern=r"^(draft|reviewed|rejected|published)$",
+    ),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    """Report payslips whose locator no longer resolves. Does not delete files."""
+    require_active_payroll_admin(current_user, db)
+    result = list_payslips_unreadable_documents(
+        db,
+        pay_period=pay_period,
+        lifecycle_status=lifecycle_status,
+        offset=offset,
+        limit=limit,
+    )
+    return UnreadablePayslipDocumentResponse(
+        status="success",
+        message="Payslips with unreadable documents listed successfully",
+        total=result["total"],
+        offset=result["offset"],
+        limit=result["limit"],
+        unreadable_count=result["unreadable_count"],
+        payslips=[
+            UnreadablePayslipDocumentItem(
+                payslip_code=item["payslip_code"],
+                employee_user_id=item.get("employee_user_id"),
+                pay_period=item.get("pay_period"),
+                lifecycle_status=item["lifecycle_status"],
+                version=item["version"],
+                payslip_storage_provider=item.get("payslip_storage_provider"),
+                reason=item["reason"],
+            )
+            for item in result["payslips"]
+        ],
+    )

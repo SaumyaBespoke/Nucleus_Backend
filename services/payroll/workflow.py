@@ -11,7 +11,7 @@ from models.user import nc_user
 from services.payroll.notifications import queue_payslip_published_notifications
 from services.payroll.audit import record_payroll_event
 from services.payroll.calculation import eligible_payroll_employee_query
-from services.payroll.pdf_storage import resolve_stored_payslip_pdf
+from services.payroll.payslip_documents import verify_payslip_document_available
 from services.payroll.payslip_versions import current_run_payslips_query
 
 
@@ -69,7 +69,10 @@ def apply_payroll_run_publication(db, *, payroll_run, payroll_admin) -> tuple[li
     if not payslips_to_publish:
         raise HTTPException(status_code=409, detail="No reviewed payslips are available for publication")
     for payslip in payslips_to_publish:
-        resolve_stored_payslip_pdf(payslip, unavailable_detail="A payslip PDF is unavailable for batch publication")
+        verify_payslip_document_available(
+            payslip,
+            unavailable_detail="A payslip PDF is unavailable for batch publication",
+        )
     published_at = datetime.now(timezone.utc)
     for payslip in payslips_to_publish:
         payslip.lifecycle_status = "published"

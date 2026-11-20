@@ -15,13 +15,43 @@ class nc_payslip(Base):
             "lifecycle_status IN ('draft', 'reviewed', 'rejected', 'published')",
             name="ck_payslip_lifecycle_status",
         ),
+        CheckConstraint(
+            "payslip_storage_provider IS NULL OR "
+            "payslip_storage_provider IN ('local', 'google_drive')",
+            name="ck_payslip_storage_provider",
+        ),
+        CheckConstraint(
+            "("
+            "payslip_storage_provider IS NULL "
+            "AND (payslip_drive_file_id IS NULL OR payslip_drive_file_id = '') "
+            ") OR ("
+            "payslip_storage_provider = 'local' "
+            "AND payslip_file_path IS NOT NULL "
+            "AND payslip_file_path <> '' "
+            "AND payslip_file_path NOT LIKE 'gdrive:%' "
+            "AND (payslip_drive_file_id IS NULL OR payslip_drive_file_id = '') "
+            ") OR ("
+            "payslip_storage_provider = 'google_drive' "
+            "AND payslip_drive_file_id IS NOT NULL "
+            "AND payslip_drive_file_id <> '' "
+            "AND (payslip_file_path IS NULL OR payslip_file_path = '') "
+            ")",
+            name="ck_payslip_storage_locator",
+        ),
     )
 
     # Legacy name: this column stores nc_user.user_id, not an employee job code.
     job_code = Column(UUID(as_uuid=True), ForeignKey("nc_user.user_id"))
     payslip_code = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     payslip_name = Column(String(100))
+    # Local relative/absolute path. After migration 20261121_22, Drive files use
+    # payslip_drive_file_id instead. Transitional ``gdrive:<file_id>`` values may
+    # still appear until that migration is applied.
     payslip_file_path = Column(String(255))
+    # Coordinated with alembic revision 20261121_22 — apply that migration before
+    # deploying this model mapping to a live database.
+    payslip_storage_provider = Column(String(20), nullable=True)
+    payslip_drive_file_id = Column(String(128), nullable=True)
     # Null for legacy payslips until they are assigned to a monthly payroll run.
     payroll_run_code = Column(
         UUID(as_uuid=True),

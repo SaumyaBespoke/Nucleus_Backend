@@ -1,4 +1,9 @@
-"""Employee-owned payslip list and download endpoints."""
+"""Employee-owned payslip list and download endpoints.
+
+Any authenticated Nucleus member may read or download their own published
+payslips. The query is always scoped to the token member id. Admin queue
+downloads remain on the Payroll Admin routes.
+"""
 
 from uuid import UUID
 
@@ -7,10 +12,17 @@ from sqlalchemy.orm import Session
 
 import security
 from database import get_db
-from models.payroll.payslips import nc_payslip
-from schemas.payroll.payslips import EmployeePayslipListItem, EmployeePayslipListResponse
-from services.payroll.pdf_storage import private_pdf_response, resolve_stored_payslip_pdf
-from services.payroll.payslip_versions import latest_payslip_version_filter
+from schemas.payroll.payslips import (
+    EmployeePayslipDetailResponse,
+    EmployeePayslipListItem,
+    EmployeePayslipListResponse,
+)
+from services.payroll.own_payslips import (
+    list_own_published_payslips,
+    own_published_payslip_detail,
+    resolve_own_published_payslip,
+)
+from services.payroll.payslip_documents import payslip_has_document, serve_payslip_pdf
 
 
 router = APIRouter()
@@ -25,25 +37,43 @@ def getPayslip(
     limit: int = Query(default=20, ge=1, le=100),
 ):
     """Return the caller's latest published payslip(s), optionally for one month."""
-    security.require_roles(current_user, db, (security.EMPLOYEE_ACCESS_LEVEL,))
-    query = db.query(nc_payslip).filter(
-        nc_payslip.job_code == current_user["member_id"],
-        nc_payslip.lifecycle_status == "published",
-        nc_payslip.pay_period.isnot(None),
-        latest_payslip_version_filter(published_only=True),
+    user = security.get_request_user(current_user, db)
+    result = list_own_published_payslips(
+        db,
+        user.user_id,
+        pay_period=pay_period,
+        offset=offset,
+        limit=limit,
     )
-    if pay_period:
-        query = query.filter(nc_payslip.pay_period == pay_period)
-    total = query.count()
-    payslips = query.order_by(
-        nc_payslip.pay_period.desc(), nc_payslip.version.desc(), nc_payslip.published_at.desc()
-    ).offset(offset).limit(limit).all()
     return EmployeePayslipListResponse(
-        status="success", message="Published payslips fetched successfully", total=total, offset=offset, limit=limit,
-        payslips=[EmployeePayslipListItem(
-            payslip_code=str(payslip.payslip_code), pay_period=payslip.pay_period,
-            payslip_name=payslip.payslip_name, version=payslip.version, published_at=payslip.published_at,
-        ) for payslip in payslips],
+        status="success",
+        message="Published payslips fetched successfully",
+        total=result["total"],
+        offset=result["offset"],
+        limit=result["limit"],
+        payslips=[EmployeePayslipListItem(**item) for item in result["payslips"]],
+    )
+
+
+@router.get("/getPayslipDetail", response_model=EmployeePayslipDetailResponse)
+def getPayslipDetail(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+    payslip_code: UUID | None = Query(default=None),
+    pay_period: str | None = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+):
+    """Return amounts and line items for one of the caller's published payslips."""
+    user = security.get_request_user(current_user, db)
+    detail = own_published_payslip_detail(
+        db,
+        user.user_id,
+        payslip_code=payslip_code,
+        pay_period=pay_period,
+    )
+    return EmployeePayslipDetailResponse(
+        status="success",
+        message="Published payslip detail fetched successfully",
+        **detail,
     )
 
 
@@ -54,18 +84,18 @@ def downloadFile(
     db: Session = Depends(get_db),
 ):
     """Download the caller's latest published payslip PDF by payslip ID."""
-    security.require_roles(current_user, db, (security.EMPLOYEE_ACCESS_LEVEL,))
-    payslip = db.query(nc_payslip).filter(
-        nc_payslip.payslip_code == payslip_code,
-        nc_payslip.job_code == current_user["member_id"],
-        nc_payslip.lifecycle_status == "published",
-        nc_payslip.pay_period.isnot(None),
-        latest_payslip_version_filter(published_only=True),
-    ).first()
-    if not payslip or not payslip.payslip_file_path:
-        raise HTTPException(status_code=404, detail="Published payslip not found")
+    user = security.get_request_user(current_user, db)
+    payslip = resolve_own_published_payslip(
+        db,
+        user.user_id,
+        payslip_code=payslip_code,
+    )
+    if not payslip_has_document(payslip):
+        raise HTTPException(status_code=404, detail="Published payslip file is unavailable")
     try:
-        resolved = resolve_stored_payslip_pdf(payslip, unavailable_detail="Published payslip file is unavailable")
+        return serve_payslip_pdf(
+            payslip,
+            unavailable_detail="Published payslip file is unavailable",
+        )
     except HTTPException:
         raise HTTPException(status_code=404, detail="Published payslip not found")
-    return private_pdf_response(resolved)
