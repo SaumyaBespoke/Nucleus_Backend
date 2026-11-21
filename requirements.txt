@@ -19,33 +19,12 @@ pydantic[email]==2.9.2
 # Utilities
 python-dotenv==1.0.1
 
-# Langchain
-langchain
+# Unified AI assistant (LangGraph + provider adapters)
 langchain-core
 langgraph==1.2.23
-
-# OpenAI integration
 langchain-openai
-
-# Anthropic integration
 langchain-anthropic
-
-# Google Gemini (PaLM) integration
 langchain-google-genai
-google-generativeai
-
-# Hugging Face integration
-langchain-huggingface
-huggingface-hub
-
-# Azure OpenAI integration
-
-# Ollama integration
-transformers
-
-# Machine learning
-numpy
-scikit-learn
 
 # Testing
 pytest==8.3.5
@@ -56,7 +35,7 @@ PyPDF2==3.0.1
 google-api-python-client==2.202.0
 google-auth==2.62.2
 
-# Payslip PDF rendering and the conversational payslip assistant.
+# Modular payslip PDF rendering.
 # requests stays unpinned: google-api-core already requires requests>=2.33.
 jinja2==3.1.6
 playwright==1.58.0

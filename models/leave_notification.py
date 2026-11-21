@@ -1,7 +1,9 @@
-"""Transactional outbox and in-app notification.
+"""Transactional outbox and centralized in-app notification inbox.
 
-Retry state stays on the outbox. The notification row stores ``read_at`` only.
-HR authority is ``nc_user.accessLevel`` 5, not a leave-owned membership table.
+LMS events still flow through ``nc_leave_outbox``. Payroll and employee
+details may insert ``nc_notification`` rows directly with a ``resource_key``
+for idempotency. Retry state stays on the outbox. The notification row
+stores ``read_at`` only for read state.
 """
 
 import uuid
@@ -36,6 +38,8 @@ _EVENT_TYPES = (
     "leave_approval_reminder",
 )
 _EVENT_SQL = ", ".join(f"'{name}'" for name in _EVENT_TYPES)
+_MODULES = ("lms", "payroll", "employee_details")
+_MODULE_SQL = ", ".join(f"'{name}'" for name in _MODULES)
 
 
 def _uuid_pk(name: str) -> Column:
@@ -119,11 +123,13 @@ class nc_leave_outbox(Base):
 
 
 class nc_notification(Base):
+    """Centralized in-app notification row for LMS, payroll, and employee details."""
+
     __tablename__ = "nc_notification"
     __table_args__ = (
         CheckConstraint(
-            f"notification_type IN ({_EVENT_SQL})",
-            name="ck_nc_notification_type",
+            f"module IN ({_MODULE_SQL})",
+            name="ck_nc_notification_module",
         ),
         UniqueConstraint(
             "outbox_id",
@@ -136,22 +142,35 @@ class nc_notification(Base):
             "read_at",
             "created_at",
         ),
+        Index(
+            "uq_nc_notification_recipient_type_resource",
+            "recipient_user_id",
+            "notification_type",
+            "resource_key",
+            unique=True,
+            postgresql_where=text("resource_key IS NOT NULL"),
+        ),
     )
 
     notification_id = _uuid_pk("notification_id")
     outbox_id = Column(
         UUID(as_uuid=True),
         ForeignKey("nc_leave_outbox.outbox_id", ondelete=_NO_ACTION),
-        nullable=False,
+        nullable=True,
     )
     recipient_user_id = Column(
         UUID(as_uuid=True),
         ForeignKey(_USER_ID, ondelete=_NO_ACTION),
         nullable=False,
     )
+    module = Column(
+        String(32), nullable=False, default="lms", server_default=text("'lms'")
+    )
     notification_type = Column(String(50), nullable=False)
     title = Column(String(150), nullable=False)
     body = Column(String(1000), nullable=False)
+    destination = Column(String(255), nullable=True)
+    resource_key = Column(String(150), nullable=True)
     leave_request_code = _optional_fk(
         "leave_request_code", "nc_leave_request.leave_request_code"
     )

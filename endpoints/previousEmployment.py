@@ -13,6 +13,7 @@ from schemas.previousEmployment import (
     ExperienceUpdate,
     ExperienceWriteResponse,
 )
+from services.employee.verification import evidence_verification_status
 from services.personal_info import (
     actor_id,
     finalize_update,
@@ -48,6 +49,7 @@ def _data(row: nc_PreviousEmployment) -> dict:
         "currently_working": bool(row.currently_working),
         "location": row.location,
         "document_id": str(row.document_id) if row.document_id else None,
+        "verification_status": evidence_verification_status(row.document_id),
     }
 
 

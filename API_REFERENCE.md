@@ -242,53 +242,20 @@ This document provides text-based API documentation for the current backend impl
 
 ## Compensation APIs
 
-### `POST /addCompensationDetails`
-- **Auth:** Required (recruiter/admin)
-- **Request body (JSON):**
-  - `job_code`
-  - `basic_salary`, `hra`, `special_allowance`, `bonus`
-  - `pf`, `professional_tax`, `tds`, `net_pay`
-- **Response (success):**
-  - `status`
-  - `message`
-  - `updated_by_member_id`
-  - `updated_details_for_job_code`
+Modular payroll compensation lives under `/api/1.0` (`endpoints/payroll/compensation.py`). Obsolete legacy routes (`/addCompensationDetails`, `/updateCompensationDetails`, `/getCompensationDetails`, `/getMemberCompensationDetails`, `/compensation`) are not registered.
 
-### `POST /updateCompensationDetails`
-- **Auth:** Required (recruiter/admin)
-- **Request body (JSON):**
-  - same fields as `POST /addCompensationDetails`
-- **Response (success):**
-  - `status`
-  - `message`
-  - `member_id`
-  - `job_code`
+### `POST /createCompensationVersion`
+- **Auth:** Required (payroll admin)
+- **Request body:** compensation version payload (`employee_user_id`, effective dates, pay components)
+- **Response:** created compensation version
 
-### `GET /getCompensationDetails`
+### `GET /getActiveCompensation`
 - **Auth:** Required
-- **Request body:** None
-- **Response (success):**
-  - `status`
-  - `compensationDetails` (list)
+- **Response:** active compensation version for the caller (or managed employee when authorized)
 
-### `GET /getMemberCompensationDetails`
-- **Auth:** Required (recruiter/admin)
-- **Request body:** Current code expects body model (`job_code`) even for GET.
-- **Response (success):**
-  - `status`
-  - `compensationDetails` (list)
-
-### `GET /compensation`
+### `GET /getCompensationHistory`
 - **Auth:** Required
-- **Query params:**
-  - `employee_id` (optional; recruiter/admin only)
-- **Response (success):**
-  - `employee_id`
-  - `employee_code`
-  - pay components: `basic`, `hra`, `special_allowance`, `bonus`
-  - deductions: `pf_employer`, `professional_tax`, `tds`
-  - totals: `gross`, `net`
-  - `generated_at`
+- **Response:** compensation version history
 
 ---
 

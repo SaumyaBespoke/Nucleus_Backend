@@ -27,7 +27,8 @@ from services.leave.balance_service import list_balances
 from services.leave.decision_service import list_approvals
 from services.leave.employment_service import read_own_employment
 from services.leave.identity import EmployeeNotFound, resolve_active_employee
-from services.leave.notification_service import list_notifications
+from services.notifications import list_notifications
+from services.notifications.inbox import MODULE_LMS
 from services.ai.leave.policy_qa import (
     available_policy_documents,
     policy_content_result,
@@ -520,14 +521,20 @@ def leave_tools(current_user: dict, db) -> list:
         """Read the latest leave notifications for the signed-in user."""
 
         def _read():
-            # list_notifications is newest first and is not limited in the service.
+            # Query filters to LMS at the service layer so payroll and
+            # employee_details rows never enter this leave-specific tool.
             # Ownership is checked again, then the newest rows are kept.
-            rows = list_notifications(db, user_id=member_id)
+            page = list_notifications(
+                db,
+                user_id=member_id,
+                module=MODULE_LMS,
+                limit=NOTIFICATION_LIMIT,
+            )
             owned = [
-                row for row in rows
+                row for row in page.notifications
                 if str(row.recipient_user_id) == str(member_id)
             ]
-            return [_notification_view(row) for row in owned[:NOTIFICATION_LIMIT]]
+            return [_notification_view(row) for row in owned]
 
         return tool_result(db, _read, LEAVE_UNAVAILABLE)
 

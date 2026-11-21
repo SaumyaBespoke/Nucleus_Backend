@@ -11,6 +11,12 @@ from uuid import UUID
 from database import SessionLocal
 from models.payroll.notifications import nc_payroll_notification
 from models.user import nc_user
+from services.notifications.inbox import (
+    ANNUAL_TAX_DESTINATION,
+    MODULE_PAYROLL,
+    PAYSLIP_DESTINATION,
+    create_in_app_notification,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -30,7 +36,12 @@ def email_delivery_configured() -> bool:
 
 
 def queue_payslip_published_notifications(db, payslips, created_by) -> list[nc_payroll_notification]:
-    """Queue one private notification for each newly published payslip."""
+    """Queue payroll-table and centralized inbox rows after a payslip is published.
+
+    Callers must only invoke this after the payslip document is verified
+    available. Duplicate publishes for the same payslip_code are ignored by
+    unique constraints on both stores. Amounts are never included in the body.
+    """
     email_is_configured = email_delivery_configured()
     notifications = []
     for payslip in payslips:
@@ -49,22 +60,36 @@ def queue_payslip_published_notifications(db, payslips, created_by) -> list[nc_p
         )
         db.add(notification)
         notifications.append(notification)
+        create_in_app_notification(
+            db,
+            recipient_user_id=payslip.job_code,
+            module=MODULE_PAYROLL,
+            notification_type="payslip_published",
+            title="New payslip available",
+            body=f"Your payslip for {payslip.pay_period} is now available.",
+            resource_key=f"payslip_published:{payslip.payslip_code}",
+            destination=PAYSLIP_DESTINATION,
+        )
     return notifications
 
 
 def queue_annual_tax_published_notification(db, computation, created_by) -> nc_payroll_notification:
-    """Queue a private in-app notification after a tax projection is approved.
+    """Queue payroll-table and centralized inbox rows after a tax PDF is stored.
 
-    It deliberately does not claim to be Form 16: Form 16 is a statutory
-    year-end certificate and must be produced only by the approved compliance
-    process.
+    Callers must invoke this only after ``statement_file_path`` is set from a
+    successful PDF generation. It deliberately does not claim to be Form 16:
+    Form 16 is a statutory year-end certificate and must be produced only by
+    the approved compliance process. Duplicate publishes for the same
+    tax_computation_code are ignored by unique constraints on both stores.
     """
     email_is_configured = email_delivery_configured()
+    title = "Annual tax projection updated"
+    body = f"Your payroll tax projection for FY {computation.tax_year} is available."
     notification = nc_payroll_notification(
         user_id=computation.employee_user_id,
         notification_type="annual_tax_computation_published",
-        title="Annual tax projection updated",
-        body=f"Your payroll tax projection for FY {computation.tax_year} is available.",
+        title=title,
+        body=body,
         resource_code=computation.tax_computation_code,
         delivery_status="in_app",
         email_delivery_status="pending" if email_is_configured else "not_configured",
@@ -72,6 +97,16 @@ def queue_annual_tax_published_notification(db, computation, created_by) -> nc_p
         created_by=created_by,
     )
     db.add(notification)
+    create_in_app_notification(
+        db,
+        recipient_user_id=computation.employee_user_id,
+        module=MODULE_PAYROLL,
+        notification_type="annual_tax_computation_published",
+        title=title,
+        body=body,
+        resource_key=f"annual_tax_computation_published:{computation.tax_computation_code}",
+        destination=ANNUAL_TAX_DESTINATION,
+    )
     return notification
 
 

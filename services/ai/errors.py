@@ -60,6 +60,17 @@ def tool_result(db, call, fallback: str) -> str:
     """Run one read and return JSON the model can use."""
     try:
         return dump_tool_result(call())
+    except HTTPException as exc:
+        rollback_session(db)
+        # Surface field validation so the assistant can explain without inventing values.
+        if exc.status_code == 422 and isinstance(exc.detail, str) and exc.detail.strip():
+            return dump_tool_result(
+                {
+                    "error": " ".join(exc.detail.split()),
+                    "validation_failed": True,
+                }
+            )
+        return dump_tool_result({"error": public_error(exc, fallback)})
     except Exception as exc:
         rollback_session(db)
         return dump_tool_result({"error": public_error(exc, fallback)})

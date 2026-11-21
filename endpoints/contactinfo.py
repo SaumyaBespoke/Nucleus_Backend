@@ -130,6 +130,15 @@ def updatecontactInfo(
             raise HTTPException(status_code=404, detail="contact details do not exist")
 
         provided = postcontactDetails.model_dump(exclude_unset=True)
+        # Employees updating their own contact must use PUT /me/contact so
+        # field-level self-service rules are enforced in one place.
+        if employee_code is None and str(employee.user_id) == str(
+            actor_id(current_user)
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Use PUT /api/1.0/me/contact for employee self-service contact updates",
+            )
         changed = []
         for column in CONTACT_COLUMNS:
             if column in provided:

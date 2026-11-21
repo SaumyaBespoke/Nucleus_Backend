@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from models.leave_notification import nc_leave_outbox, nc_notification
 from models.user import nc_user
-from services.leave.notification_service import (
+from services.notifications import (
     NotificationError,
     NotificationNotFound,
     mark_notification_read,

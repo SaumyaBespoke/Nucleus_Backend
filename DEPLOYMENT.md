@@ -83,6 +83,8 @@ python -m alembic upgrade head
 
 `python -m alembic upgrade head` applies only revisions that the target database has not recorded. Run it on a new or reset database before the API starts. A database already stamped at revision `6653aefa3eac` already has the initial schema, so that command does not run the initial migration again. Do not downgrade a database that already contains application data.
 
+Revision `20261121_23` (unified in-app notifications) extends `nc_notification` for payroll and employee_details producers. Its **downgrade is destructive**: it deletes non-LMS notification rows and every row with `outbox_id IS NULL`. If that inbox data must be recovered after a downgrade, restore from a pre-downgrade database backup. Prefer `alembic upgrade head` only; do not run `alembic downgrade` against a shared or production database that already holds notification history.
+
 There is no automatic migration step in this repository. Whatever starts the application in production has to run the command above as a separate step first.
 
 Leave revisions `e7a1c4b89f20`, `b7e2c91a4d08`, and `c3a91e7b4d20` are included in `head`. `c3a91e7b4d20` sets earned leave to 24 days and removes unused casual and sick type rows. It stops, without deleting history, when a casual or sick balance, request, or ledger row already exists. Do not run the upgrade against a shared database until that revision has been reviewed.
@@ -104,29 +106,23 @@ Optional policy-document settings, both required before the Drive routes can rea
 - `GOOGLE_DRIVE_POLICY_FOLDER_ID`
 - `GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE`
 
-## Unified AI assistant migrations (future approved deploy)
+## Unified AI assistant
 
-The unified assistant stores conversations, messages, and single-use confirmation hashes in PostgreSQL. These revisions are present in the repository and **must not** be applied until an explicit deployment approval for the target database:
+The unified assistant stores conversations, messages, and single-use confirmation hashes in PostgreSQL (Alembic revisions `20261120_20` and `20261120_21`, included in `head`). There is no separate Payslip AI assistant; payroll/payslip actions go through `/api/1.0/ai/chat` and the modular Payroll APIs.
 
-| Revision | Purpose |
-|----------|---------|
-| `20261120_20` | `nc_ai_conversation`, `nc_ai_confirmation` (token hash only) |
-| `20261120_21` | `nc_ai_message`, conversation `context` / `updated_at` |
+Before applying migrations on a shared database:
 
-Safe plan for a **non-production validation** database first:
-
-1. Confirm `DATABASE_URL` points at the intended isolated database (never the live application DB by accident).
-2. `alembic current` and verify identity of the database name.
-3. `alembic upgrade 20261120_21` only after approval.
+1. Confirm `DATABASE_URL` points at the intended database.
+2. `alembic current` and verify the database name.
+3. Take a backup, then `alembic upgrade head` only after approval.
 4. Smoke-test `/api/1.0/ai/conversations`, `/api/1.0/ai/chat`, and `/api/1.0/ai/confirmations/consume`.
-5. Repeat on production only with a change window and backup.
 
 Required AI environment variables (values are secrets; keep them out of source control):
 
 - `AI_MODEL_PROVIDER` (`openai` default, or `anthropic` / `google`)
 - Matching provider key and model name (`OPENAI_API_KEY` + `OPENAI_MODEL`, or Anthropic/Google equivalents)
 
-The API process must reach the same database that holds these AI tables. No separate confirmation worker is required; consume runs in the request transaction. Optional post-commit payroll email delivery is best-effort after a successful publish commit.
+The API process must reach the same database that holds these AI tables. No separate confirmation worker is required; consume runs in the request transaction. Optional post-commit payroll email delivery is best-effort after a successful publish commit when `PAYROLL_EMAIL_ENABLED` and SMTP settings are configured.
 
 ## Troubleshooting
 

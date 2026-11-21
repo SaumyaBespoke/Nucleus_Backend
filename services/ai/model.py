@@ -4,9 +4,15 @@ OpenAI is the initial provider. The graph and tools depend only on the
 LangChain chat-model methods ``bind_tools`` and ``invoke``.
 """
 
+import json
+import logging
 import os
+import sys
+import types
 
 from fastapi import HTTPException
+
+logger = logging.getLogger(__name__)
 
 
 class ModelConfigurationError(Exception):
@@ -25,9 +31,69 @@ def _required(name: str) -> str:
     return value
 
 
+def _ensure_jiter_compat() -> None:
+    """Make openai importable when the native jiter DLL is blocked.
+
+    Recent ``openai`` wheels import ``jiter`` while constructing ChatOpenAI.
+    On some Windows hosts Application Control blocks that native module and
+    the assistant fails before any network call. Prefer the real package when
+    it loads; otherwise install a small JSON-compatible stub.
+    """
+
+    try:
+        import jiter  # noqa: F401
+        return
+    except ImportError:
+        pass
+
+    if "jiter" in sys.modules:
+        return
+
+    stub = types.ModuleType("jiter")
+
+    def from_json(json_data, /, **_kwargs):
+        if isinstance(json_data, memoryview):
+            json_data = json_data.tobytes()
+        if isinstance(json_data, (bytes, bytearray)):
+            json_data = bytes(json_data).decode("utf-8")
+        return json.loads(json_data)
+
+    def cache_clear() -> None:
+        return None
+
+    def cache_usage() -> int:
+        return 0
+
+    class LosslessFloat:
+        def __init__(self, json_float: bytes):
+            self._json_float = json_float
+
+        def as_decimal(self):
+            import decimal
+
+            return decimal.Decimal(self._json_float.decode("utf-8"))
+
+        def __float__(self) -> float:
+            return float(self._json_float)
+
+        def __bytes__(self) -> bytes:
+            return self._json_float
+
+    stub.from_json = from_json
+    stub.cache_clear = cache_clear
+    stub.cache_usage = cache_usage
+    stub.LosslessFloat = LosslessFloat
+    stub.__all__ = ["from_json", "cache_clear", "cache_usage", "LosslessFloat"]
+    sys.modules["jiter"] = stub
+    logger.warning(
+        "native jiter module unavailable; using a pure-Python JSON fallback for OpenAI"
+    )
+
+
 def _build_openai():
     _required("OPENAI_API_KEY")
     model_name = _required("OPENAI_MODEL")
+    _ensure_jiter_compat()
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(

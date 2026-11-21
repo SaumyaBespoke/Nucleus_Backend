@@ -22,7 +22,7 @@ from models.leave_policy import nc_leave_policy, nc_leave_type
 from models.leave_request import nc_leave_cancellation, nc_leave_request
 from models.user import nc_user
 from services.leave.commands import execute_command, main, requeue_outbox, run_outbox_worker
-from services.leave.notification_service import (
+from services.notifications import (
     NotificationNotFound,
     list_notifications,
     mark_notification_read,
@@ -562,8 +562,8 @@ def test_recipient_reads_only_their_notification(postgres_db):
     row.attempt_count = 1
     postgres_db.flush()
     deliver_claimed(postgres_db, row.outbox_id, now=NOW)
-    own = list_notifications(postgres_db, user_id=employee.user_id)
-    theirs = list_notifications(postgres_db, user_id=other.user_id)
+    own = list_notifications(postgres_db, user_id=employee.user_id).notifications
+    theirs = list_notifications(postgres_db, user_id=other.user_id).notifications
     assert [item.recipient_user_id for item in own] == [employee.user_id]
     assert theirs == ()
 

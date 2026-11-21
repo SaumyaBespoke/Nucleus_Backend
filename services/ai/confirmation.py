@@ -18,14 +18,23 @@ import secrets
 import uuid
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from database import SessionLocal
+from schemas.ai.assistant import validate_confirmation_result
 from services.ai.leave.mutations import HANDLERS
 from services.leave.decision_service import DecisionError
 from services.leave.identity import IdentityError
 from services.leave.request_service import RequestError
+
+
+class ConfirmationResponseInvalid(Exception):
+    """Handler returned a payload that cannot be returned to the client.
+
+    Raised before commit so the claim and domain write roll back together.
+    """
 
 
 CONFIRMATION_INVALID = "This confirmation is no longer valid."
@@ -382,9 +391,18 @@ def execute_confirmation(session, *, member_id: UUID, token: str, conversation_i
             session.rollback()
             raise ConfirmationInvalid()
         try:
-            result = handler(session, member_id, document)
+            raw_result = handler(session, member_id, document)
+            # Validate the HTTP response shape before commit so a ResponseValidationError
+            # cannot occur after a successful write, and so a bad payload rolls back the claim.
+            try:
+                result = validate_confirmation_result(raw_result)
+            except ValidationError as exc:
+                session.rollback()
+                raise ConfirmationResponseInvalid(str(exc)) from exc
             session.commit()
             committed = True
+        except ConfirmationResponseInvalid:
+            raise
         except Exception:
             session.rollback()
             raise
@@ -422,6 +440,12 @@ def confirmation_failure(exc: BaseException):
 
     if isinstance(exc, ConfirmationInvalid):
         return HTTPException(status_code=409, detail=CONFIRMATION_INVALID)
+    if isinstance(exc, ConfirmationResponseInvalid):
+        # Validation failed before commit; the claim and write were rolled back.
+        return HTTPException(
+            status_code=500,
+            detail="Confirmation result could not be returned; no changes were saved.",
+        )
     if isinstance(exc, HTTPException):
         return exc
     if isinstance(exc, (RequestError, DecisionError, IdentityError)):

@@ -8,6 +8,8 @@ service without committing that service's transaction.
 from datetime import date
 import uuid
 
+from services.ai.employee.section_mutations import SECTION_HANDLERS
+from services.ai.employee.self_service_mutations import SELF_SERVICE_HANDLERS
 from services.leave.policy_service import set_employment_dates, set_joining_date
 import security
 
@@ -105,3 +107,5 @@ EMPLOYEE_HANDLERS = {
     SET_LAST_WORKING_DATE: set_employee_last_working_date,
     SET_REPORTING_MANAGER: set_employee_reporting_manager,
 }
+EMPLOYEE_HANDLERS.update(SELF_SERVICE_HANDLERS)
+EMPLOYEE_HANDLERS.update(SECTION_HANDLERS)

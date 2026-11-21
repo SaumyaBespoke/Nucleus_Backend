@@ -3,12 +3,16 @@
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from functools import reduce
+from operator import or_
 import json
 import uuid
-from typing import Optional
+from typing import Optional, Union
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+
+from schemas.ai.profile_confirmations import PROFILE_CONFIRMATION_MODELS
 
 HISTORY_LIMIT = 12
 
@@ -162,6 +166,42 @@ class ConfirmedPayrollPublication(BaseModel):
     published_at: datetime
 
 
+CONFIRMATION_RESULT_MODELS = (
+    ConfirmedLeaveRequest,
+    ConfirmedLeaveCancellation,
+    ConfirmedLeaveDecision,
+    ConfirmedEmploymentUpdate,
+    ConfirmedPayrollPublication,
+    *PROFILE_CONFIRMATION_MODELS,
+)
+
+ConfirmationResult = Union[CONFIRMATION_RESULT_MODELS]  # type: ignore[valid-type]
+ConfirmationResultAdapter = TypeAdapter(ConfirmationResult)
+# Keep a PEP-604 union for FastAPI response_model annotations.
+ConfirmationResultUnion = reduce(or_, CONFIRMATION_RESULT_MODELS)
+
+
+def validate_confirmation_result(result) -> dict:
+    """Validate a handler result against the consume-endpoint response union.
+
+    Returns a dict suitable for FastAPI response_model serialization. Raises
+    pydantic.ValidationError when the handler payload cannot be returned.
+    """
+    model = ConfirmationResultAdapter.validate_python(result)
+    return model.model_dump()
+
+
+class PayslipActionResponse(BaseModel):
+    """Structured payslip view/download action for the chat client."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    intent: str = Field(pattern=r"^(view_payslip|download_payslip)$")
+    payslip_code: UUID
+    pay_period: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    has_document: bool = False
+
+
 class AssistantChatResponse(BaseModel):
     """The assistant's final text for this turn."""
 
@@ -170,6 +210,7 @@ class AssistantChatResponse(BaseModel):
     message: str = Field(min_length=1)
     conversation_id: UUID
     confirmation: Optional[ConfirmationResponse] = None
+    payslip_action: Optional[PayslipActionResponse] = None
 
 
 class CreateConversationResponse(BaseModel):

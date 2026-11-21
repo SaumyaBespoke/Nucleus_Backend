@@ -376,9 +376,16 @@ def set_joining_date(
     joining = _optional_date(date_of_joining, "date_of_joining")
     with session.begin_nested():
         employee = _lock_employee(session, job_code)
+        previous = employee.date_of_joining
         _require_employment_order(joining, employee.last_working_date)
         employee.date_of_joining = joining
         session.flush()
+        if previous != joining and employee.user_id is not None:
+            from services.notifications.employee_events import (
+                notify_joining_date_updated,
+            )
+
+            notify_joining_date_updated(session, employee=employee)
     return _employment_record(employee)
 
 
@@ -416,6 +423,8 @@ def set_employment_dates(
         _eligible_user(session, manager_id)
     with session.begin_nested():
         employee = _lock_employee(session, job_code)
+        previous_last = employee.last_working_date
+        previous_manager = employee.reporting_manager_user_id
         stored_last = (
             employee.last_working_date if last_working is _OMITTED else last_working
         )
@@ -425,6 +434,22 @@ def set_employment_dates(
         if manager_id is not _OMITTED:
             employee.reporting_manager_user_id = manager_id
         session.flush()
+        if employee.user_id is not None:
+            from services.notifications.employee_events import (
+                notify_employment_fields_updated,
+            )
+
+            notify_employment_fields_updated(
+                session,
+                employee=employee,
+                last_working_changed=(
+                    last_working is not _OMITTED and previous_last != employee.last_working_date
+                ),
+                manager_changed=(
+                    manager_id is not _OMITTED
+                    and previous_manager != employee.reporting_manager_user_id
+                ),
+            )
     return _employment_record(employee)
 
 

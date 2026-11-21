@@ -53,6 +53,7 @@ class ExperienceData(BaseModel):
     currently_working: bool
     location: Optional[str] = None
     document_id: Optional[str] = None
+    verification_status: str = "unverified"
 
 
 class ExperienceListResponse(BaseModel):

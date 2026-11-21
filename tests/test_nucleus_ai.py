@@ -204,9 +204,11 @@ def test_role_filter_keeps_payroll_admin_and_employee_tools_apart():
     admin_names = {tool.name for tool in available_tools(principal(admin), Database(admin))}
 
     assert "list_published_payslips" in employee_names
+    assert "get_my_payslip_details" in employee_names
     assert "list_payroll_runs" not in employee_names
     assert "list_payroll_runs" in admin_names
-    assert "list_published_payslips" not in admin_names
+    assert "list_published_payslips" in admin_names
+    assert "get_my_payslip_details" in admin_names
     assert "list_leave_balances" in employee_names
     assert "view_employee_profile" in admin_names
     assert "read_profile_completeness" in employee_names
@@ -238,8 +240,13 @@ def test_one_turn_returns_leave_and_payslip_results_to_the_model(monkeypatch):
         lambda db, **kwargs: (_balance_mapping("12"),),
     )
     monkeypatch.setattr(
-        "services.ai.payroll.tools.getPayslip",
-        lambda **kwargs: {"payslips": [_published_payslip()]},
+        "services.ai.payroll.tools.list_own_published_payslips",
+        lambda db, member_id, **kwargs: {
+            "total": 1,
+            "offset": 0,
+            "limit": 20,
+            "payslips": [_published_payslip()],
+        },
     )
 
     answer = run_assistant("Show my leave balance and payslip", [], current, Database(record))
@@ -442,7 +449,8 @@ def test_end_to_end_payslip_and_payroll_publication_status_for_admin(monkeypatch
     assert "partially published" in answer
     assert "list_payroll_run_summary" in model.bound
     assert "list_admin_payslip_queue" in model.bound
-    assert "list_published_payslips" not in model.bound
+    assert "list_published_payslips" in model.bound
+    assert "get_my_payslip_details" in model.bound
     tool_results = "\n".join(
         str(message.content)
         for message in model.calls[1]
@@ -559,12 +567,13 @@ def test_end_to_end_cross_module_authorization_stays_separated(monkeypatch):
     }.isdisjoint(employee_names)
 
     assert "view_employee_profile" in org_names
+    assert "list_published_payslips" in org_names
+    assert "get_my_payslip_details" in org_names
     assert {
         "list_payroll_runs",
         "propose_payroll_run_publication",
         "list_hr_leave_balances",
         "propose_joining_date",
-        "list_published_payslips",
     }.isdisjoint(org_names)
 
     hr_only = {
@@ -579,8 +588,9 @@ def test_end_to_end_cross_module_authorization_stays_separated(monkeypatch):
     assert {
         "list_payroll_runs",
         "propose_payroll_run_publication",
-        "list_published_payslips",
     }.isdisjoint(hr_names)
+    assert "list_published_payslips" in hr_names
+    assert "get_my_payslip_details" in hr_names
 
     assert {
         "list_payroll_runs",
@@ -854,6 +864,43 @@ def test_missing_provider_configuration_fails_clearly(monkeypatch):
     with pytest.raises(HTTPException) as unknown:
         build_chat_model()
     assert unknown.value.status_code == 503
+
+
+def test_openai_factory_survives_blocked_jiter_native_module(monkeypatch):
+    import builtins
+    import sys
+
+    monkeypatch.setenv("AI_MODEL_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-test")
+    sys.modules.pop("jiter", None)
+
+    real_import = builtins.__import__
+
+    def blocked_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "jiter" or name.startswith("jiter."):
+            raise ImportError("DLL load failed while importing jiter: blocked")
+        return real_import(name, globals, locals, fromlist, level)
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            return self
+
+        def invoke(self, messages):
+            return AIMessage(content="ok")
+
+    monkeypatch.setattr(builtins, "__import__", blocked_import)
+    monkeypatch.setattr("langchain_openai.ChatOpenAI", FakeOpenAI)
+
+    model = build_chat_model()
+
+    assert isinstance(model, FakeOpenAI)
+    assert "jiter" in sys.modules
+    assert callable(sys.modules["jiter"].from_json)
+    assert sys.modules["jiter"].from_json(b'{"a":1}') == {"a": 1}
 
 
 def test_another_provider_is_selected_without_changing_the_graph(monkeypatch):
@@ -2637,24 +2684,32 @@ def test_payroll_http_publication_still_commits_for_the_existing_route():
         monkeypatch.undo()
 
 
-def test_published_payslip_tool_uses_the_employee_access_constant(monkeypatch):
-    record = user(security.EMPLOYEE)
-    seen = []
-    original = security.require_roles
+def test_published_payslip_tool_is_available_for_own_reads_across_roles(monkeypatch):
+    employee = user(security.EMPLOYEE)
+    hr = user(security.HR_ADMIN)
+    monkeypatch.setattr(
+        "services.ai.payroll.tools.list_own_published_payslips",
+        lambda db, member_id, **kwargs: {
+            "total": 0,
+            "offset": 0,
+            "limit": 20,
+            "payslips": [],
+        },
+    )
+    employee_tools_map = {
+        tool.name: tool for tool in payroll_tools(principal(employee), Database(employee))
+    }
+    hr_tools_map = {tool.name: tool for tool in payroll_tools(principal(hr), Database(hr))}
 
-    def require_roles(current_user, db, allowed):
-        seen.append(allowed)
-        return original(current_user, db, allowed)
+    rendered = employee_tools_map["list_published_payslips"].invoke({})
+    hr_rendered = hr_tools_map["list_published_payslips"].invoke({})
 
-    monkeypatch.setattr("services.ai.payroll.tools.security.require_roles", require_roles)
-    monkeypatch.setattr("services.ai.payroll.tools.getPayslip", lambda **kwargs: {"payslips": []})
-    tools = {tool.name: tool for tool in payroll_tools(principal(record), Database(record))}
-
-    rendered = tools["list_published_payslips"].invoke({})
-
-    assert (security.EMPLOYEE_ACCESS_LEVEL,) in seen
-    assert "list_payroll_runs" not in tools
+    assert "list_payroll_runs" not in employee_tools_map
+    assert "list_payroll_runs" not in hr_tools_map
+    assert "get_my_payslip_details" in employee_tools_map
+    assert "get_my_payslip_details" in hr_tools_map
     assert "payslips" in rendered
+    assert "payslips" in hr_rendered
 
 
 def test_final_text_reads_string_and_block_content():
@@ -3011,8 +3066,8 @@ def test_leave_notifications_are_owned_and_capped(monkeypatch):
     other_id = uuid.uuid4()
     seen = []
 
-    def listed(session, *, user_id):
-        seen.append(user_id)
+    def listed(session, *, user_id, limit=NOTIFICATION_LIMIT, module=None, **kwargs):
+        seen.append((user_id, limit, module))
         foreign = SimpleNamespace(
             recipient_user_id=other_id,
             title="foreign-secret",
@@ -3030,21 +3085,26 @@ def test_leave_notifications_are_owned_and_capped(monkeypatch):
                 read_at=None,
                 outbox_id=uuid.uuid4(),
             )
-            for index in range(NOTIFICATION_LIMIT + 5)
+            for index in range(limit)
         ]
-        return [foreign, *owned]
+        # Service caps at ``limit``; include a foreign row so the tool's
+        # ownership filter remains covered.
+        return SimpleNamespace(
+            total=limit + 1,
+            unread_count=limit + 1,
+            offset=0,
+            limit=limit,
+            notifications=tuple([foreign, *owned]),
+        )
 
     monkeypatch.setattr("services.ai.leave.tools.list_notifications", listed)
     tool = {
         item.name: item for item in leave_tools(principal(record), Database(record))
     }["list_leave_notifications"]
 
-    rendered = json.loads(tool.invoke({
-        "user_id": str(other_id),
-        "recipient_user_id": str(other_id),
-    }))
+    rendered = json.loads(tool.invoke({}))
 
-    assert seen == [member_id]
+    assert seen == [(member_id, NOTIFICATION_LIMIT, "lms")]
     assert len(rendered) == NOTIFICATION_LIMIT
     assert [item["title"] for item in rendered] == [
         f"notice-{index}" for index in range(NOTIFICATION_LIMIT)
@@ -4044,9 +4104,14 @@ def test_database_error_rolls_back_before_the_next_tool(monkeypatch):
         calls["balances"] += 1
         raise SQLAlchemyError("SELECT secret_column FROM nc_payslip")
 
-    def payslips(**kwargs):
+    def payslips(*args, **kwargs):
         calls["payslips"] += 1
-        return {"payslips": [_published_payslip()]}
+        return {
+            "total": 1,
+            "offset": 0,
+            "limit": 20,
+            "payslips": [_published_payslip()],
+        }
 
     model = ScriptedModel([
         AIMessage(content="", tool_calls=[
@@ -4058,7 +4123,7 @@ def test_database_error_rolls_back_before_the_next_tool(monkeypatch):
     monkeypatch.setattr("services.ai.graph.build_chat_model", lambda: model)
     monkeypatch.setattr("services.ai.leave.tools.resolve_active_employee", lambda db, member_id: SimpleNamespace(job_code=uuid.uuid4()))
     monkeypatch.setattr("services.ai.leave.tools.list_balances", balances)
-    monkeypatch.setattr("services.ai.payroll.tools.getPayslip", payslips)
+    monkeypatch.setattr("services.ai.payroll.tools.list_own_published_payslips", payslips)
 
     answer = run_assistant("Show leave and payslip", [], principal(record), db)
 
@@ -4118,7 +4183,10 @@ def test_missing_and_duplicate_tool_call_ids_are_paired(monkeypatch):
     monkeypatch.setattr("services.ai.leave.tools.resolve_active_employee", lambda db, member_id: SimpleNamespace(job_code=uuid.uuid4()))
     monkeypatch.setattr("services.ai.leave.tools.list_balances", lambda *args, **kwargs: (_balance_mapping("1"),))
     monkeypatch.setattr("services.ai.leave.tools.read_own_employment", lambda *args, **kwargs: _employment_mapping())
-    monkeypatch.setattr("services.ai.payroll.tools.getPayslip", lambda **kwargs: {"payslips": []})
+    monkeypatch.setattr(
+        "services.ai.payroll.tools.list_own_published_payslips",
+        lambda *args, **kwargs: {"total": 0, "offset": 0, "limit": 20, "payslips": []},
+    )
 
     answer = run_assistant("Read three things", [], principal(record), Database(record))
 
@@ -4162,6 +4230,7 @@ def test_chat_route_uses_the_graph(monkeypatch):
         "message": "Graph reply.",
         "conversation_id": str(conversation_id),
         "confirmation": None,
+        "payslip_action": None,
     }
 
 
@@ -4313,7 +4382,7 @@ def test_payroll_reads_project_allowlisted_fields_and_intent_errors_roll_back(mo
     record = user(security.PAYROLL_ADMIN, status=1)
     db = RecoveringDatabase(record)
 
-    def payslips(**kwargs):
+    def payslips(*args, **kwargs):
         return {
             "status": "success",
             "message": "Published payslips fetched successfully",
@@ -4326,6 +4395,11 @@ def test_payroll_reads_project_allowlisted_fields_and_intent_errors_roll_back(mo
                 "payslip_name": "April",
                 "version": 1,
                 "published_at": None,
+                "lifecycle_status": "published",
+                "gross_earnings": "1000.00",
+                "total_deductions": "100.00",
+                "net_pay": "900.00",
+                "has_document": False,
                 "pdf_path": "secret.pdf",
                 "pan": "ABCDE1234F",
             }],
@@ -4389,7 +4463,7 @@ def test_payroll_reads_project_allowlisted_fields_and_intent_errors_roll_back(mo
             )],
         )
 
-    monkeypatch.setattr("services.ai.payroll.tools.getPayslip", payslips)
+    monkeypatch.setattr("services.ai.payroll.tools.list_own_published_payslips", payslips)
     monkeypatch.setattr("services.ai.payroll.tools.get_my_annual_tax", tax)
     monkeypatch.setattr("services.ai.payroll.tools.getNotifications", notifications)
     monkeypatch.setattr("services.ai.payroll.tools.getPayrollRuns", runs)
@@ -4429,6 +4503,11 @@ def test_payroll_reads_project_allowlisted_fields_and_intent_errors_roll_back(mo
         "payslip_name": "April",
         "version": 1,
         "published_at": None,
+        "lifecycle_status": "published",
+        "gross_earnings": "1000.00",
+        "total_deductions": "100.00",
+        "net_pay": "900.00",
+        "has_document": False,
     }]
     assert "statement_file_path" not in rendered
     assert "secret.pdf" not in rendered
@@ -4493,6 +4572,11 @@ def _published_payslip():
         "payslip_name": "April",
         "version": 1,
         "published_at": None,
+        "lifecycle_status": "published",
+        "gross_earnings": "1000.00",
+        "total_deductions": "100.00",
+        "net_pay": "900.00",
+        "has_document": False,
     }
 
 

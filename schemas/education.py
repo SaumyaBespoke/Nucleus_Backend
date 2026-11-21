@@ -64,6 +64,7 @@ class EducationData(BaseModel):
     score: Optional[str] = None
     score_type: Optional[str] = None
     document_id: Optional[str] = None
+    verification_status: str = "unverified"
 
 
 class EducationListResponse(BaseModel):

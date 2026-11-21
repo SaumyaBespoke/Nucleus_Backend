@@ -29,6 +29,7 @@ from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_leave_policy
 from models.leave_request import nc_leave_request
 from models.user import nc_user
+from services.notifications.inbox import LMS_DESTINATION, MODULE_LMS
 
 _EVENT_TYPES = frozenset(
     {
@@ -293,9 +294,12 @@ def _create_notifications(session: Session, row: nc_leave_outbox) -> None:
                     nc_notification(
                         outbox_id=row.outbox_id,
                         recipient_user_id=recipient,
+                        module=MODULE_LMS,
                         notification_type=row.event_type,
                         title=title,
                         body=body,
+                        destination=LMS_DESTINATION,
+                        resource_key=row.idempotency_key[:150],
                         leave_request_code=row.leave_request_code,
                         leave_cancellation_id=row.leave_cancellation_id,
                     )

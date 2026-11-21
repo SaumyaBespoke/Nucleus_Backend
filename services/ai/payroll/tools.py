@@ -1,7 +1,9 @@
-"""Payroll tools, including the existing Payslip intent tools.
+"""Payroll tools for the unified Nucleus assistant.
 
-Payslip view and download record intent only. They do not open a file.
-Payroll publication prepares a confirmation and does not write during the proposal.
+Own published payslip reads are available to every authenticated member and
+are always scoped to the signed-in member id. Payroll Admin queue and
+publication tools remain role-gated. View/download intents resolve an owned
+payslip and record a structured client action; they do not stream PDF bytes.
 """
 
 from typing import Optional
@@ -13,7 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import security
 from endpoints.payroll.admin_payslip_queue import getAdminPayslips
-from endpoints.payroll.employee_payslips import getPayslip
 from endpoints.payroll.notifications import getNotifications
 from endpoints.payroll.runs import getPayrollRunSummary, getPayrollRuns
 from endpoints.payroll.tax import get_my_annual_tax
@@ -22,9 +23,15 @@ from models.payroll.runs import nc_payroll_run
 from services.ai.confirmation import propose_confirmation, require_conversation_id
 from services.ai.errors import tool_result
 from services.ai.payroll.mutations import PUBLISH_PAYROLL_RUN
-from services.payroll.payslip_versions import latest_payslip_version_filter
+from services.ai.payslip.actions import PayslipAction, record_payslip_action
 from services.ai.payslip.chat import DOWNLOAD_SIGNAL, VIEW_SIGNAL, download_payslip, view_payslip
 from services.payroll.access import require_active_payroll_admin
+from services.payroll.own_payslips import (
+    list_own_published_payslips,
+    own_published_payslip_detail,
+    resolve_own_published_payslip,
+)
+from services.payroll.payslip_versions import latest_payslip_version_filter
 from services.payroll.workflow import payroll_run_completeness
 
 
@@ -36,6 +43,20 @@ class PayslipListArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pay_period: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+class PayslipDetailArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pay_period: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    payslip_code: Optional[UUID] = None
+
+
+class PayslipIntentArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pay_period: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    payslip_code: Optional[UUID] = None
 
 
 class TaxArguments(BaseModel):
@@ -100,12 +121,7 @@ _QUEUE_PAGE_LIMIT = 100
 
 
 def _allow(row, names: tuple[str, ...]) -> dict:
-    """Copy only the named fields. Every name is required.
-
-    A missing mapping key or attribute fails the read. Extra mapping keys and
-    attributes are dropped. Page coordinates are optional and are handled by
-    the caller, because a tax list has no offset or limit.
-    """
+    """Copy only the named fields. Every name is required."""
     if isinstance(row, dict):
         return {name: row[name] for name in names}
     return {name: getattr(row, name) for name in names}
@@ -130,7 +146,13 @@ _PAYSLIP_FIELDS = (
     "payslip_name",
     "version",
     "published_at",
+    "lifecycle_status",
+    "gross_earnings",
+    "total_deductions",
+    "net_pay",
+    "has_document",
 )
+_PAYSLIP_DETAIL_FIELDS = _PAYSLIP_FIELDS + ("earnings", "deductions")
 _TAX_FIELDS = (
     "tax_computation_code",
     "employee_user_id",
@@ -239,7 +261,7 @@ def _queue_item(item) -> dict:
 
 
 def _queue_view(result, limit: int) -> dict:
-    payslips = list(result.payslips)[:min(limit, _QUEUE_PAGE_LIMIT)]
+    payslips = list(result.payslips)[: min(limit, _QUEUE_PAGE_LIMIT)]
     return {
         "payroll_run_code": result.payroll_run_code,
         "pay_period": result.pay_period,
@@ -254,41 +276,125 @@ def _queue_view(result, limit: int) -> dict:
     }
 
 
+def _own_member_id(current_user: dict, db) -> UUID:
+    user = security.get_request_user(current_user, db)
+    return UUID(str(user.user_id))
+
+
+def _intent_payload(
+    current_user: dict,
+    db,
+    *,
+    intent: str,
+    signal: str,
+    expected: str,
+    pay_period: Optional[str],
+    payslip_code: Optional[UUID],
+) -> dict:
+    if signal != expected:
+        return {"error": f"Payslip {intent.split('_')[0]} is unavailable."}
+    member_id = _own_member_id(current_user, db)
+    try:
+        payslip = resolve_own_published_payslip(
+            db,
+            member_id,
+            payslip_code=payslip_code,
+            pay_period=pay_period,
+        )
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return {
+                "intent": intent,
+                "found": False,
+                "message": "No published payslip is available for this request.",
+            }
+        raise
+    detail = own_published_payslip_detail(
+        db,
+        member_id,
+        payslip_code=payslip.payslip_code,
+    )
+    record_payslip_action(
+        PayslipAction(
+            intent=intent,
+            payslip_code=payslip.payslip_code,
+            pay_period=payslip.pay_period,
+            has_document=bool(detail.get("has_document")),
+        )
+    )
+    return {
+        "intent": intent,
+        "found": True,
+        "payslip": _allow(detail, _PAYSLIP_DETAIL_FIELDS),
+        "document_available": bool(detail.get("has_document")),
+        "client_action": intent if detail.get("has_document") else None,
+    }
+
+
 def payroll_tools(current_user: dict, db) -> list:
     """Return the Payroll tool group allowed for this signed-in user."""
 
-    @tool("view_payslip_intent", args_schema=NoArguments)
-    def view_payslip_intent() -> str:
-        """Record that the signed-in user asked to view a payslip. Does not open a file."""
+    # Refuse deleted/inactive accounts before registering any payroll tools.
+    security.get_request_user(current_user, db)
+
+    @tool("view_payslip_intent", args_schema=PayslipIntentArguments)
+    def view_payslip_intent(
+        pay_period: Optional[str] = None,
+        payslip_code: Optional[UUID] = None,
+    ) -> str:
+        """Resolve the signed-in member's published payslip for viewing in the chat UI.
+
+        Returns payslip totals and whether a document action can be offered.
+        Does not stream PDF bytes.
+        """
 
         def _read():
-            if view_payslip.invoke({}) != VIEW_SIGNAL:
-                return {"error": "Payslip view is unavailable."}
-            return {"intent": "view_payslip"}
+            return _intent_payload(
+                current_user,
+                db,
+                intent="view_payslip",
+                signal=view_payslip.invoke({}),
+                expected=VIEW_SIGNAL,
+                pay_period=pay_period,
+                payslip_code=payslip_code,
+            )
 
         return tool_result(db, _read, PAYROLL_UNAVAILABLE)
 
-    @tool("download_payslip_intent", args_schema=NoArguments)
-    def download_payslip_intent() -> str:
-        """Record that the signed-in user asked to download a payslip. Does not open a file."""
+    @tool("download_payslip_intent", args_schema=PayslipIntentArguments)
+    def download_payslip_intent(
+        pay_period: Optional[str] = None,
+        payslip_code: Optional[UUID] = None,
+    ) -> str:
+        """Resolve the signed-in member's published payslip for download in the chat UI.
+
+        Returns payslip totals and whether a document action can be offered.
+        Does not stream PDF bytes.
+        """
 
         def _read():
-            if download_payslip.invoke({}) != DOWNLOAD_SIGNAL:
-                return {"error": "Payslip download is unavailable."}
-            return {"intent": "download_payslip"}
+            return _intent_payload(
+                current_user,
+                db,
+                intent="download_payslip",
+                signal=download_payslip.invoke({}),
+                expected=DOWNLOAD_SIGNAL,
+                pay_period=pay_period,
+                payslip_code=payslip_code,
+            )
 
         return tool_result(db, _read, PAYROLL_UNAVAILABLE)
 
     @tool("list_published_payslips", args_schema=PayslipListArguments)
     def list_published_payslips(pay_period: Optional[str] = None) -> str:
-        """Read the signed-in employee's published payslips."""
+        """Read the signed-in member's published payslips, including amounts."""
 
         def _read():
-            security.require_roles(current_user, db, (security.EMPLOYEE_ACCESS_LEVEL,))
+            member_id = _own_member_id(current_user, db)
             return _record_list(
-                getPayslip(
-                    current_user=current_user,
-                    db=db,
+                list_own_published_payslips(
+                    db,
+                    member_id,
                     pay_period=pay_period,
                     offset=0,
                     limit=20,
@@ -296,6 +402,28 @@ def payroll_tools(current_user: dict, db) -> list:
                 "payslips",
                 _PAYSLIP_FIELDS,
             )
+
+        return tool_result(db, _read, PAYROLL_UNAVAILABLE)
+
+    @tool("get_my_payslip_details", args_schema=PayslipDetailArguments)
+    def get_my_payslip_details(
+        pay_period: Optional[str] = None,
+        payslip_code: Optional[UUID] = None,
+    ) -> str:
+        """Read gross pay, deductions, net pay, and line items for one owned payslip.
+
+        When no period or code is supplied, the latest published payslip is used.
+        """
+
+        def _read():
+            member_id = _own_member_id(current_user, db)
+            detail = own_published_payslip_detail(
+                db,
+                member_id,
+                payslip_code=payslip_code,
+                pay_period=pay_period,
+            )
+            return _allow(detail, _PAYSLIP_DETAIL_FIELDS)
 
         return tool_result(db, _read, PAYROLL_UNAVAILABLE)
 
@@ -411,14 +539,13 @@ def payroll_tools(current_user: dict, db) -> list:
         return tool_result(db, _read, PAYROLL_UNAVAILABLE)
 
     tools = [
+        list_published_payslips,
+        get_my_payslip_details,
         view_payslip_intent,
         download_payslip_intent,
         list_my_annual_tax,
         list_payroll_notifications,
     ]
-    user = security.get_request_user(current_user, db)
-    if user.accessLevel == security.EMPLOYEE_ACCESS_LEVEL:
-        tools.append(list_published_payslips)
     try:
         require_active_payroll_admin(current_user, db)
     except HTTPException:

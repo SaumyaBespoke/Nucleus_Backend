@@ -12,18 +12,26 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from langchain_core.tools import tool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 import security
 from models.employeeDetails import nc_EmployeeDetails
 from models.jobDetails import nc_job_role
+from schemas.lookups import validate_alternate_phone, validate_postal, validate_primary_phone
 from services.ai.confirmation import propose_confirmation, require_conversation_id
 from services.ai.employee.mutations import (
     SET_JOINING_DATE,
     SET_LAST_WORKING_DATE,
     SET_REPORTING_MANAGER,
 )
+from services.ai.employee.section_reads import section_read_tools
+from services.ai.employee.section_tools import section_tools
+from services.ai.employee.self_service_mutations import (
+    SUBMIT_NAME_CHANGE_REQUEST,
+    UPDATE_OWN_CONTACT,
+)
 from services.ai.errors import rollback_session, tool_result
+from services.employee.ai_payload_validation import validated_contact_payload
 from services.personal_info import not_deleted, profile_completeness, resolve_employee, work_email_for
 
 
@@ -73,6 +81,59 @@ class EmptyArguments(BaseModel):
     """No model-supplied identity. The signed-in user is the only subject."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class OwnContactUpdateArguments(BaseModel):
+    """Approved self-service contact fields only. Identity is not accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    personal_email: Optional[EmailStr] = None
+    mobile_number: Optional[str] = None
+    alternate_contact_number: Optional[str] = None
+    current_address_line1: Optional[str] = None
+    current_address_line2: Optional[str] = None
+    current_city: Optional[str] = None
+    current_state: Optional[str] = None
+    current_country: Optional[str] = None
+    current_postal_code: Optional[str] = None
+    same_as_current: Optional[bool] = None
+    permanent_address_line1: Optional[str] = None
+    permanent_address_line2: Optional[str] = None
+    permanent_city: Optional[str] = None
+    permanent_state: Optional[str] = None
+    permanent_country: Optional[str] = None
+    permanent_postal_code: Optional[str] = None
+
+    @field_validator("mobile_number")
+    @classmethod
+    def mobile_ok(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return validate_primary_phone(value)
+
+    @field_validator("alternate_contact_number")
+    @classmethod
+    def alternate_ok(cls, value: Optional[str]) -> Optional[str]:
+        return validate_alternate_phone(value)
+
+    @field_validator("current_postal_code", "permanent_postal_code")
+    @classmethod
+    def postal_ok(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return validate_postal(value)
+
+
+class NameChangeRequestArguments(BaseModel):
+    """Proposed legal name. The signed-in user is the only subject."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    first_name: str
+    last_name: str
+    middle_name: Optional[str] = None
+    employee_note: Optional[str] = None
 
 
 def assistant_profile(employee, work_email: Optional[str]) -> dict:
@@ -200,10 +261,113 @@ def employee_tools(current_user: dict, db) -> list:
 
         return tool_result(db, _read, JOB_ROLE_UNAVAILABLE)
 
-    tools = [view_employee_profile, read_profile_completeness, read_job_role]
+    member_id = UUID(str(current_user["member_id"]))
+
+    @tool("propose_update_own_contact", args_schema=OwnContactUpdateArguments)
+    def propose_update_own_contact(
+        personal_email: Optional[str] = None,
+        mobile_number: Optional[str] = None,
+        alternate_contact_number: Optional[str] = None,
+        current_address_line1: Optional[str] = None,
+        current_address_line2: Optional[str] = None,
+        current_city: Optional[str] = None,
+        current_state: Optional[str] = None,
+        current_country: Optional[str] = None,
+        current_postal_code: Optional[str] = None,
+        same_as_current: Optional[bool] = None,
+        permanent_address_line1: Optional[str] = None,
+        permanent_address_line2: Optional[str] = None,
+        permanent_city: Optional[str] = None,
+        permanent_state: Optional[str] = None,
+        permanent_country: Optional[str] = None,
+        permanent_postal_code: Optional[str] = None,
+    ) -> str:
+        """Prepare an update to the signed-in user's phone, personal email, or address. Does not write it."""
+
+        arguments = {
+            key: value
+            for key, value in {
+                "personal_email": personal_email,
+                "mobile_number": mobile_number,
+                "alternate_contact_number": alternate_contact_number,
+                "current_address_line1": current_address_line1,
+                "current_address_line2": current_address_line2,
+                "current_city": current_city,
+                "current_state": current_state,
+                "current_country": current_country,
+                "current_postal_code": current_postal_code,
+                "same_as_current": same_as_current,
+                "permanent_address_line1": permanent_address_line1,
+                "permanent_address_line2": permanent_address_line2,
+                "permanent_city": permanent_city,
+                "permanent_state": permanent_state,
+                "permanent_country": permanent_country,
+                "permanent_postal_code": permanent_postal_code,
+            }.items()
+            if value is not None
+        }
+        if not arguments:
+            return "Provide at least one contact field to update."
+
+        def _propose():
+            # Validate the exact submitted values before issuing a confirmation token.
+            cleaned = validated_contact_payload(arguments)
+            serializable = {
+                key: (value.isoformat() if hasattr(value, "isoformat") else value)
+                for key, value in cleaned.items()
+            }
+            preview = {"action": UPDATE_OWN_CONTACT, **serializable}
+            propose_confirmation(
+                member_id=member_id,
+                conversation_id=require_conversation_id(),
+                tool_name=UPDATE_OWN_CONTACT,
+                arguments=serializable,
+                preview=preview,
+            )
+            return {"confirmation_required": True, "preview": preview}
+
+        return tool_result(db, _propose, "The contact update could not be prepared.")
+
+    @tool("propose_name_change_request", args_schema=NameChangeRequestArguments)
+    def propose_name_change_request(
+        first_name: str,
+        last_name: str,
+        middle_name: Optional[str] = None,
+        employee_note: Optional[str] = None,
+    ) -> str:
+        """Prepare a legal name-change request for HR review. Does not change the live name."""
+
+        arguments = {
+            "first_name": first_name,
+            "last_name": last_name,
+            "middle_name": middle_name,
+            "employee_note": employee_note,
+        }
+        preview = {"action": SUBMIT_NAME_CHANGE_REQUEST, **arguments}
+
+        def _propose():
+            propose_confirmation(
+                member_id=member_id,
+                conversation_id=require_conversation_id(),
+                tool_name=SUBMIT_NAME_CHANGE_REQUEST,
+                arguments=arguments,
+                preview=preview,
+            )
+            return {"confirmation_required": True, "preview": preview}
+
+        return tool_result(db, _propose, "The name-change request could not be prepared.")
+
+    tools = [
+        view_employee_profile,
+        read_profile_completeness,
+        read_job_role,
+        propose_update_own_contact,
+        propose_name_change_request,
+        *section_read_tools(current_user, db),
+        *section_tools(current_user, db),
+    ]
     if not _hr_updates_allowed(current_user, db):
         return tools
-    member_id = UUID(str(current_user["member_id"]))
 
     @tool("propose_joining_date", args_schema=JoiningDateArguments)
     def propose_joining_date(job_code: UUID, date_of_joining: Optional[date]) -> str:

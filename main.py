@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from endpoints import (
     bankDetails,
@@ -24,6 +25,7 @@ from endpoints import (
     profileCompleteness,
     project,
     referral,
+    self_service,
     user,
 )
 from endpoints.ai import assistant as nucleus_assistant
@@ -48,6 +50,22 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 register_exception_handlers(app)
 
+# Browser clients (Next.js on localhost:3000) call the API with JSON bodies and
+# Bearer tokens. That triggers an OPTIONS preflight; without CORSMiddleware the
+# route returns 405 and the frontend treats the failure as "API not running".
+# Origins are explicit — never combine allow_credentials with "*".
+# API auth uses Authorization headers (not cross-origin cookies).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
+)
+
 
 @app.get("/")
 def read_root():
@@ -57,6 +75,7 @@ def read_root():
 app.include_router(familyDetails.router, prefix="/api/1.0", tags=["familyDetails"])
 app.include_router(contactinfo.router, prefix="/api/1.0", tags=["employeeContactInfo"])
 app.include_router(employeeDetails.router, prefix="/api/1.0", tags=["employeeProfile"])
+app.include_router(self_service.router, prefix="/api/1.0", tags=["employeeSelfService"])
 app.include_router(referral.router, prefix="/api/1.0", tags=["referrals"])
 app.include_router(job_posting.router, prefix="/api/1.0", tags=["jobPosting"])
 app.include_router(user.router, prefix="/api/1.0", tags=["users"])

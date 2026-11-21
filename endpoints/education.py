@@ -9,6 +9,7 @@ import security
 from database import get_db
 from models.education import nc_Education
 from schemas.education import EducationCreate, EducationListResponse, EducationUpdate, EducationWriteResponse
+from services.employee.verification import evidence_verification_status
 from services.personal_info import (
     actor_id,
     finalize_update,
@@ -46,6 +47,7 @@ def _data(row: nc_Education) -> dict:
         "score": row.score,
         "score_type": row.score_type,
         "document_id": str(row.document_id) if row.document_id else None,
+        "verification_status": evidence_verification_status(row.document_id),
     }
 
 

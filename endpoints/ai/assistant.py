@@ -12,14 +12,11 @@ from schemas.ai.assistant import (
     AssistantChatRequest,
     AssistantChatResponse,
     ConfirmationResponse,
+    ConfirmationResultUnion,
     ConsumeConfirmationRequest,
     ConversationHistoryResponse,
     CreateConversationResponse,
-    ConfirmedEmploymentUpdate,
-    ConfirmedLeaveCancellation,
-    ConfirmedPayrollPublication,
-    ConfirmedLeaveDecision,
-    ConfirmedLeaveRequest,
+    PayslipActionResponse,
 )
 from services.ai.confirmation import (
     CONVERSATION_UNAVAILABLE,
@@ -47,6 +44,7 @@ from services.ai.memory import (
     save_context,
     take_context_updates,
 )
+from services.ai.payslip.actions import clear_payslip_action, take_payslip_action
 
 
 router = APIRouter()
@@ -133,6 +131,7 @@ def nucleus_chat(
     bind_conversation(conversation_id)
     bind_memory_context()
     bind_policy_cache(context)
+    clear_payslip_action()
     try:
         message = run_assistant(
             body.message,
@@ -150,6 +149,21 @@ def nucleus_chat(
                 conversation_id=grant.conversation_id,
                 expires_at=grant.expires_at,
                 preview=grant.preview,
+            )
+        payslip_grant = take_payslip_action()
+        payslip_action = None
+        if payslip_grant is not None:
+            harvest_context(
+                {
+                    "payslip_code": str(payslip_grant.payslip_code),
+                    "pay_period": payslip_grant.pay_period,
+                }
+            )
+            payslip_action = PayslipActionResponse(
+                intent=payslip_grant.intent,
+                payslip_code=payslip_grant.payslip_code,
+                pay_period=payslip_grant.pay_period,
+                has_document=payslip_grant.has_document,
             )
         updates = take_context_updates()
         if updates:
@@ -180,22 +194,18 @@ def nucleus_chat(
             message=message,
             conversation_id=conversation_id,
             confirmation=confirmation,
+            payslip_action=payslip_action,
         )
     finally:
         clear_confirmation_context()
+        clear_payslip_action()
         clear_memory_context()
         clear_policy_cache()
 
 
 @router.post(
     "/ai/confirmations/consume",
-    response_model=(
-        ConfirmedLeaveRequest
-        | ConfirmedLeaveCancellation
-        | ConfirmedLeaveDecision
-        | ConfirmedEmploymentUpdate
-        | ConfirmedPayrollPublication
-    ),
+    response_model=ConfirmationResultUnion,
 )
 def consume_confirmation(
     body: ConsumeConfirmationRequest,

@@ -175,7 +175,32 @@ def updatePersonalDetails(
 ):
     try:
         employee = resolve_employee(current_user, db, employee_code)
-        provided = _apply_profile_rules(employee, employeeDetails.model_dump(exclude_unset=True))
+        provided = employeeDetails.model_dump(exclude_unset=True)
+        from services.employee.self_service import (
+            assert_employee_cannot_use_personal_update,
+            assert_no_direct_name_update,
+            assert_no_hr_approval_personal_fields,
+        )
+
+        # Employees must use contact/demographics/photo/section/name-change APIs.
+        # Legal name goes through name-change requests. DOB and nationality are
+        # never writable here for any role; a dedicated authorized HR workflow
+        # is required and is not available in this release.
+        if employee_code is None:
+            assert_employee_cannot_use_personal_update(current_user, db)
+        assert_no_direct_name_update(provided)
+        assert_no_hr_approval_personal_fields(provided)
+        provided = {
+            key: value
+            for key, value in provided.items()
+            if key not in {"firstName", "middleName", "lastName", "dob", "nationality"}
+        }
+        if not provided:
+            raise HTTPException(
+                status_code=422,
+                detail="No updatable personal fields were provided",
+            )
+        provided = _apply_profile_rules(employee, provided)
         changed = []
         for key, value in provided.items():
             track(employee, PROFILE_FIELDS[key], value, changed)
@@ -190,7 +215,13 @@ def updatePersonalDetails(
             track(employee, "consent_at", datetime.now(timezone.utc), changed)
         if not employee.consent_given and employee.consent_at is not None:
             track(employee, "consent_at", None, changed)
-        finalize_update(employee, changed, actor_id(current_user), "employee", employee.job_code, db)
+        actor = actor_id(current_user)
+        finalize_update(employee, changed, actor, "employee", employee.job_code, db)
+        # Notify only when HR updates another employee's meaningful profile fields.
+        if changed and employee.user_id is not None and str(employee.user_id) != str(actor):
+            from services.notifications.employee_events import notify_profile_updated
+
+            notify_profile_updated(db, employee=employee, changed_fields=changed)
         db.commit()
         return {
             "status": "success",
