@@ -27,13 +27,56 @@ from services.payroll.storage import (
     PayslipDocumentStorageError,
     get_payslip_document_store,
 )
-from services.payroll.storage.google_drive import GoogleDrivePayslipDocumentStore
+from services.payroll.storage.google_drive import (
+    GoogleDrivePayslipDocumentStore,
+    GoogleDrivePayslipGateway,
+)
 from services.payroll.storage.local import LocalPayslipDocumentStore
 from services.payroll.storage.types import StoredPayslipDocument
 from services.payroll.missing_documents import list_payslips_missing_documents
 
 
 PDF_BYTES = b"%PDF-1.4 test-payslip-content"
+
+
+class _RecordingDriveFilesApi:
+    """Minimal Drive files() stub for gateway cleanup unit tests."""
+
+    def __init__(self, *, fail_update: bool = False):
+        self.fail_update = fail_update
+        self.update_calls: list[dict] = []
+        self.delete_calls: list[dict] = []
+
+    def update(self, **kwargs):
+        self.update_calls.append(kwargs)
+
+        class _Request:
+            def __init__(self, parent: "_RecordingDriveFilesApi"):
+                self._parent = parent
+
+            def execute(self):
+                if self._parent.fail_update:
+                    raise RuntimeError("trash failed")
+                return {"id": kwargs.get("fileId")}
+
+        return _Request(self)
+
+    def delete(self, **kwargs):
+        self.delete_calls.append(kwargs)
+
+        class _Request:
+            def execute(self):
+                raise AssertionError("permanent delete must not be used for Shared Drive cleanup")
+
+        return _Request()
+
+
+class _RecordingDriveClient:
+    def __init__(self, files_api: _RecordingDriveFilesApi):
+        self._files_api = files_api
+
+    def files(self):
+        return self._files_api
 
 
 class FakeDriveGateway:
@@ -392,6 +435,43 @@ def test_commit_failure_after_upload_deletes_drive_file(local_root, monkeypatch)
     delete_stored_payslip_document(stored, store=store)
     assert stored.drive_file_id in gateway.deleted
     assert gateway.files[stored.drive_file_id]["trashed"] is True
+
+
+def test_gateway_delete_file_trashes_via_update():
+    """Shared Drive cleanup must trash (update) rather than permanently delete."""
+    files_api = _RecordingDriveFilesApi()
+    gateway = GoogleDrivePayslipGateway(_RecordingDriveClient(files_api), "root-folder")
+    gateway.delete_file("drive-file-1")
+    assert files_api.delete_calls == []
+    assert len(files_api.update_calls) == 1
+    call = files_api.update_calls[0]
+    assert call["fileId"] == "drive-file-1"
+    assert call["body"] == {"trashed": True}
+    assert call["supportsAllDrives"] is True
+
+
+def test_gateway_delete_file_maps_trash_failure_to_storage_error():
+    files_api = _RecordingDriveFilesApi(fail_update=True)
+    gateway = GoogleDrivePayslipGateway(_RecordingDriveClient(files_api), "root-folder")
+    with pytest.raises(PayslipDocumentStorageError, match="temporarily unavailable"):
+        gateway.delete_file("drive-file-2")
+    assert files_api.delete_calls == []
+    assert len(files_api.update_calls) == 1
+
+
+def test_store_delete_uses_gateway_trash(local_root):
+    gateway = FakeDriveGateway()
+    gateway.files["drive-9"] = {
+        "parent_id": "p",
+        "filename": "a.pdf",
+        "content": PDF_BYTES,
+        "trashed": False,
+    }
+    store = GoogleDrivePayslipDocumentStore(gateway=gateway, root_folder_id="root-folder")
+    store.delete(StoredPayslipDocument(provider=PROVIDER_GOOGLE_DRIVE, drive_file_id="drive-9"))
+    assert gateway.deleted == ["drive-9"]
+    assert gateway.files["drive-9"]["trashed"] is True
+    assert gateway.file_exists("drive-9") is False
 
 
 def test_replacement_delete_local_document(local_root):

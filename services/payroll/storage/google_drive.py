@@ -362,8 +362,18 @@ class GoogleDrivePayslipGateway:
         return buffer.getvalue()
 
     def delete_file(self, file_id: str) -> None:
+        """Move a payslip PDF to trash (Shared Drive–compatible cleanup).
+
+        Service accounts on Shared Drives often have ``canTrash=true`` but
+        ``canDelete=false``, so permanent ``files().delete()`` fails. Trashing
+        removes the object from active folder listings used by upload/exists.
+        """
         try:
-            self._client.files().delete(fileId=file_id, supportsAllDrives=True).execute()
+            self._client.files().update(
+                fileId=file_id,
+                body={"trashed": True},
+                supportsAllDrives=True,
+            ).execute()
         except Exception as exc:
             raise PayslipDocumentStorageError(
                 "Payslip PDF storage is temporarily unavailable"
