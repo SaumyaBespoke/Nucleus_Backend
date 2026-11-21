@@ -768,7 +768,10 @@ def test_end_to_end_multi_turn_proposal_still_requires_explicit_confirmation(mon
     assert yes.json()["confirmation"] is None
     assert yes.json()["message"] == "Nothing has been cancelled yet."
     assert cancelled["count"] == 0
-    assert "Do not say a write succeeded until the user confirms" in model.calls[0][0].content
+    assert (
+        "Do not say a write succeeded until a confirmation consume result"
+        in model.calls[0][0].content
+    )
 
 
 def test_unknown_tool_is_rejected_before_execution(monkeypatch):
