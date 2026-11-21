@@ -25,6 +25,11 @@ from services.leave.policy_document_service import (
 
 POLICY_CONTENT_CHAR_LIMIT = 50000
 _TOKEN = re.compile(r"[a-z0-9]{3,}", re.IGNORECASE)
+_TABLE_QUESTION = re.compile(
+    r"\b(table|tables|annexure|annexures|entitlement|entitlements|"
+    r"accrual|allotment|leave\s+type|matrix)\b",
+    re.IGNORECASE,
+)
 _cache: ContextVar[dict[tuple[str, str | None], PolicyDocumentDetail] | None] = ContextVar(
     "ai_policy_document_cache",
     default=None,
@@ -76,33 +81,59 @@ def _passage_view(passage: PolicyPassage) -> dict:
     return view
 
 
-def _score_passage(passage: PolicyPassage, terms: set[str]) -> int:
-    if not terms:
-        return 0
+def _is_table_section(passage: PolicyPassage) -> bool:
+    section = passage.section or ""
+    return isinstance(section, str) and section.startswith("table-")
+
+
+def _score_passage(passage: PolicyPassage, terms: set[str], *, table_focus: bool) -> int:
     words = set(_TOKEN.findall(passage.text.casefold()))
-    return len(terms & words)
+    score = len(terms & words) if terms else 0
+    if table_focus:
+        if _is_table_section(passage):
+            score += 8
+        if re.search(r"annexure|leave\s*type|entitlement|accrual", passage.text, re.I):
+            score += 3
+        # Prefer compact structured rows over long linearized page dumps.
+        if _is_table_section(passage):
+            score += 2
+        elif len(passage.text) > 3500:
+            score -= 1
+    return score
 
 
 def _select_passages(
     detail: PolicyDocumentDetail,
     question: str | None,
-) -> tuple[list[dict], bool]:
+) -> tuple[list[dict], bool, list[dict]]:
+    """Return selected passage views, truncation flag, and omitted page/section refs."""
+
     passages = list(detail.passages)
     if not passages and detail.text.strip():
         passages = [PolicyPassage(text=detail.text.strip())]
     terms = set(_TOKEN.findall((question or "").casefold()))
-    if terms:
+    table_focus = bool(question and _TABLE_QUESTION.search(question))
+    if terms or table_focus:
         ranked = sorted(
             passages,
-            key=lambda passage: (_score_passage(passage, terms), len(passage.text)),
+            key=lambda passage: (
+                _score_passage(passage, terms, table_focus=table_focus),
+                1 if _is_table_section(passage) and table_focus else 0,
+                -len(passage.text) if table_focus else len(passage.text),
+            ),
             reverse=True,
         )
-        selected = [passage for passage in ranked if _score_passage(passage, terms) > 0]
+        selected = [
+            passage
+            for passage in ranked
+            if _score_passage(passage, terms, table_focus=table_focus) > 0
+        ]
         if not selected:
-            selected = passages
+            selected = ranked if table_focus else passages
     else:
         selected = passages
     views = []
+    omitted: list[dict] = []
     used = 0
     truncated = False
     for passage in selected:
@@ -110,17 +141,59 @@ def _select_passages(
         size = len(item["text"])
         if used and used + size > POLICY_CONTENT_CHAR_LIMIT:
             truncated = True
-            break
+            omitted.append(_passage_ref(passage))
+            continue
         if size > POLICY_CONTENT_CHAR_LIMIT and not views:
             item = dict(item)
             item["text"] = item["text"][:POLICY_CONTENT_CHAR_LIMIT]
             item["truncated"] = True
             views.append(item)
             truncated = True
+            omitted.append({
+                **_passage_ref(passage),
+                "reason": "passage_exceeded_char_limit",
+            })
             break
         views.append(item)
         used += size
-    return views, truncated
+    if truncated:
+        # Collect remaining unselected tail refs when we broke early on hard truncate.
+        pass
+    return views, truncated, omitted
+
+
+def _passage_ref(passage: PolicyPassage) -> dict:
+    ref = {}
+    if passage.page is not None:
+        ref["page"] = passage.page
+    if passage.section is not None:
+        ref["section"] = passage.section
+    return ref
+
+
+def _policy_guidance(*, structure_uncertain: bool, truncated: bool) -> str:
+    parts = [
+        "Answer only from these passages.",
+        "Quote the document name and page or section when possible.",
+        "If the passages do not state the answer, say the document does not contain it.",
+        "Do not invent leave entitlements, accrual, carry-forward, or eligibility rules.",
+        "State a numeric leave entitlement only when the same passage clearly associates "
+        "the leave type label with that number (for example in one Markdown table row).",
+        "If a table looks fragmented, columns are unclear, or a label and value are not "
+        "clearly paired, abstain from stating numbers. Say the extracted table is ambiguous "
+        "and direct the user to open_leave_policy_document for the original policy file.",
+    ]
+    if structure_uncertain:
+        parts.append(
+            "structure_uncertain is true: PDF table layout could not be recovered reliably. "
+            "Do not guess entitlement figures from garbled text."
+        )
+    if truncated:
+        parts.append(
+            "truncated is true: some passages were omitted for length. "
+            "Do not claim you reviewed omitted pages or sections."
+        )
+    return " ".join(parts)
 
 
 def _followup_file_id() -> str | None:
@@ -202,9 +275,10 @@ def policy_content_result(
 
     chosen = resolve_policy_file_id(session, member_id, file_id, gateway=gateway)
     detail = load_policy_detail(session, member_id, chosen, gateway=gateway)
-    passages, truncated = _select_passages(detail, question)
+    passages, truncated, omitted = _select_passages(detail, question)
     _remember(detail)
-    return {
+    structure_uncertain = bool(getattr(detail, "structure_uncertain", False))
+    result = {
         "file_id": detail.file_id,
         "name": detail.name,
         "mime_type": detail.mime_type,
@@ -212,13 +286,15 @@ def policy_content_result(
         "question": question,
         "passages": passages,
         "truncated": truncated,
-        "guidance": (
-            "Answer only from these passages. "
-            "Quote the document name and page or section when possible. "
-            "If the passages do not state the answer, say the document does not contain it. "
-            "Do not invent leave entitlements, accrual, carry-forward, or eligibility rules."
+        "structure_uncertain": structure_uncertain,
+        "guidance": _policy_guidance(
+            structure_uncertain=structure_uncertain,
+            truncated=truncated,
         ),
     }
+    if truncated and omitted:
+        result["omitted_passage_refs"] = omitted
+    return result
 
 
 def policy_open_result(

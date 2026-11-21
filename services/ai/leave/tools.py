@@ -677,9 +677,13 @@ def leave_tools(current_user: dict, db) -> list:
         ) -> str:
             """Read the HR/leave policy text needed to answer a policy question.
 
-            Returns extracted passages with page or section references. The text
-            explains policy only; leave balances and entitlements still come from
-            leave services.
+            Returns extracted passages with page or section references (including
+            table-N sections when layout-aware extraction succeeds). Follow the
+            returned guidance: state numeric entitlements only when a leave type
+            and value are clearly paired; if structure_uncertain is true or a
+            table is ambiguous, abstain and point the user to
+            open_leave_policy_document. The text explains policy only; leave
+            balances and entitlements still come from leave services.
             """
 
             def _read():

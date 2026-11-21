@@ -111,6 +111,15 @@ class PolicyDocumentDetail:
     modified_at: str | None
     text: str
     passages: tuple[PolicyPassage, ...]
+    structure_uncertain: bool = False
+
+
+@dataclass(frozen=True)
+class PassageExtraction:
+    """Passages plus whether layout/table structure is unreliable."""
+
+    passages: list[PolicyPassage]
+    structure_uncertain: bool = False
 
 
 @dataclass(frozen=True)
@@ -246,7 +255,8 @@ def read_policy_document_detail(
         file_id,
         gateway=gateway,
     )
-    passages = tuple(extract_passages(content, resolved_mime))
+    extraction = extract_passages_result(content, resolved_mime)
+    passages = tuple(extraction.passages)
     text = "\n".join(passage.text for passage in passages).strip()
     return PolicyDocumentDetail(
         file_id=listed.file_id,
@@ -255,6 +265,7 @@ def read_policy_document_detail(
         modified_at=listed.modified_at,
         text=text,
         passages=passages,
+        structure_uncertain=extraction.structure_uncertain,
     )
 
 
@@ -282,16 +293,24 @@ def extract_text(content: bytes, mime_type: str) -> str:
     function is called.
     """
 
-    return "\n".join(passage.text for passage in extract_passages(content, mime_type)).strip()
+    return "\n".join(
+        passage.text for passage in extract_passages_result(content, mime_type).passages
+    ).strip()
 
 
 def extract_passages(content: bytes, mime_type: str) -> list[PolicyPassage]:
     """Return page or section passages for a PDF or DOCX payload."""
 
+    return extract_passages_result(content, mime_type).passages
+
+
+def extract_passages_result(content: bytes, mime_type: str) -> PassageExtraction:
+    """Return passages and whether table/layout structure is uncertain."""
+
     if mime_type == _PDF_MIME:
-        return _pdf_passages(content)
+        return _pdf_extraction(content)
     if mime_type in {_DOCX_MIME, _GOOGLE_DOC_MIME}:
-        return _docx_passages(content)
+        return PassageExtraction(passages=_docx_passages(content), structure_uncertain=False)
     raise PolicyDocumentError("unsupported document format")
 
 
@@ -426,7 +445,119 @@ def _visible(items: list[PolicyFile]) -> list[PolicyFile]:
     return [item for item in items if item.file_id and item.trashed is False]
 
 
-def _pdf_passages(content: bytes) -> list[PolicyPassage]:
+def _pdf_extraction(content: bytes) -> PassageExtraction:
+    """Layout-aware PDF extraction with PyPDF2 fallback when tables fail."""
+
+    try:
+        return _pdf_extraction_pdfplumber(content)
+    except PolicyDocumentError:
+        raise
+    except PolicyDocumentUnavailable:
+        # Missing PDF libraries overall — surface as unavailable.
+        raise
+    except Exception:
+        # Table/layout path failed: keep readable text via PyPDF2 and warn callers.
+        return PassageExtraction(
+            passages=_pdf_passages_pypdf2(content),
+            structure_uncertain=True,
+        )
+
+
+def _pdf_extraction_pdfplumber(content: bytes) -> PassageExtraction:
+    try:
+        import pdfplumber
+    except ImportError:
+        # Prefer PyPDF2 fallback over hard failure when pdfplumber is absent.
+        return PassageExtraction(
+            passages=_pdf_passages_pypdf2(content),
+            structure_uncertain=True,
+        )
+    passages: list[PolicyPassage] = []
+    with pdfplumber.open(io.BytesIO(content)) as pdf:
+        if not pdf.pages:
+            return PassageExtraction(passages=[], structure_uncertain=False)
+        for index, page in enumerate(pdf.pages, start=1):
+            tables = []
+            try:
+                tables = list(page.find_tables() or [])
+            except Exception:
+                tables = []
+            body_page = page
+            for table_index, table in enumerate(tables, start=1):
+                try:
+                    rows = table.extract()
+                    markdown = _table_rows_to_markdown(rows)
+                    if markdown:
+                        passages.append(
+                            PolicyPassage(
+                                text=markdown,
+                                page=index,
+                                section=f"table-{table_index}",
+                            )
+                        )
+                    bbox = getattr(table, "bbox", None)
+                    if bbox is not None:
+                        try:
+                            body_page = body_page.outside_bbox(bbox)
+                        except Exception:
+                            pass
+                except Exception:
+                    # Skip a single broken table; continue other regions.
+                    continue
+            try:
+                body = (body_page.extract_text() or "").strip()
+            except Exception:
+                body = ""
+            if body:
+                passages.append(PolicyPassage(text=body, page=index, section=None))
+    if not passages:
+        # Empty layout result — fall back rather than claiming structured success.
+        return PassageExtraction(
+            passages=_pdf_passages_pypdf2(content),
+            structure_uncertain=True,
+        )
+    return PassageExtraction(passages=passages, structure_uncertain=False)
+
+
+def _table_rows_to_markdown(rows) -> str:
+    """Render extracted table rows as compact Markdown with stable columns."""
+
+    if not rows:
+        return ""
+    cleaned: list[list[str]] = []
+    for row in rows:
+        if row is None:
+            continue
+        cells = [
+            " ".join(str(cell).split()).strip() if cell is not None else ""
+            for cell in row
+        ]
+        if any(cells):
+            cleaned.append(cells)
+    if not cleaned:
+        return ""
+    width = max(len(row) for row in cleaned)
+    if width == 0:
+        return ""
+    normalized = [row + [""] * (width - len(row)) for row in cleaned]
+    header = normalized[0]
+    # When the first row is empty labels, synthesize column headers so values
+    # stay aligned without inventing policy content.
+    if not any(header):
+        header = [f"col-{i}" for i in range(1, width + 1)]
+        body_rows = normalized
+    else:
+        body_rows = normalized[1:]
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "| " + " | ".join("---" for _ in header) + " |",
+    ]
+    for row in body_rows:
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+def _pdf_passages_pypdf2(content: bytes) -> list[PolicyPassage]:
     try:
         from PyPDF2 import PdfReader
     except ImportError as exc:

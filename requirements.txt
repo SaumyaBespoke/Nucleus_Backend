@@ -29,9 +29,12 @@ langchain-google-genai
 # Testing
 pytest==8.3.5
 httpx==0.28.1
+# Synthetic policy PDF fixtures only (not used by runtime extraction).
+reportlab==4.4.0
 
 # Leave policy documents and Google Drive retrieval
 PyPDF2==3.0.1
+pdfplumber==0.11.7
 google-api-python-client==2.202.0
 google-auth==2.62.2
 
