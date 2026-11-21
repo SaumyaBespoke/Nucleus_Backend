@@ -4,6 +4,49 @@ from datetime import date
 GENDERS = ("Male", "Female", "Other")
 BLOOD_GROUPS = ("A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-")
 MARITAL_STATUSES = ("Single", "Married", "Divorced", "Widowed")
+
+_BLOOD_GROUP_ALIASES = {
+    "a+": "A+",
+    "a positive": "A+",
+    "a-": "A-",
+    "a negative": "A-",
+    "b+": "B+",
+    "b positive": "B+",
+    "b-": "B-",
+    "b negative": "B-",
+    "ab+": "AB+",
+    "ab positive": "AB+",
+    "ab-": "AB-",
+    "ab negative": "AB-",
+    "o+": "O+",
+    "o positive": "O+",
+    "0+": "O+",
+    "o-": "O-",
+    "o negative": "O-",
+    "0-": "O-",
+}
+
+_GENDER_ALIASES = {
+    "male": "Male",
+    "m": "Male",
+    "man": "Male",
+    "female": "Female",
+    "f": "Female",
+    "woman": "Female",
+    "other": "Other",
+    "non-binary": "Other",
+    "nonbinary": "Other",
+}
+
+_MARITAL_ALIASES = {
+    "single": "Single",
+    "unmarried": "Single",
+    "married": "Married",
+    "divorced": "Divorced",
+    "widowed": "Widowed",
+    "widow": "Widowed",
+    "widower": "Widowed",
+}
 RELATIONS = (
     "Spouse",
     "Father",
@@ -74,6 +117,50 @@ def canonical_nationality(value: str) -> str:
     match = next((name for name in NATIONALITIES if name.lower() == cleaned.lower()), None)
     if match is None:
         raise ValueError("Invalid nationality")
+    return match
+
+
+def canonical_blood_group(value: str) -> str:
+    """Normalize spoken/typed blood groups to the stored enum values."""
+    cleaned = value.strip().lower()
+    for noise in ("blood group", "blood type", "blood"):
+        cleaned = cleaned.replace(noise, " ")
+    cleaned = " ".join(cleaned.split())
+    # Expand short suffixes without touching the word "positive"/"negative".
+    tokens = cleaned.replace("+", " +").replace("-", " -").split()
+    normalized: list[str] = []
+    for token in tokens:
+        if token in {"pos", "p"}:
+            normalized.append("positive")
+        elif token in {"neg", "n"}:
+            normalized.append("negative")
+        else:
+            normalized.append(token)
+    cleaned = " ".join(normalized)
+    compact = cleaned.replace(" ", "")
+    match = _BLOOD_GROUP_ALIASES.get(cleaned) or _BLOOD_GROUP_ALIASES.get(compact)
+    if match is None and compact.endswith("positive"):
+        match = _BLOOD_GROUP_ALIASES.get(compact[: -len("positive")] + "+")
+    if match is None and compact.endswith("negative"):
+        match = _BLOOD_GROUP_ALIASES.get(compact[: -len("negative")] + "-")
+    if match is None:
+        raise ValueError("Invalid blood group")
+    return match
+
+
+def canonical_gender(value: str) -> str:
+    cleaned = " ".join(value.strip().lower().split())
+    match = _GENDER_ALIASES.get(cleaned)
+    if match is None:
+        raise ValueError("Invalid gender")
+    return match
+
+
+def canonical_marital_status(value: str) -> str:
+    cleaned = " ".join(value.strip().lower().split())
+    match = _MARITAL_ALIASES.get(cleaned)
+    if match is None:
+        raise ValueError("Invalid marital status")
     return match
 
 

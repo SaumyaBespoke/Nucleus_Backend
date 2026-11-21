@@ -847,7 +847,7 @@ def test_openai_is_the_initial_provider(monkeypatch):
     assert created["model"] == "gpt-test"
     assert created["api_key"] == "openai-key"
     assert created["timeout"] == 30
-    assert created["max_tokens"] == 400
+    assert created["max_tokens"] == 1200
     assert model.bind_tools([]) is model
 
 

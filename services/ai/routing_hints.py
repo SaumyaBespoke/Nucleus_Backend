@@ -1,0 +1,132 @@
+"""Reusable self-service routing hints for the unified assistant.
+
+Keyword groups map natural-language requests onto existing propose/read tools.
+Hints never grant authorization and never invent fields. They only remind the
+model which bound tools to call when the signed-in employee asks about their
+own editable profile data.
+"""
+
+from __future__ import annotations
+
+import re
+
+# Ordered: first match wins for overlapping phrases (e.g. "blood group" before "group").
+_HINT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"\b(blood\s*group|blood\s*type|bloodgroup)\b",
+            re.IGNORECASE,
+        ),
+        (
+            "Employee blood group is self-service. "
+            "For updates call propose_update_own_demographics with bloodGroup "
+            "(canonical values: A+, A-, B+, B-, AB+, AB-, O+, O-; "
+            "accept spoken forms like 'B positive' by converting to B+). "
+            "For reads call read_own_demographics. "
+            "Never say blood group cannot be updated from chat."
+        ),
+    ),
+    (
+        re.compile(r"\b(gender|marital\s*status|married|spouse|wedding)\b", re.IGNORECASE),
+        (
+            "Gender, marital status, spouse name, and marriage date are self-service demographics. "
+            "Call propose_update_own_demographics for updates and read_own_demographics for reads. "
+            "Never refuse these as unsupported chat updates."
+        ),
+    ),
+    (
+        re.compile(
+            r"\b(phone|mobile|personal\s*email|address|postal|pincode|moved|relocated)\b",
+            re.IGNORECASE,
+        ),
+        (
+            "Phone, personal email, and address are self-service contact fields. "
+            "Call propose_update_own_contact for updates and read_own_contact for reads. "
+            "Never say contact details cannot be updated from chat."
+        ),
+    ),
+    (
+        re.compile(r"\b(emergency\s*contact|emergency)\b", re.IGNORECASE),
+        (
+            "Emergency contacts are employee self-service. "
+            "Use propose_add_own_emergency_contact / propose_update_own_emergency_contact / "
+            "propose_delete_own_emergency_contact, or list_own_emergency_contacts to read."
+        ),
+    ),
+    (
+        re.compile(r"\b(family|dependent|father|mother|spouse|son|daughter)\b", re.IGNORECASE),
+        (
+            "Family details are employee self-service. "
+            "Use propose_add_own_family / propose_update_own_family / propose_delete_own_family, "
+            "or list_own_family to read. Prefer nominee tools only when the user asks about nominees."
+        ),
+    ),
+    (
+        re.compile(r"\b(education|degree|university|college|school|cgpa)\b", re.IGNORECASE),
+        (
+            "Education records are employee self-service. "
+            "Use propose_add_own_education / propose_update_own_education / "
+            "propose_delete_own_education, or list_own_education to read."
+        ),
+    ),
+    (
+        re.compile(
+            r"\b(previous\s*employment|prior\s*employer|work\s*history|past\s*job)\b",
+            re.IGNORECASE,
+        ),
+        (
+            "Previous employment is employee self-service. "
+            "Use propose_add_own_previous_employment / propose_update_own_previous_employment / "
+            "propose_delete_own_previous_employment, or list_own_previous_employment to read."
+        ),
+    ),
+    (
+        re.compile(r"\b(nominee|nomination|gratuity|provident)\b", re.IGNORECASE),
+        (
+            "Nominees are employee self-service. "
+            "Use propose_add_own_nominee / propose_update_own_nominee / propose_delete_own_nominee, "
+            "or list_own_nominees to read. Family membership uses list_own_family first when needed."
+        ),
+    ),
+    (
+        re.compile(r"\b(legal\s*name|change\s*my\s*name|rename|first\s*name|last\s*name)\b", re.IGNORECASE),
+        (
+            "Legal name changes require propose_name_change_request. "
+            "That only submits an HR approval request; the live name does not change until HR approves. "
+            "Do not call propose_update_own_contact or demographics for legal name."
+        ),
+    ),
+    (
+        re.compile(
+            r"\b(did you save|was (it|that) saved|confirm(ed)? (my|the)|did (the|my) .+ (update|change)|"
+            r"what is my (current|new)|show my (updated|new))\b",
+            re.IGNORECASE,
+        ),
+        (
+            "After a confirmed write, or when the user asks whether a change was saved, "
+            "call the matching read tool (read_own_contact, read_own_demographics, "
+            "list_own_family, list_own_emergency_contacts, list_own_education, "
+            "list_own_previous_employment, or list_own_nominees) and answer from that result. "
+            "Never say you cannot verify a saved profile value from chat when a read tool exists."
+        ),
+    ),
+)
+
+
+def self_service_routing_hint(message: str) -> str | None:
+    """Return a routing reminder for employee self-service requests, if any."""
+
+    text = (message or "").strip()
+    if not text:
+        return None
+    hints: list[str] = []
+    seen: set[str] = set()
+    for pattern, hint in _HINT_RULES:
+        if pattern.search(text) and hint not in seen:
+            hints.append(hint)
+            seen.add(hint)
+        if len(hints) >= 3:
+            break
+    if not hints:
+        return None
+    return "Self-service routing: " + " ".join(hints)

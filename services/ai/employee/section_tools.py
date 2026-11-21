@@ -220,7 +220,12 @@ def section_tools(current_user: dict, db) -> list:
         spouseName: Optional[str] = None,
         marriageDate: Optional[date] = None,
     ) -> str:
-        """Prepare an update to gender, blood group, or marital status. Does not write it."""
+        """Prepare a self-service demographics update for the signed-in employee.
+
+        Supports gender, bloodGroup (A+/A-/B+/B-/AB+/AB-/O+/O-, including spoken
+        forms like 'B positive'), maritalStatus, spouseName, and marriageDate.
+        Does not write until the user confirms outside this model turn.
+        """
         arguments = _dump(
             DemographicsArguments(
                 gender=gender,

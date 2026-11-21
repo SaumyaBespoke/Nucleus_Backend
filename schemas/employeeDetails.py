@@ -4,7 +4,12 @@ from typing import Optional
 from pydantic import BaseModel, field_validator, model_validator
 
 from schemas.common import require_any
-from schemas.lookups import BLOOD_GROUPS, GENDERS, MARITAL_STATUSES, canonical_nationality
+from schemas.lookups import (
+    canonical_blood_group,
+    canonical_gender,
+    canonical_marital_status,
+    canonical_nationality,
+)
 
 
 class EmployeeCreate(BaseModel):
@@ -27,23 +32,17 @@ class EmployeeCreate(BaseModel):
     @field_validator("gender")
     @classmethod
     def gender_ok(cls, value: str) -> str:
-        if value not in GENDERS:
-            raise ValueError("Invalid gender")
-        return value
+        return canonical_gender(value)
 
     @field_validator("bloodGroup")
     @classmethod
     def blood_ok(cls, value: str) -> str:
-        if value not in BLOOD_GROUPS:
-            raise ValueError("Invalid blood group")
-        return value
+        return canonical_blood_group(value)
 
     @field_validator("maritalStatus")
     @classmethod
     def marital_ok(cls, value: str) -> str:
-        if value not in MARITAL_STATUSES:
-            raise ValueError("Invalid marital status")
-        return value
+        return canonical_marital_status(value)
 
     @field_validator("nationality")
     @classmethod
@@ -89,23 +88,23 @@ class EmployeeUpdate(BaseModel):
     @field_validator("gender")
     @classmethod
     def gender_ok(cls, value: Optional[str]) -> Optional[str]:
-        if value is not None and value not in GENDERS:
-            raise ValueError("Invalid gender")
-        return value
+        if value is None:
+            return None
+        return canonical_gender(value)
 
     @field_validator("bloodGroup")
     @classmethod
     def blood_ok(cls, value: Optional[str]) -> Optional[str]:
-        if value is not None and value not in BLOOD_GROUPS:
-            raise ValueError("Invalid blood group")
-        return value
+        if value is None:
+            return None
+        return canonical_blood_group(value)
 
     @field_validator("maritalStatus")
     @classmethod
     def marital_ok(cls, value: Optional[str]) -> Optional[str]:
-        if value is not None and value not in MARITAL_STATUSES:
-            raise ValueError("Invalid marital status")
-        return value
+        if value is None:
+            return None
+        return canonical_marital_status(value)
 
     @field_validator("nationality")
     @classmethod

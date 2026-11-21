@@ -100,7 +100,8 @@ def _build_openai():
         model=model_name,
         api_key=os.environ["OPENAI_API_KEY"].strip(),
         timeout=30,
-        max_tokens=400,
+        # Tool calls plus a short answer need more than a terse completion budget.
+        max_tokens=1200,
     )
 
 
@@ -112,7 +113,7 @@ def _build_anthropic():
     return ChatAnthropic(
         model=model_name,
         api_key=os.environ["ANTHROPIC_API_KEY"].strip(),
-        max_tokens=400,
+        max_tokens=1200,
         timeout=30,
     )
 
@@ -125,7 +126,7 @@ def _build_google():
     return ChatGoogleGenerativeAI(
         model=model_name,
         google_api_key=os.environ["GOOGLE_API_KEY"].strip(),
-        max_output_tokens=400,
+        max_output_tokens=1200,
         timeout=30,
     )
 

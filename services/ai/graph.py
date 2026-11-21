@@ -22,6 +22,7 @@ from services.ai.leave.tools import leave_tools
 from services.ai.memory import harvest_context
 from services.ai.model import build_chat_model
 from services.ai.payroll.tools import payroll_tools
+from services.ai.routing_hints import self_service_routing_hint
 
 
 MAX_TOOL_ROUNDS = 3
@@ -46,6 +47,25 @@ SYSTEM_PROMPT = (
     "If a profile read tool returns no data or an error, say the information is unavailable; do not guess. "
     "An empty list or empty rows means no matching records. "
     "A tool error means that information is unavailable; do not treat it as an empty result. "
+    "Employee self-service updates that ARE supported in chat (always use the matching propose_* tool; "
+    "never reply that these cannot be updated from chat when the tool is bound): "
+    "propose_update_own_contact (phone, personal email, address); "
+    "propose_update_own_demographics (gender, blood group, marital status, spouse name, marriage date); "
+    "propose_add/update/delete_own_family; propose_add/update/delete_own_emergency_contact; "
+    "propose_add/update/delete_own_education; propose_add/update/delete_own_previous_employment; "
+    "propose_add/update/delete_own_nominee; propose_name_change_request (HR approval request only). "
+    "Those writes are only proposed here; the user confirms them with the confirmation control outside the model turn. "
+    "Do not treat a later chat 'yes' as confirmation of a write. "
+    "Do not say a write succeeded until a confirmation consume result or a later read tool shows the saved value. "
+    "When the user asks whether a change was saved, or asks for the current/new value after an update, "
+    "call the matching read tool and report that result; never say you cannot verify from chat. "
+    "Ask only for genuinely missing required fields; keep already provided values across turns. "
+    "Fields that are NOT employee-editable in chat: date of birth, nationality, bank details, "
+    "PAN/Aadhaar/identification, joining date, last working date, and reporting manager "
+    "(HR employment tools are separate and only for authorized HR). "
+    "For those restricted fields, explain the permission limit and the HR path; do not invent a chat write. "
+    "A name-change request does not change the live name until HR approves it. "
+    "Education and previous employment are employee-maintained and are never described as HR-verified. "
     "For payslip or salary questions, call list_published_payslips or get_my_payslip_details "
     "and answer with the returned pay period, gross earnings, deductions, net pay, and line items. "
     "When the user asks to view or download a payslip, also call view_payslip_intent or "
@@ -117,6 +137,9 @@ def conversation_messages(message: str, history, context=None) -> list:
         hint = context_prompt(context)
         if hint:
             messages.append(SystemMessage(content=hint))
+    routing = self_service_routing_hint(message)
+    if routing:
+        messages.append(SystemMessage(content=routing))
     for turn in list(history or []):
         text = turn.text if hasattr(turn, "text") else turn["text"]
         role = turn.role if hasattr(turn, "role") else turn["role"]
