@@ -32,6 +32,7 @@ from services.leave.report_service import (
     ledger_report_csv,
     request_report,
     request_report_csv,
+    request_report_with_identity,
 )
 from services.leave.request_service import submit_request
 
@@ -417,3 +418,30 @@ def _policy(session) -> None:
 @pytest.fixture(autouse=True)
 def open_policy(db):
     _policy(db)
+
+
+def test_hr_request_report_includes_employee_identity(db):
+    reviewer = _reviewer(db)
+    employee = _employee(db)
+    employee.full_name = "Report Employee"
+    employee_user = db.get(nc_user, employee.user_id)
+    employee_user.emailID = "report.employee@example.test"
+    _credit(db, employee)
+    request = _submit(db, employee, MONDAY, "full")
+
+    rows = request_report_with_identity(
+        db,
+        actor_user_id=reviewer.user_id,
+        leave_year=YEAR,
+        status="pending",
+    )
+
+    matching = [
+        row for row in rows
+        if row.request.leave_request_code == request.leave_request_code
+    ]
+    assert len(matching) == 1
+    assert matching[0].employee_name == "Report Employee"
+    assert matching[0].employee_email == "report.employee@example.test"
+    assert matching[0].employee_code == employee.employee_code
+    assert matching[0].request.status == "pending"

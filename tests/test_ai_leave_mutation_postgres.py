@@ -16,8 +16,10 @@ from sqlalchemy.orm import sessionmaker
 from services.ai.confirmation import ConfirmationInvalid, execute_confirmation
 from services.ai.leave.mutations import (
     APPROVE_ASSIGNED_LEAVE,
+    APPROVE_HR_LEAVE,
     CANCEL_OWN_LEAVE,
     REJECT_ASSIGNED_LEAVE,
+    REJECT_HR_LEAVE,
 )
 from services.leave.decision_service import DecisionConflict, DecisionForbidden
 from services.leave.request_service import RequestConflict, RequestForbidden
@@ -176,7 +178,8 @@ def _seed_header(
 
 
 def _seed_reserved(
-    factory, owned, *, job_code, member_id, approver_id, leave_date="2026-11-23",
+    factory, owned, *, job_code, member_id, approver_id,
+    routed_to="manager", leave_date="2026-11-23",
 ):
     session = factory()
     try:
@@ -235,7 +238,7 @@ def _seed_reserved(
                 "end_date, total_quantity, reservation_cycle"
                 ") VALUES ("
                 ":request_id, :job_code, :policy_id, :leave_type_id, 'EL', 2026, 'pending', "
-                "false, 7, false, 'manager', :approver_id, :member_id, "
+                "false, 7, false, :routed_to, :approver_id, :member_id, "
                 "CAST(:leave_date AS date), CAST(:leave_date AS date), 0.5000, 1)"
             ),
             {
@@ -245,6 +248,7 @@ def _seed_reserved(
                 "leave_type_id": policy.leave_type_id,
                 "approver_id": approver_id,
                 "member_id": member_id,
+                "routed_to": routed_to,
                 "leave_date": leave_date,
             },
         )
@@ -663,3 +667,119 @@ def test_postgres_concurrent_approval_executes_once(database):
         assert sorted(outcomes) == ["invalid", "ok"]
         assert actions == 1
         assert _status(engine, request_id) == "approved"
+
+
+def test_postgres_hr_can_approve_and_reject_only_after_confirmation(database):
+    engine, factory = database
+    with _OwnedRows(factory, employee=False) as owned:
+        session = factory()
+        try:
+            session.execute(
+                text('UPDATE nc_user SET "accessLevel" = 5 WHERE user_id = :member_id'),
+                {"member_id": owned.member_id},
+            )
+            employee_id = _insert_member(session, owned)
+            session.commit()
+            employee_job = _insert_employee(session, owned, employee_id)
+            session.commit()
+        finally:
+            session.close()
+
+        approval_request, _ = _seed_reserved(
+            factory,
+            owned,
+            job_code=employee_job,
+            member_id=employee_id,
+            approver_id=None,
+            routed_to="hr",
+            leave_date="2026-11-23",
+        )
+        _insert_confirmation(
+            factory,
+            owned,
+            "postgres-hr-approve",
+            {
+                "leave_request_code": str(approval_request),
+                "decision": "approve",
+                "comment": None,
+                "reason": None,
+            },
+            tool_name=APPROVE_HR_LEAVE,
+        )
+
+        # Creating the confirmation must not decide the request.
+        assert _status(engine, approval_request) == "pending"
+
+        approved = _consume(factory, owned, "postgres-hr-approve")
+        assert approved["applied"] is True
+        assert approved["actor_kind"] == "hr"
+        assert approved["status"] == "approved"
+        assert _status(engine, approval_request) == "approved"
+
+        rejection_request, _ = _seed_reserved(
+            factory,
+            owned,
+            job_code=employee_job,
+            member_id=employee_id,
+            approver_id=None,
+            routed_to="hr",
+            leave_date="2026-11-24",
+        )
+        _insert_confirmation(
+            factory,
+            owned,
+            "postgres-hr-reject",
+            {
+                "leave_request_code": str(rejection_request),
+                "decision": "reject",
+                "comment": None,
+                "reason": "Not covered",
+            },
+            tool_name=REJECT_HR_LEAVE,
+        )
+
+        assert _status(engine, rejection_request) == "pending"
+
+        rejected = _consume(factory, owned, "postgres-hr-reject")
+        assert rejected["applied"] is True
+        assert rejected["actor_kind"] == "hr"
+        assert rejected["status"] == "rejected"
+        assert _status(engine, rejection_request) == "rejected"
+
+
+def test_postgres_non_hr_cannot_execute_hr_leave_confirmation(database):
+    engine, factory = database
+    with _OwnedRows(factory, employee=False) as owned:
+        session = factory()
+        try:
+            employee_id = _insert_member(session, owned)
+            session.commit()
+            employee_job = _insert_employee(session, owned, employee_id)
+            session.commit()
+        finally:
+            session.close()
+
+        request_id, _ = _seed_reserved(
+            factory,
+            owned,
+            job_code=employee_job,
+            member_id=employee_id,
+            approver_id=owned.member_id,
+        )
+        _insert_confirmation(
+            factory,
+            owned,
+            "postgres-non-hr-approve",
+            {
+                "leave_request_code": str(request_id),
+                "decision": "approve",
+                "comment": None,
+                "reason": None,
+            },
+            tool_name=APPROVE_HR_LEAVE,
+        )
+
+        assert _status(engine, request_id) == "pending"
+        with pytest.raises(DecisionForbidden):
+            _consume(factory, owned, "postgres-non-hr-approve")
+        assert _status(engine, request_id) == "pending"

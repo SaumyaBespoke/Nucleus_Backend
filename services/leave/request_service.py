@@ -575,7 +575,24 @@ def _route(
         if session.get(nc_user, manager_id) is None:
             raise RequestError("reporting manager does not exist")
         return "manager", manager_id, (employee.user_id, manager_id), ()
+
     reviewer_ids = _active_reviewer_ids(session)
+    requester = session.get(nc_user, employee.user_id)
+    is_hr_requester = (
+        requester is not None
+        and requester.deleted is False
+        and requester.accessLevel == 5
+    )
+
+    if is_hr_requester:
+        other_reviewers = tuple(
+            reviewer_id
+            for reviewer_id in reviewer_ids
+            if reviewer_id != employee.user_id
+        )
+        if other_reviewers:
+            reviewer_ids = other_reviewers
+
     return (
         "hr",
         None,

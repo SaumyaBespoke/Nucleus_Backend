@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.employeeDetails import nc_EmployeeDetails
+from models.user import nc_user
 from models.leave_balance import nc_leave_balance
 from models.leave_ledger import nc_leave_transaction
 from models.leave_request import nc_leave_request
@@ -89,6 +90,16 @@ class RequestReportRow:
     total_quantity: Decimal
     submitted_at: datetime
     is_hr_exception: bool
+
+
+@dataclass(frozen=True, slots=True)
+class HrRequestIdentityRow:
+    """One HR request row with only the employee identity fields safe for HR review."""
+
+    request: RequestReportRow
+    employee_name: str | None
+    employee_email: str | None
+    employee_code: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +180,73 @@ def request_report(
         nc_leave_request.leave_request_code,
     )
     return tuple(_request_row(row) for row in session.scalars(statement).all())
+
+
+def request_report_with_identity(
+    session: Session,
+    *,
+    actor_user_id: uuid.UUID,
+    leave_year: int,
+    status: str | None = None,
+) -> tuple[HrRequestIdentityRow, ...]:
+    """Return HR request rows with identity resolved through the employee profile.
+
+    The request's job_code is the identity link. submitted_by_user_id is not
+    treated as the employee identity. Missing or inactive profile/user rows
+    leave the request visible with null identity fields.
+    """
+    _require_reviewer(session, actor_user_id)
+    year = _year(leave_year)
+    selected = _optional_status(status)
+
+    statement = (
+        select(
+            nc_leave_request,
+            nc_EmployeeDetails.full_name,
+            nc_EmployeeDetails.first_name,
+            nc_EmployeeDetails.middle_name,
+            nc_EmployeeDetails.last_name,
+            nc_EmployeeDetails.employee_code,
+            nc_user.emailID,
+        )
+        .outerjoin(
+            nc_EmployeeDetails,
+            (nc_EmployeeDetails.job_code == nc_leave_request.job_code)
+            & (nc_EmployeeDetails.deleted.is_(False)),
+        )
+        .outerjoin(
+            nc_user,
+            (nc_user.user_id == nc_EmployeeDetails.user_id)
+            & (nc_user.deleted.is_(False)),
+        )
+        .where(nc_leave_request.leave_year == year)
+    )
+    if selected is not None:
+        statement = statement.where(nc_leave_request.status == selected)
+
+    statement = statement.order_by(
+        nc_leave_request.start_date,
+        nc_leave_request.leave_request_code,
+    )
+
+    result = []
+    for row in session.execute(statement).all():
+        request = _request_row(row[0])
+        full_name, first_name, middle_name, last_name = row[1:5]
+        employee_name = (full_name or "").strip() or " ".join(
+            part.strip()
+            for part in (first_name, middle_name, last_name)
+            if part and part.strip()
+        )
+        result.append(
+            HrRequestIdentityRow(
+                request=request,
+                employee_name=employee_name or None,
+                employee_email=row[6],
+                employee_code=row[5],
+            )
+        )
+    return tuple(result)
 
 
 def ledger_report(

@@ -411,17 +411,60 @@ def test_manager_cannot_decide_an_hr_routed_request(db):
     assert _movements(db, employee.job_code, "usage") == []
 
 
-def test_hr_can_approve_a_manager_routed_request(db):
+def test_hr_cannot_approve_a_manager_routed_request(db):
     employee, _manager, _reviewer_user, submitted = _office(db, manager=True)
     reviewer = _reviewer(db)
+
+    with pytest.raises(DecisionForbidden) as caught:
+        decide(
+            db,
+            leave_request_code=submitted.leave_request_code,
+            actor_user_id=reviewer.user_id,
+            actor_kind="hr",
+            decision="approve",
+            comment="HR must not override the manager",
+        )
+
+    assert caught.value.status_code == 403
+    assert "routed to HR" in str(caught.value)
+    assert db.get(nc_leave_request, submitted.leave_request_code).status == "pending"
+    assert _movements(db, employee.job_code, "usage") == []
+
+
+def test_sole_hr_admin_can_self_approve_only_with_reason(db):
+    employee = _employee(db)
+    employee_user = db.get(nc_user, employee.user_id)
+    employee_user.accessLevel = 5
+    _policy(db)
+    _credit(db, employee)
+    submitted = _submit(db, employee)
+
+    with pytest.raises(DecisionForbidden, match="reason is required"):
+        decide(
+            db,
+            leave_request_code=submitted.leave_request_code,
+            actor_user_id=employee.user_id,
+            actor_kind="hr",
+            decision="approve",
+        )
+
+    with pytest.raises(DecisionForbidden, match="cannot be used to reject"):
+        decide(
+            db,
+            leave_request_code=submitted.leave_request_code,
+            actor_user_id=employee.user_id,
+            actor_kind="hr",
+            decision="reject",
+            reason="I reject my own request",
+        )
 
     decision = decide(
         db,
         leave_request_code=submitted.leave_request_code,
-        actor_user_id=reviewer.user_id,
+        actor_user_id=employee.user_id,
         actor_kind="hr",
         decision="approve",
-        comment="approved by HR",
+        reason="Sole active HR Admin; no reporting manager or alternate reviewer",
     )
 
     assert decision.applied is True
@@ -429,13 +472,45 @@ def test_hr_can_approve_a_manager_routed_request(db):
     actions = _actions(db, submitted.leave_request_code, "approve")
     assert len(actions) == 1
     assert actions[0].actor_kind == "hr"
-    assert actions[0].actor_user_id == reviewer.user_id
-    assert actions[0].comment == "approved by HR"
-    event = _events(db, employee.job_code, "leave_approved")[0]
-    assert event.payload["recipient_user_ids"] == [str(employee.user_id)]
-    assert "hr_admin_user_ids" not in event.payload
-    assert "hr_reviewer_user_ids" not in event.payload
+    assert actions[0].actor_user_id == employee.user_id
+    assert actions[0].reason == (
+        "Sole active HR Admin; no reporting manager or alternate reviewer"
+    )
+    assert decision.decided_at is not None
     assert _balance(db, employee.job_code).used_quantity == ONE
+
+
+def test_hr_owner_cannot_self_approve_when_another_hr_exists(db):
+    employee = _employee(db)
+    employee_user = db.get(nc_user, employee.user_id)
+    employee_user.accessLevel = 5
+    alternate_reviewer = _reviewer(db)
+    _policy(db)
+    _credit(db, employee)
+    submitted = _submit(db, employee)
+
+    with pytest.raises(DecisionForbidden, match="another active HR Admin"):
+        decide(
+            db,
+            leave_request_code=submitted.leave_request_code,
+            actor_user_id=employee.user_id,
+            actor_kind="hr",
+            decision="approve",
+            reason="Should not be allowed",
+        )
+
+    decision = decide(
+        db,
+        leave_request_code=submitted.leave_request_code,
+        actor_user_id=alternate_reviewer.user_id,
+        actor_kind="hr",
+        decision="approve",
+    )
+
+    assert decision.applied is True
+    action = _actions(db, submitted.leave_request_code, "approve")[0]
+    assert action.actor_user_id == alternate_reviewer.user_id
+    assert action.actor_kind == "hr"
 
 
 def test_hr_can_approve_and_reject_hr_routed_requests(db):

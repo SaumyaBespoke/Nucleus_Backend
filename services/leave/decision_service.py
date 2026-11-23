@@ -28,6 +28,8 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from models.employeeDetails import nc_EmployeeDetails
+from models.user import nc_user
+from services.leave.identity import resolve_reporting_manager
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_allocation
 import security
@@ -138,12 +140,19 @@ def decide(
     decision = _decision(decision)
     actor_user_id = _uuid(actor_user_id, "actor_user_id")
     request = _request(session, leave_request_code)
-    _authorize(session, request, actor_user_id, actor_kind)
     stored_comment = _optional_text(comment, "comment")
     if decision == "reject":
         stored_reason = _required_text(reason, "reason")
     else:
         stored_reason = _optional_text(reason, "reason")
+    _authorize(
+        session,
+        request,
+        actor_user_id,
+        actor_kind,
+        decision=decision,
+        reason=stored_reason,
+    )
     with session.begin_nested():
         return _apply_pending(
             session,
@@ -640,10 +649,63 @@ def _authorize(
     request: nc_leave_request,
     actor_user_id: uuid.UUID,
     actor_kind: str,
+    *,
+    decision: str,
+    reason: str | None,
 ) -> None:
     if actor_kind == "hr":
         _lock_active_reviewer(session, actor_user_id)
+
+        if request.routed_to != "hr":
+            raise DecisionForbidden(
+                "HR can decide only requests routed to HR"
+            )
+
+        owner = session.scalars(
+            select(nc_EmployeeDetails).where(
+                nc_EmployeeDetails.job_code == request.job_code,
+                nc_EmployeeDetails.deleted.is_(False),
+            )
+        ).one_or_none()
+
+        owner_user = (
+            session.get(nc_user, owner.user_id)
+            if owner is not None
+            else None
+        )
+        owner_is_active_hr = (
+            owner_user is not None
+            and owner_user.deleted is False
+            and owner_user.accessLevel == 5
+        )
+
+        if owner_is_active_hr and owner.user_id == actor_user_id:
+            if decision != "approve":
+                raise DecisionForbidden(
+                    "HR self-approval fallback cannot be used to reject one's own request"
+                )
+
+            if resolve_reporting_manager(owner) is not None:
+                raise DecisionForbidden(
+                    "an HR Admin with a reporting manager cannot approve their own request"
+                )
+
+            other_reviewers = tuple(
+                reviewer_id
+                for reviewer_id in security.hr_admin_user_ids(session)
+                if reviewer_id != actor_user_id
+            )
+            if other_reviewers:
+                raise DecisionForbidden(
+                    "another active HR Admin must approve this request"
+                )
+
+            if not reason:
+                raise DecisionForbidden(
+                    "a reason is required for exceptional HR self-approval"
+                )
         return
+
     if request.routed_to != "manager":
         raise DecisionForbidden("a manager cannot decide a request routed to HR")
     if request.assigned_approver_user_id != actor_user_id:

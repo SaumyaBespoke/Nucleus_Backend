@@ -19,6 +19,8 @@ SUBMIT_LEAVE_REQUEST = "submit_leave_request"
 CANCEL_OWN_LEAVE = "cancel_own_leave_request"
 APPROVE_ASSIGNED_LEAVE = "approve_assigned_leave"
 REJECT_ASSIGNED_LEAVE = "reject_assigned_leave"
+APPROVE_HR_LEAVE = "approve_hr_leave"
+REJECT_HR_LEAVE = "reject_hr_leave"
 
 
 def submit_own_leave(session, member_id, arguments: dict) -> dict:
@@ -148,6 +150,52 @@ def _decide_assigned(session, member_id, arguments: dict, decision: str) -> dict
     }
 
 
+def approve_hr_leave(session, member_id, arguments: dict) -> dict:
+    """Approve an HR-routed leave request after explicit confirmation."""
+    return _decide_hr(session, member_id, arguments, "approve")
+
+
+def reject_hr_leave(session, member_id, arguments: dict) -> dict:
+    """Reject an HR-routed leave request after explicit confirmation."""
+    return _decide_hr(session, member_id, arguments, "reject")
+
+
+def _decide_hr(session, member_id, arguments: dict, decision: str) -> dict:
+    security.get_request_user({"member_id": str(member_id)}, session)
+    try:
+        if arguments.get("decision") != decision:
+            raise ValueError("decision")
+        leave_request_code = _uuid(arguments, "leave_request_code")
+        comment = arguments.get("comment")
+        reason = arguments.get("reason")
+    except (KeyError, TypeError, ValueError) as exc:
+        from services.ai.confirmation import ConfirmationInvalid
+
+        raise ConfirmationInvalid() from exc
+
+    # The decision service revalidates the active HR Admin role at execution.
+    decided = decide(
+        session,
+        leave_request_code=leave_request_code,
+        actor_user_id=member_id,
+        actor_kind="hr",
+        decision=decision,
+        comment=comment,
+        reason=reason,
+    )
+    if not decided.applied:
+        raise DecisionConflict("leave request is no longer pending")
+    return {
+        "leave_request_code": decided.leave_request_code,
+        "status": decided.status,
+        "applied": decided.applied,
+        "actor_kind": decided.actor_kind,
+        "action_type": decided.action_type,
+        "decided_at": decided.decided_at,
+        "leave_request_action_id": decided.leave_request_action_id,
+    }
+
+
 def _uuid(arguments: dict, name: str) -> uuid.UUID:
     return uuid.UUID(str(arguments[name]))
 
@@ -164,6 +212,8 @@ HANDLERS = {
     CANCEL_OWN_LEAVE: cancel_own_leave,
     APPROVE_ASSIGNED_LEAVE: approve_assigned_leave,
     REJECT_ASSIGNED_LEAVE: reject_assigned_leave,
+    APPROVE_HR_LEAVE: approve_hr_leave,
+    REJECT_HR_LEAVE: reject_hr_leave,
 }
 
 HANDLERS.update(EMPLOYEE_HANDLERS)

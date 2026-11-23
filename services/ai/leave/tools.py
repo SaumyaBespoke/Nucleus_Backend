@@ -19,8 +19,10 @@ from services.ai.confirmation import propose_confirmation, require_conversation_
 from services.ai.errors import rollback_session, tool_result
 from services.ai.leave.mutations import (
     APPROVE_ASSIGNED_LEAVE,
+    APPROVE_HR_LEAVE,
     CANCEL_OWN_LEAVE,
     REJECT_ASSIGNED_LEAVE,
+    REJECT_HR_LEAVE,
     SUBMIT_LEAVE_REQUEST,
 )
 from services.leave.balance_service import list_balances
@@ -35,7 +37,7 @@ from services.ai.leave.policy_qa import (
     policy_open_result,
 )
 from services.leave.policy_service import list_current_holidays
-from services.leave.report_service import balance_report, request_report
+from services.leave.report_service import balance_report, request_report_with_identity
 from services.leave.request_service import get_own_request, list_own_requests
 
 
@@ -249,6 +251,19 @@ def _request_view(row) -> dict:
         "submitted_at": row.submitted_at,
         "is_hr_exception": row.is_hr_exception,
     }
+
+
+def _hr_request_view(row) -> dict:
+    """Expose request fields plus the employee identity resolved by job_code."""
+    view = _request_view(row.request)
+    view.update(
+        {
+            "employee_name": row.employee_name,
+            "employee_email": row.employee_email,
+            "employee_code": row.employee_code,
+        }
+    )
+    return view
 
 
 def _bounded(rows, project) -> dict:
@@ -747,19 +762,75 @@ def leave_tools(current_user: dict, db) -> list:
 
             def _read():
                 security.require_roles(current_user, db, (security.HR_ADMIN,))
-                rows = request_report(
+                rows = request_report_with_identity(
                     db,
                     actor_user_id=member_id,
                     leave_year=leave_year,
                     status=status,
                 )
-                return _bounded(rows, _request_view)
+                return _bounded(rows, _hr_request_view)
 
             return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+        @tool("propose_hr_leave_approval", args_schema=ProposeApprovalArguments)
+        def propose_hr_leave_approval(
+            leave_request_code: UUID,
+            comment: Optional[str] = None,
+            reason: Optional[str] = None,
+        ) -> str:
+            """Prepare approval of a leave request routed to HR. HR cannot approve manager-routed requests. An HR Admin may approve their own request only as a final fallback when they have no reporting manager and no other active HR Admin exists; a reason is mandatory for this exceptional self-approval. This only asks for confirmation; it does not approve the request."""
+            def _propose():
+                security.require_roles(current_user, db, (security.HR_ADMIN,))
+                arguments = {
+                    "leave_request_code": str(leave_request_code),
+                    "decision": "approve",
+                    "comment": comment,
+                    "reason": reason,
+                }
+                preview = {"action": APPROVE_HR_LEAVE, **arguments}
+                propose_confirmation(
+                    member_id=member_id,
+                    conversation_id=require_conversation_id(),
+                    tool_name=APPROVE_HR_LEAVE,
+                    arguments=arguments,
+                    preview=preview,
+                )
+                return {"confirmation_required": True, "preview": preview}
+
+            return tool_result(db, _propose, "The HR leave approval could not be prepared.")
+
+        @tool("propose_hr_leave_rejection", args_schema=ProposeRejectionArguments)
+        def propose_hr_leave_rejection(
+            leave_request_code: UUID,
+            reason: str,
+            comment: Optional[str] = None,
+        ) -> str:
+            """Prepare rejection of a leave request routed to HR. HR cannot reject manager-routed requests or their own leave request. This only asks for confirmation; it does not reject the request."""
+            def _propose():
+                security.require_roles(current_user, db, (security.HR_ADMIN,))
+                arguments = {
+                    "leave_request_code": str(leave_request_code),
+                    "decision": "reject",
+                    "comment": comment,
+                    "reason": reason,
+                }
+                preview = {"action": REJECT_HR_LEAVE, **arguments}
+                propose_confirmation(
+                    member_id=member_id,
+                    conversation_id=require_conversation_id(),
+                    tool_name=REJECT_HR_LEAVE,
+                    arguments=arguments,
+                    preview=preview,
+                )
+                return {"confirmation_required": True, "preview": preview}
+
+            return tool_result(db, _propose, "The HR leave rejection could not be prepared.")
 
         tools.extend([
             list_company_holidays,
             list_hr_leave_balances,
             list_hr_leave_requests,
+            propose_hr_leave_approval,
+            propose_hr_leave_rejection,
         ])
     return tools
