@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from playwright.sync_api import sync_playwright
+from playwright.async_api import async_playwright
+import asyncio
 
 
 ROOT = Path(__file__).resolve().parent
@@ -90,25 +91,54 @@ def render_html(context: dict) -> str:
 
 
 def render_pdf(html: str, css_path: Path, out_pdf_path: Path) -> None:
-    with sync_playwright() as p:
-        chrome_candidates = (
-            os.getenv("PAYSLIP_CHROME_EXECUTABLE"),
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        )
-        chrome_executable = next((path for path in chrome_candidates if path and Path(path).is_file()), None)
-        browser = p.chromium.launch(executable_path=chrome_executable) if chrome_executable else p.chromium.launch()
-        page = browser.new_page()
-        page.set_content(html, wait_until="networkidle")
-        page.add_style_tag(path=str(css_path))
-        page.emulate_media(media="print")
-        out_pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        page.pdf(
-            path=str(out_pdf_path),
-            format="A4",
-            print_background=True,
-            margin={"top": "14mm", "right": "14mm", "bottom": "14mm", "left": "14mm"},
-        )
-        browser.close()
+    """Render a PDF using Playwright with a subprocess-capable Windows event loop."""
 
+    async def _render() -> None:
+        async with async_playwright() as p:
+            chrome_candidates = (
+                os.getenv("PAYSLIP_CHROME_EXECUTABLE"),
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            )
+            chrome_executable = next(
+                (path for path in chrome_candidates if path and Path(path).is_file()),
+                None,
+            )
+            browser = (
+                await p.chromium.launch(executable_path=chrome_executable)
+                if chrome_executable
+                else await p.chromium.launch()
+            )
+            try:
+                page = await browser.new_page()
+                await page.set_content(html, wait_until="networkidle")
+                await page.add_style_tag(path=str(css_path))
+                await page.emulate_media(media="print")
+                out_pdf_path.parent.mkdir(parents=True, exist_ok=True)
+                await page.pdf(
+                    path=str(out_pdf_path),
+                    format="A4",
+                    print_background=True,
+                    margin={
+                        "top": "14mm",
+                        "right": "14mm",
+                        "bottom": "14mm",
+                        "left": "14mm",
+                    },
+                )
+            finally:
+                await browser.close()
 
+    if os.name == "nt":
+        # AnyIO executes synchronous FastAPI endpoints in worker threads.
+        # Use Proactor explicitly because Windows Selector loops do not
+        # support the subprocess required by Playwright.
+        loop = asyncio.ProactorEventLoop()
+        try:
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(_render())
+        finally:
+            loop.close()
+            asyncio.set_event_loop(None)
+    else:
+        asyncio.run(_render())

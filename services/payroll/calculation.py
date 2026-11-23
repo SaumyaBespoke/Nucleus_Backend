@@ -6,7 +6,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import os
 
 from fastapi import HTTPException
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from models.bankDetails import nc_BankDetails
@@ -25,6 +25,7 @@ from services.payroll.calculation_rules import (
     payable_days_for_period,
 )
 from services.payroll.audit import record_payroll_event
+from services.payroll.tds import tds_line_filter
 from services.payroll.payslip_documents import (
     attach_generated_payslip_pdf,
     delete_stored_payslip_document,
@@ -92,7 +93,7 @@ def _published_tax_tds_by_employee(db, *, employee_ids, pay_period: str) -> tupl
         payslip_code: Decimal(str(amount or 0))
         for payslip_code, amount in db.query(nc_payslip_line.payslip_code, nc_payslip_line.amount).filter(
             nc_payslip_line.payslip_code.in_(latest_payslip_codes),
-            nc_payslip_line.line_key == "tds",
+            tds_line_filter(nc_payslip_line.line_key),
         ).all()
     } if latest_payslip_codes else {}
     paid_tds_by_employee = {}
@@ -132,7 +133,7 @@ def eligible_payroll_employee_query(db):
         db.query(nc_user, nc_EmployeeDetails)
         .join(nc_EmployeeDetails, nc_EmployeeDetails.user_id == nc_user.user_id)
         .filter(
-            nc_user.accessLevel == 1,
+            nc_user.accessLevel.in_((1, 5)),
             nc_user.status == 1,
             nc_user.deleted.is_(False),
             nc_EmployeeDetails.deleted.is_(False),

@@ -9,6 +9,7 @@ from models.payroll.payslip_lines import nc_payslip_line
 from models.payroll.payslips import nc_payslip
 from models.payroll.tax import nc_annual_tax_computation, nc_employee_tax_profile, nc_tax_policy_version
 from services.payroll.audit import record_payroll_event
+from services.payroll.tds import tds_line_filter
 from services.payroll.tax_calculation import calculate_annual_tax_projection, month_start, tax_year_months
 
 
@@ -100,7 +101,7 @@ def create_salary_only_tax_draft(
     payslip_codes = [payslip.payslip_code for payslip in latest_by_period.values()]
     tds_ytd = sum(
         (Decimal(str(amount or 0)) for (amount,) in db.query(nc_payslip_line.amount).filter(
-            nc_payslip_line.payslip_code.in_(payslip_codes), nc_payslip_line.line_key == "tds"
+            nc_payslip_line.payslip_code.in_(payslip_codes), tds_line_filter(nc_payslip_line.line_key)
         ).all()),
         Decimal("0"),
     ) if payslip_codes else Decimal("0")
