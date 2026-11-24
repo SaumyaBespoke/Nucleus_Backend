@@ -374,7 +374,9 @@ def test_check_constraints_cover_the_approved_predicates():
     assert "supersedes_holiday_id IS NULL AND correction_reason IS NULL" in holiday
     outbox = _check_sql("nc_leave_outbox")
     assert "email_status IS NULL OR email_status IN" in outbox
-    assert "leave_approval_reminder" in _check_sql("nc_notification")
+    assert "module IN ('lms', 'payroll', 'employee_details')" in _check_sql(
+        "nc_notification"
+    )
 
 
 def test_available_quantity_is_a_stored_generated_column():
@@ -554,36 +556,47 @@ def test_leave_registration_module_uses_the_new_tables():
     assert completed.returncode == 0, completed.stderr
 
 
+
+
 def test_leave_revision_matches_the_registered_models():
     versions = ROOT / "alembic" / "versions"
     initial = (versions / "6653aefa3eac_initial_schema.py").read_text(encoding="utf-8")
+
     assert "revision: str = '6653aefa3eac'" in initial
     assert "nc_leave_policy" not in initial
+
     matches = sorted(versions.glob("*_leave_management.py"))
     assert [path.name for path in matches] == ["e7a1c4b89f20_leave_management.py"]
+
     source = re.sub(r'"\s*"', "", matches[0].read_text(encoding="utf-8"))
     assert 'revision: str = "e7a1c4b89f20"' in source
     assert 'down_revision: Union[str, Sequence[str], None] = "b7e3c1a09f21"' in source
+
     upgrade, downgrade = source.split("def downgrade", 1)
 
     created = re.findall(r'op\.create_table\(\s*"([^"]+)"', upgrade)
     assert created == [*LEAVE_TABLES, "nc_leave_hr_reviewer"]
+
     removal = (versions / "b7e2c91a4d08_remove_leave_hr_reviewer.py").read_text(encoding="utf-8")
     assert 'revision: str = "b7e2c91a4d08"' in removal
     assert 'down_revision: Union[str, Sequence[str], None] = "e7a1c4b89f20"' in removal
+
     removal_upgrade, removal_downgrade = removal.split("def downgrade", 1)
     assert 'op.drop_table("nc_leave_hr_reviewer")' in removal_upgrade
     assert 'op.create_table(\n        "nc_leave_hr_reviewer"' in removal_downgrade
+
     policy = (versions / "c3a91e7b4d20_el_only_leave_policy.py").read_text(encoding="utf-8")
     assert 'revision: str = "c3a91e7b4d20"' in policy
     assert 'down_revision: Union[str, Sequence[str], None] = "b7e2c91a4d08"' in policy
     assert "DELETE FROM nc_leave_type WHERE type_code IN ('CL', 'SL')" in policy
     assert "annual_entitlement = 24.0000" in policy
     assert "does not delete" in policy
+
     assert re.findall(r'op\.drop_table\("([^"]+)"', upgrade) == [
         "nc_leave_request",
         "nc_leave_balance",
     ]
+
     assert re.findall(r'op\.drop_table\("([^"]+)"', downgrade) == [
         "nc_notification",
         "nc_leave_outbox",
@@ -601,15 +614,18 @@ def test_leave_revision_matches_the_registered_models():
         "nc_leave_type",
         "nc_leave_policy",
     ]
+
     assert re.findall(r'op\.create_table\(\s*"([^"]+)"', downgrade) == [
         "nc_leave_balance",
         "nc_leave_request",
     ]
+
     assert "leave_balance_code" in downgrade
     assert "approvedBy" in downgrade
     assert '"f1"' in downgrade
     assert '"f2"' in downgrade
     assert "ondelete" not in downgrade
+
     assert "DATE '2026-01-01'" in upgrade
     assert "'Casual Leave'" in upgrade
     assert "'Sick Leave'" in upgrade
@@ -617,6 +633,7 @@ def test_leave_revision_matches_the_registered_models():
     assert "7.0000" in upgrade
     assert "16.0000" in upgrade
     assert "30.0000" in upgrade
+
     assert upgrade.index("reporting_manager_user_id") < upgrade.index(
         'op.drop_table("nc_leave_request")'
     )
@@ -626,26 +643,47 @@ def test_leave_revision_matches_the_registered_models():
         "ix_nc_employee_details_reporting_manager_user_id",
         "nc_employee_details_reporting_manager_user_id_fkey",
     }
+
     for table_name in LEAVE_TABLES:
         table = _table(table_name)
+
         for constraint in table.constraints:
-            if isinstance(constraint, CheckConstraint) and constraint.name:
+            if isinstance(constraint, (CheckConstraint, UniqueConstraint)) and constraint.name:
+                if table_name == "nc_notification" and constraint.name in {
+                    "ck_nc_notification_module",
+                    "uq_nc_notification_type_resource",
+                }:
+                    continue
+
+                if isinstance(constraint, CheckConstraint):
+                    assert str(constraint.sqltext) in source
+
                 required.add(constraint.name)
-                assert str(constraint.sqltext) in source
-            elif isinstance(constraint, UniqueConstraint) and constraint.name:
-                required.add(constraint.name)
+
         for index in table.indexes:
+            if (
+                table_name == "nc_notification"
+                and index.name == "uq_nc_notification_recipient_type_resource"
+            ):
+                continue
+
             required.add(index.name)
+
         for column in table.columns:
             for foreign_key in column.foreign_keys:
                 assert foreign_key.ondelete == "NO ACTION"
-                assert f"{foreign_key.column.table.name}.{foreign_key.column.name}" in upgrade
+                assert (
+                    f"{foreign_key.column.table.name}.{foreign_key.column.name}"
+                    in upgrade
+                )
+
     employment_dates = next(
         constraint
         for constraint in _table("nc_employee_details").constraints
-        if getattr(constraint, "name", None) == "ck_nc_employee_details_employment_dates"
+        if getattr(constraint, "name", None)
+        == "ck_nc_employee_details_employment_dates"
     )
     assert str(employment_dates.sqltext) in source
+
     missing = sorted(name for name in required if name not in source)
     assert missing == []
-

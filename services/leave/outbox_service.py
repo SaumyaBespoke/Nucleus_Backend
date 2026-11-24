@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from utils.decimal_formatting import format_quantity
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -160,10 +161,10 @@ def deliver_claimed(
 
     The row must already be ``processing``. Notification inserts are kept
     when email fails. A delivery error moves the row back to ``pending``,
-    or to ``failed`` when the open policy's ``outbox_max_attempts`` is set
-    and this attempt reaches it. A null maximum leaves the row ``pending``.
-    A reminder whose request is not still ``pending`` is processed with no
-    notification and no email.
+    or to ``failed`` when the configured maximum attempt count is reached.
+    Null retry settings use safe defaults of 5 attempts and 60 seconds
+    between retries. A reminder whose request is not still ``pending`` is
+    processed with no notification and no email.
     """
 
     moment = _moment(now)
@@ -277,7 +278,7 @@ def _reminder_no_longer_pending(session: Session, row: nc_leave_outbox) -> bool:
 def _create_notifications(session: Session, row: nc_leave_outbox) -> None:
     payload = _payload(row)
     recipients = _recipients(row.event_type, payload)
-    title, body = _text(row.event_type, payload)
+
     existing = set(
         session.scalars(
             select(nc_notification.recipient_user_id).where(
@@ -285,9 +286,13 @@ def _create_notifications(session: Session, row: nc_leave_outbox) -> None:
             )
         ).all()
     )
+
     for recipient in recipients:
         if recipient in existing:
             continue
+
+        title, body = _text(row.event_type, payload, recipient)
+
         try:
             with session.begin_nested():
                 session.add(
@@ -384,20 +389,28 @@ def _fail_attempt(
     row.next_retry_at = moment + timedelta(seconds=backoff)
 
 
-def _retry_limits(session: Session) -> tuple[int | None, int | None]:
-    """Read the open policy. Null limits stay null."""
+def _retry_limits(session: Session) -> tuple[int, int]:
+    """Read configured retry limits, using safe defaults for null values."""
+
+    default_maximum = 5
+    default_backoff = 60
 
     policy = session.scalars(
         select(nc_leave_policy).where(nc_leave_policy.effective_to.is_(None))
     ).one_or_none()
+
     if policy is None:
-        return None, None
+        return default_maximum, default_backoff
+
     maximum = policy.outbox_max_attempts
     backoff = policy.outbox_backoff_seconds
+
     if type(maximum) is not int:
-        maximum = None
+        maximum = default_maximum
+
     if type(backoff) is not int:
-        backoff = None
+        backoff = default_backoff
+
     return maximum, backoff
 
 
@@ -468,29 +481,131 @@ def _require_employee(employee: uuid.UUID | None) -> tuple[uuid.UUID, ...]:
     return (employee,)
 
 
-def _text(event_type: str, payload: dict) -> tuple[str, str]:
-    title = _TITLES[event_type]
-    sentences: list[str] = []
+def _text(
+    event_type: str,
+    payload: dict,
+    recipient: uuid.UUID,
+) -> tuple[str, str]:
+    employee = _optional_user(payload, "user_id")
+    manager = _optional_user(payload, "assigned_approver_user_id")
+    reviewers = _hr_admin_ids(payload)
+
+    is_employee = recipient == employee
+    is_manager = recipient == manager
+    is_hr = recipient in reviewers
+
+    if is_employee:
+        role = "employee"
+    elif is_hr:
+        role = "hr"
+    elif is_manager:
+        role = "manager"
+    else:
+        role = "other"
+
     type_code = payload.get("type_code")
-    if type(type_code) is str and type_code.strip() != "":
-        sentences.append(f"Type {type_code.strip()}.")
+    leave_type = (
+        type_code.strip()
+        if isinstance(type_code, str) and type_code.strip()
+        else "Leave"
+    )
+
     start = payload.get("start_date")
     end = payload.get("end_date")
-    if type(start) is str and type(end) is str and start != "" and end != "":
-        sentences.append(f"Dates {start} to {end}.")
+
+    if isinstance(start, str) and isinstance(end, str) and start and end:
+        date_range = start if start == end else f"{start}–{end}"
+    else:
+        date_range = None
+
     quantity = payload.get("total_quantity")
     if quantity is None:
         quantity = payload.get("quantity")
-    if type(quantity) is str and quantity.strip() != "":
-        sentences.append(f"Quantity {quantity.strip()}.")
-    request_code = payload.get("leave_request_code")
-    if type(request_code) is str and request_code.strip() != "":
-        sentences.append(f"Request {request_code.strip()}.")
-    cancellation = payload.get("leave_cancellation_id")
-    if type(cancellation) is str and cancellation.strip() != "":
-        sentences.append(f"Cancellation {cancellation.strip()}.")
-    body = " ".join(sentences) if sentences else f"{title}."
-    return title, body[:1000]
+
+    duration = None
+    if quantity is not None and str(quantity).strip():
+        duration = f"{format_quantity(str(quantity).strip())} days"
+
+    details = [leave_type]
+    if date_range:
+        details.append(date_range)
+    if duration:
+        details.append(duration)
+
+    status_line = None
+
+    if event_type == "leave_submitted":
+        if role == "employee":
+            title = "Your leave request was submitted"
+            status_line = (
+                "Awaiting HR review"
+                if payload.get("routed_to") == "hr"
+                else "Awaiting manager approval"
+            )
+        elif role == "hr":
+            title = "New leave request needs your approval"
+            status_line = "Review leave request"
+        elif role == "manager":
+            title = "New team leave request needs your approval"
+            status_line = "Review leave request"
+        else:
+            title = "Leave request submitted"
+
+    elif event_type == "leave_approved":
+        if role == "employee":
+            title = "Your leave request was approved"
+        elif role == "hr":
+            title = "Leave request decision recorded"
+        else:
+            title = "Leave approved"
+        status_line = "Decision: Approved"
+
+    elif event_type == "leave_rejected":
+        if role == "employee":
+            title = "Your leave request was rejected"
+        elif role == "hr":
+            title = "Leave request decision recorded"
+        else:
+            title = "Leave rejected"
+        status_line = "Decision: Rejected"
+
+    elif event_type == "leave_cancelled":
+        title = (
+            "Your leave request was cancelled"
+            if role == "employee"
+            else "Leave request cancelled"
+        )
+        status_line = "Cancellation recorded"
+
+    elif event_type == "leave_hr_override":
+        title = (
+            "Your leave request was updated by HR"
+            if role == "employee"
+            else "Leave request updated by HR"
+        )
+
+    elif event_type == "leave_accrued":
+        title = "Earned Leave credited"
+
+    elif event_type == "leave_expiry_upcoming":
+        title = "Your leave balance is expiring soon"
+
+    elif event_type == "leave_approval_reminder":
+        title = (
+            "Leave request awaiting HR review"
+            if role == "hr"
+            else "Leave request awaiting your approval"
+        )
+
+    else:
+        title = _TITLES[event_type]
+
+    body_parts = [" · ".join(details)]
+
+    if status_line:
+        body_parts.append(status_line)
+
+    return title, "\n".join(body_parts)[:1000]
 
 
 def _payload(row: nc_leave_outbox) -> dict:

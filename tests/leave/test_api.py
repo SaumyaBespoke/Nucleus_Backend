@@ -156,14 +156,14 @@ def test_employee_history_is_private_and_quantities_stay_decimal_strings(client,
     )
 
     assert balances.status_code == 200
-    assert balances.json()[0]["credited_quantity"] == "2.0000"
-    assert balances.json()[0]["available_quantity"] == "2.0000"
+    assert balances.json()[0]["credited_quantity"] == "2"
+    assert balances.json()[0]["available_quantity"] == "2"
     assert balances.json()[0]["type_code"] == "EL"
     assert "buckets" not in balances.json()[0]
     assert applied.status_code == 200
     body = applied.json()
-    assert body["total_quantity"] == "1.0000"
-    assert body["sessions"][0]["quantity"] == "0.5000"
+    assert body["total_quantity"] == "1"
+    assert body["sessions"][0]["quantity"] == "0.5"
     assert isinstance(body["total_quantity"], str)
     code = body["leave_request_code"]
     history = client.get("/api/1.0/leaves/requests", headers=_auth(owner.user_id))
@@ -188,7 +188,7 @@ def test_employee_history_is_private_and_quantities_stay_decimal_strings(client,
     assert missing.status_code == 404
     assert missing.json()["message"] == "leave request does not exist"
     assert cancelled.status_code == 200
-    assert cancelled.json()["sessions"][0]["quantity"] == "0.5000"
+    assert cancelled.json()["sessions"][0]["quantity"] == "0.5"
     reviewer = _reviewer(db)
     employee_adjustment = client.post(
         "/api/1.0/leaves/adjustments",
@@ -251,6 +251,7 @@ def test_manager_queue_uses_the_authenticated_approver(client, db, policy):
             "start_date": MONDAY.isoformat(),
             "end_date": MONDAY.isoformat(),
             "portion": "first_half",
+            "reason": "Testing retroactive leave request",
         },
     )
     code = applied.json()["leave_request_code"]
@@ -393,7 +394,7 @@ def test_hr_dates_nulls_and_adjustment_replay(client, db, policy):
     assert unknown.status_code == 404
     assert first.status_code == 200
     assert first.json()["status"] == "posted"
-    assert first.json()["quantity"] == "1.0000"
+    assert first.json()["quantity"] == "1"
     assert second.status_code == 200
     assert second.json()["status"] == "replayed"
     assert second.json()["leave_transaction_id"] == first.json()["leave_transaction_id"]
@@ -449,7 +450,10 @@ def test_notifications_belong_to_the_authenticated_recipient(client, db):
         headers=_auth(owner.user_id),
     )
 
-    assert [row["notification_id"] for row in listed.json()] == [str(own.notification_id)]
+    assert [
+        row["notification_id"]
+        for row in listed.json()["notifications"]
+    ] == [str(own.notification_id)]
     assert read.status_code == 200
     assert read.json()["read_at"] is not None
     assert hidden.status_code == 404

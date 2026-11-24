@@ -434,6 +434,7 @@ def _user(session, *, access_level: int = 1) -> nc_user:
 
 
 def _assert_api(engine: Engine) -> None:
+    future_leave_date = date(2026, 12, 1)
     paths = {getattr(route, "path", "") for route in app.routes}
     assert "/api/1.0/leaves/balances" in paths
     assert "/api/1.0/leaves/requests" in paths
@@ -511,8 +512,8 @@ def _assert_api(engine: Engine) -> None:
                 params={"leave_year": YEAR},
             )
             assert balances.status_code == 200
-            assert balances.json()[0]["credited_quantity"] == "2.0000"
-            assert balances.json()[0]["available_quantity"] == "2.0000"
+            assert balances.json()[0]["credited_quantity"] == "2"
+            assert balances.json()[0]["available_quantity"] == "2"
             assert balances.json()[0]["type_code"] == "EL"
 
             applied = client.post(
@@ -520,8 +521,8 @@ def _assert_api(engine: Engine) -> None:
                 headers=_auth(employee_id),
                 json={
                     "type_code": "EL",
-                    "start_date": MONDAY.isoformat(),
-                    "end_date": MONDAY.isoformat(),
+                    "start_date": future_leave_date.isoformat(),
+                    "end_date": future_leave_date.isoformat(),
                     "portion": "full",
                     "reason": "clinic",
                 },
@@ -561,16 +562,16 @@ def _assert_api(engine: Engine) -> None:
                 headers=_auth(employee_id),
                 params={"leave_year": YEAR},
             )
-            assert released.json()[0]["available_quantity"] == "2.0000"
-            assert released.json()[0]["reserved_quantity"] == "0.0000"
+            assert released.json()[0]["available_quantity"] == "2"
+            assert released.json()[0]["reserved_quantity"] == "0"
 
             second = client.post(
                 "/api/1.0/leaves/requests",
                 headers=_auth(employee_id),
                 json={
                     "type_code": "EL",
-                    "start_date": MONDAY.isoformat(),
-                    "end_date": MONDAY.isoformat(),
+                    "start_date": future_leave_date.isoformat(),
+                    "end_date": future_leave_date.isoformat(),
                     "portion": "full",
                     "reason": "approved then cancelled",
                 },
@@ -596,8 +597,8 @@ def _assert_api(engine: Engine) -> None:
                 headers=_auth(employee_id),
                 params={"leave_year": YEAR},
             )
-            assert restored.json()[0]["used_quantity"] == "0.0000"
-            assert restored.json()[0]["available_quantity"] == "2.0000"
+            assert restored.json()[0]["used_quantity"] == "0"
+            assert restored.json()[0]["available_quantity"] == "2"
 
             employee_dates = client.post(
                 f"/api/1.0/leaves/employees/{job_code}/joining-date",
@@ -698,7 +699,10 @@ def _assert_api(engine: Engine) -> None:
                 f"/api/1.0/notifications/{their_id}/read",
                 headers=_auth(employee_id),
             )
-            visible = {row["notification_id"] for row in listed.json()}
+            visible = {
+                row["notification_id"]
+                for row in listed.json()["notifications"]
+            }
             assert str(own_id) in visible
             assert str(their_id) not in visible
             assert read.status_code == 200
@@ -731,12 +735,12 @@ def test_phase13_migration_proof_and_api():
     engine = _engine(target_url)
     try:
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "c3a91e7b4d20"
+        assert _version(engine) == "f9a261174fcb"
         _assert_new_schema(engine)
         _assert_seed(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "c3a91e7b4d20"
+        assert _version(engine) == "f9a261174fcb"
         _assert_seed(engine)
 
         _migrate(engine, "6653aefa3eac", downgrade=True)
@@ -744,7 +748,7 @@ def test_phase13_migration_proof_and_api():
         _assert_legacy(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "c3a91e7b4d20"
+        assert _version(engine) == "f9a261174fcb"
         _assert_new_schema(engine)
         _assert_seed(engine)
         _assert_api(engine)

@@ -118,7 +118,7 @@ def test_second_pass_does_not_duplicate_the_notification(postgres_engine):
         _delete_graph(postgres_engine, graph)
 
 
-def test_null_max_attempts_stays_pending(postgres_engine):
+def test_null_retry_settings_use_safe_defaults(postgres_engine):
     with _retry_limits(postgres_engine, maximum=None, backoff=None):
         graph = _commit_request(postgres_engine, email="person@example.com")
         future = _commit_future(postgres_engine, graph)
@@ -137,7 +137,7 @@ def test_null_max_attempts_stays_pending(postgres_engine):
                 assert outcomes[0].status == "pending"
                 assert outbox.status == "pending"
                 assert outbox.attempt_count == 1
-                assert outbox.next_retry_at is None
+                assert outbox.next_retry_at == NOW + timedelta(seconds=60)
                 assert waiting.status == "pending"
                 assert waiting.attempt_count == 0
             finally:
@@ -148,20 +148,20 @@ def test_null_max_attempts_stays_pending(postgres_engine):
 
 
 def test_configured_max_attempts_marks_the_event_failed(postgres_engine):
-    with _retry_limits(postgres_engine, maximum=2, backoff=None):
+    with _retry_limits(postgres_engine, maximum=2, backoff=1):
         graph = _commit_request(postgres_engine, email="person@example.com")
         try:
             _refuse_older_due(postgres_engine, EARLY)
             first = run_worker(
                 _factory(postgres_engine),
-                now=NOW,
+                now=NOW + timedelta(seconds=1),
                 limit=1,
                 email_sender=_forced_error,
             )
             _refuse_older_due(postgres_engine, EARLY)
             second = run_worker(
                 _factory(postgres_engine),
-                now=NOW,
+                now=NOW + timedelta(seconds=2),
                 limit=1,
                 email_sender=_forced_error,
             )
@@ -329,15 +329,39 @@ def test_recipient_rules_for_each_event(postgres_db):
     )
     assert _recipients(submitted_rows) == {employee.user_id, manager.user_id}
     assert submitted_rows[0].leave_request_code == request.leave_request_code
+    submitted_by_recipient = {
+        item.recipient_user_id: item for item in submitted_rows
+    }
+
+    employee_notice = submitted_by_recipient[employee.user_id]
+    manager_notice = submitted_by_recipient[manager.user_id]
+
+    assert employee_notice.title == "Your leave request was submitted"
+    assert "Awaiting manager approval" in employee_notice.body
+    assert "0.5 days" in employee_notice.body
+
+    assert manager_notice.title == "New team leave request needs your approval"
+    assert "Review leave request" in manager_notice.body
 
     to_hr = _base_payload(employee, None, request)
     to_hr["routed_to"] = "hr"
     to_hr["hr_admin_user_ids"] = reviewers
-    assert _recipients(_deliver("leave_submitted", to_hr)) == {
+    hr_rows = _deliver("leave_submitted", to_hr)
+    assert _recipients(hr_rows) == {
         employee.user_id,
         reviewer_a.user_id,
         reviewer_b.user_id,
     }
+
+    hr_by_recipient = {item.recipient_user_id: item for item in hr_rows}
+
+    assert hr_by_recipient[employee.user_id].title == "Your leave request was submitted"
+    assert "Awaiting HR review" in hr_by_recipient[employee.user_id].body
+
+    for reviewer in (reviewer_a, reviewer_b):
+        notice = hr_by_recipient[reviewer.user_id]
+        assert notice.title == "New leave request needs your approval"
+        assert "Review leave request" in notice.body
 
     legacy = _base_payload(employee, None, request)
     legacy["routed_to"] = "hr"
@@ -520,10 +544,10 @@ def test_successful_email_is_sent_once_and_the_notification_stays(postgres_engin
             message = calls[0][0]
             assert message.recipient_user_id == graph["employee_user_id"]
             assert message.email == "person@example.com"
-            assert message.subject == "Leave submitted"
-            assert "Type CL." in message.body
-            assert "Quantity 0.5000." in message.body
-            assert str(graph["request_id"]) in message.body
+            assert message.subject == "Your leave request was submitted"
+            assert "CL" in message.body
+            assert "0.5 days" in message.body
+            assert "Awaiting manager approval" in message.body
             assert outbox.status == "processed"
             assert outbox.email_status == "sent"
             assert outbox.attempt_count == 1
