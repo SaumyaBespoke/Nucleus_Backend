@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -36,11 +36,13 @@ from schemas.leave_requests import (
 from services.leave.balance_service import list_balances
 from services.leave.employment_service import read_own_employment
 from services.leave.policy_document_service import (
+    PolicyDocumentError,
     PolicyDocumentBytes,
     download_policy_document,
     list_policy_documents,
     read_policy_document,
 )
+from services.leave.policy_sync_service import synchronize_master_leave_policy
 from services.leave.decision_service import decide, list_approvals
 from services.leave.identity import resolve_active_employee
 from services.leave.request_service import (
@@ -219,6 +221,28 @@ def list_hr_policy_documents(
     member_id = actor_id(current_user)
     return list(invoke(db, lambda: list_policy_documents(db, member_id)))
 
+@router.post("/leaves/policy-documents/sync")
+def sync_hr_policy_document(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Manually synchronize the master leave policy. HR Admin only."""
+
+    member_id = actor_id(current_user)
+
+    # Enforce the role using the authenticated database user.
+    security.require_roles(current_user, db, (security.HR_ADMIN,))
+
+    try:
+        return synchronize_master_leave_policy(
+            db,
+            actor_user_id=member_id,
+        )
+    except PolicyDocumentError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc),
+        ) from exc
 
 @router.get(
     "/leaves/policy-documents/{file_id}",

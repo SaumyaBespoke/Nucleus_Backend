@@ -10,6 +10,7 @@ from datetime import date, datetime, timezone
 from typing import Literal, Optional
 from uuid import UUID
 
+
 from fastapi import HTTPException
 from langchain_core.tools import tool
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,6 +28,7 @@ from services.ai.leave.mutations import (
     SUBMIT_LEAVE_REQUEST,
 )
 from services.leave.balance_service import list_balances
+from services.leave.policy_sync_service import synchronize_master_leave_policy
 from services.leave.decision_service import list_approvals
 from services.leave.employment_service import read_own_employment
 from services.leave.identity import EmployeeNotFound, resolve_active_employee
@@ -845,12 +847,32 @@ def leave_tools(current_user: dict, db) -> list:
                 return {"confirmation_required": True, "preview": preview}
 
             return tool_result(db, _propose, "The HR leave rejection could not be prepared.")
+        @tool("sync_leave_policy_document", args_schema=EmptyArguments)
+        def sync_leave_policy_document() -> str:
+            """Manually synchronize the single master leave policy document from the configured Google Drive folder. HR Admin only. Use only when the HR Admin explicitly requests a policy synchronization."""
 
+            def _sync():
+                security.require_roles(
+                    current_user,
+                    db,
+                    (security.HR_ADMIN,),
+                )
+                return synchronize_master_leave_policy(
+                    db,
+                    actor_user_id=member_id,
+                )
+
+            return tool_result(
+                db,
+                _sync,
+                "The leave policy synchronization could not be completed.",
+            )
         tools.extend([
             list_company_holidays,
             list_hr_leave_balances,
             list_hr_leave_requests,
             propose_hr_leave_approval,
             propose_hr_leave_rejection,
+            sync_leave_policy_document,
         ])
     return tools

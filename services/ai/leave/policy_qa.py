@@ -1,25 +1,27 @@
-"""Policy document helpers for the unified assistant.
+"""Database-backed leave-policy helpers for the unified assistant.
 
-These helpers reuse the LMS Google Drive policy service. They do not invent
-entitlements or leave balances. A request-scoped cache avoids downloading the
-same Drive version twice in one assistant turn.
+Employee and manager policy questions use the master policy synchronized
+from Google Drive into PostgreSQL. Original document viewing and downloading
+continue through the authenticated policy-document service.
+
+These helpers do not determine leave entitlements or balances. A
+request-scoped cache avoids reconstructing the same synchronized policy
+multiple times in one assistant turn.
 """
 
 from contextvars import ContextVar
 import re
+from models.leave_policy_document import nc_leave_policy_document
 from uuid import UUID
 
 from services.ai.memory import note_context
 from services.leave.policy_document_service import (
     PolicyDocumentDetail,
-    PolicyDocumentError,
     PolicyDocumentNotFound,
     PolicyPassage,
-    list_policy_documents,
     policy_document_download_path,
     policy_document_text_path,
     policy_document_view_path,
-    read_policy_document_detail,
 )
 
 
@@ -202,31 +204,67 @@ def _followup_file_id() -> str | None:
     return file_id if isinstance(file_id, str) and file_id.strip() else None
 
 
-def resolve_policy_file_id(session, member_id: UUID, file_id: str | None, gateway=None) -> str:
-    """Return one authorized file id, or raise when the choice is ambiguous."""
 
-    documents = list_policy_documents(session, member_id, gateway=gateway)
+def _active_policy_record(session):
+    """Return the currently synchronized master policy, if available."""
+    return (
+        session.query(nc_leave_policy_document)
+        .filter(nc_leave_policy_document.singleton_key == 1)
+        .one_or_none()
+    )
+
+
+def _record_modified_at(record) -> str | None:
+    value = record.drive_modified_at
+    return value.isoformat() if value is not None else None
+
+
+def _detail_from_record(record) -> PolicyDocumentDetail:
+    """Convert the synchronized database record into the existing QA format."""
+    passages = tuple(
+        PolicyPassage(
+            text=item["text"],
+            page=item.get("page"),
+            section=item.get("section"),
+        )
+        for item in (record.passages or [])
+        if isinstance(item, dict) and isinstance(item.get("text"), str)
+    )
+
+    return PolicyDocumentDetail(
+        file_id=record.drive_file_id,
+        name=record.document_name,
+        mime_type=record.mime_type,
+        modified_at=_record_modified_at(record),
+        text=record.extracted_text or "",
+        passages=passages,
+        structure_uncertain=bool(record.structure_uncertain),
+    )
+
+
+def resolve_policy_file_id(
+    session,
+    member_id: UUID,
+    file_id: str | None,
+    gateway=None,
+) -> str:
+    """Resolve the single synchronized master policy document."""
+
+    record = _active_policy_record(session)
+    if record is None:
+        raise PolicyDocumentNotFound(
+            "No synchronized master leave policy is available. "
+            "Please contact HR Admin."
+        )
+
     if file_id:
         chosen = file_id.strip()
-        if any(item.file_id == chosen for item in documents):
-            return chosen
-        raise PolicyDocumentNotFound("policy document does not exist")
-    if not documents:
-        raise PolicyDocumentNotFound("policy document does not exist")
-    if len(documents) == 1:
-        return documents[0].file_id
-    remembered = _followup_file_id()
-    if remembered and any(item.file_id == remembered for item in documents):
-        return remembered
-    preferred = [
-        item for item in documents
-        if "leave" in item.name.casefold() or "policy" in item.name.casefold()
-    ]
-    if len(preferred) == 1:
-        return preferred[0].file_id
-    raise PolicyDocumentError(
-        "multiple policy documents are available; choose a file_id"
-    )
+        if chosen != record.drive_file_id:
+            raise PolicyDocumentNotFound(
+                "The requested policy document is not the synchronized master."
+            )
+
+    return record.drive_file_id
 
 
 def load_policy_detail(
@@ -235,31 +273,32 @@ def load_policy_detail(
     file_id: str,
     gateway=None,
 ) -> PolicyDocumentDetail:
-    """Load one document, reusing the same Drive version within this request."""
+    """Load the synchronized policy from PostgreSQL, not Google Drive."""
 
-    listed = {
-        item.file_id: item
-        for item in list_policy_documents(session, member_id, gateway=gateway)
-    }
-    meta = listed.get(file_id)
-    if meta is None:
-        raise PolicyDocumentNotFound("policy document does not exist")
-    cache_key = (file_id, meta.modified_at)
+    record = _active_policy_record(session)
+
+    if record is None or record.drive_file_id != file_id:
+        raise PolicyDocumentNotFound(
+            "The synchronized master leave policy is not available."
+        )
+
+    detail = _detail_from_record(record)
+
+    cache_key = (
+        detail.file_id,
+        record.synced_at.isoformat() if record.synced_at else None,
+    )
     store = _request_cache()
+
     cached = store.get(cache_key)
     if cached is not None:
         return cached
-    detail = read_policy_document_detail(
-        session,
-        member_id,
-        file_id,
-        gateway=gateway,
-    )
-    # Drop older versions of the same file from this request cache.
+
     for key in list(store):
-        if key[0] == file_id:
+        if key[0] == detail.file_id:
             store.pop(key, None)
-    store[(detail.file_id, detail.modified_at)] = detail
+
+    store[cache_key] = detail
     return detail
 
 
@@ -271,13 +310,26 @@ def policy_content_result(
     question: str | None = None,
     gateway=None,
 ) -> dict:
-    """Return extracted policy passages for the model to answer from."""
+    """Return relevant passages from the synchronized master policy."""
 
-    chosen = resolve_policy_file_id(session, member_id, file_id, gateway=gateway)
-    detail = load_policy_detail(session, member_id, chosen, gateway=gateway)
+    chosen = resolve_policy_file_id(
+        session,
+        member_id,
+        file_id,
+    )
+    detail = load_policy_detail(
+        session,
+        member_id,
+        chosen,
+    )
+
     passages, truncated, omitted = _select_passages(detail, question)
     _remember(detail)
-    structure_uncertain = bool(getattr(detail, "structure_uncertain", False))
+
+    structure_uncertain = bool(
+        getattr(detail, "structure_uncertain", False)
+    )
+
     result = {
         "file_id": detail.file_id,
         "name": detail.name,
@@ -292,8 +344,10 @@ def policy_content_result(
             truncated=truncated,
         ),
     }
+
     if truncated and omitted:
         result["omitted_passage_refs"] = omitted
+
     return result
 
 
@@ -304,32 +358,31 @@ def policy_open_result(
     file_id: str | None = None,
     gateway=None,
 ) -> dict:
-    """Return an authenticated Nucleus path for viewing the original document."""
+    """Return authenticated paths to the original synchronized Drive file."""
 
-    chosen = resolve_policy_file_id(session, member_id, file_id, gateway=gateway)
-    documents = {
-        item.file_id: item
-        for item in list_policy_documents(session, member_id, gateway=gateway)
-    }
-    document = documents[chosen]
-    _remember(
-        PolicyDocumentDetail(
-            file_id=document.file_id,
-            name=document.name,
-            mime_type=document.mime_type,
-            modified_at=document.modified_at,
-            text="",
-            passages=(),
-        )
+    chosen = resolve_policy_file_id(
+        session,
+        member_id,
+        file_id,
     )
+
+    record = _active_policy_record(session)
+    if record is None:
+        raise PolicyDocumentNotFound(
+            "The synchronized master leave policy is not available."
+        )
+
+    detail = _detail_from_record(record)
+    _remember(detail)
+
     return {
-        "file_id": document.file_id,
-        "name": document.name,
-        "mime_type": document.mime_type,
-        "modified_at": document.modified_at,
-        "view_path": policy_document_view_path(document.file_id),
-        "download_path": policy_document_download_path(document.file_id),
-        "text_path": policy_document_text_path(document.file_id),
+        "file_id": record.drive_file_id,
+        "name": record.document_name,
+        "mime_type": record.mime_type,
+        "modified_at": _record_modified_at(record),
+        "view_path": policy_document_view_path(chosen),
+        "download_path": policy_document_download_path(chosen),
+        "text_path": policy_document_text_path(chosen),
         "access": (
             "Open view_path or download_path with an authenticated Nucleus "
             "session that is allowed to read leave policy documents. "
@@ -338,25 +391,31 @@ def policy_open_result(
     }
 
 
-def available_policy_documents(session, member_id: UUID, gateway=None) -> list[dict]:
-    documents = list_policy_documents(session, member_id, gateway=gateway)
-    if len(documents) == 1:
-        _remember(
-            PolicyDocumentDetail(
-                file_id=documents[0].file_id,
-                name=documents[0].name,
-                mime_type=documents[0].mime_type,
-                modified_at=documents[0].modified_at,
-                text="",
-                passages=(),
-            )
-        )
+def available_policy_documents(
+    session,
+    member_id: UUID,
+    gateway=None,
+) -> list[dict]:
+    """Return the synchronized master policy, if one exists."""
+
+    record = _active_policy_record(session)
+
+    if record is None:
+        return []
+
+    detail = _detail_from_record(record)
+    _remember(detail)
+
     return [
         {
-            "file_id": item.file_id,
-            "name": item.name,
-            "mime_type": item.mime_type,
-            "modified_at": item.modified_at,
+            "file_id": record.drive_file_id,
+            "name": record.document_name,
+            "mime_type": record.mime_type,
+            "modified_at": _record_modified_at(record),
+            "synced_at": (
+                record.synced_at.isoformat()
+                if record.synced_at
+                else None
+            ),
         }
-        for item in documents
     ]

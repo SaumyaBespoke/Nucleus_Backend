@@ -9,6 +9,10 @@ tables on ``Base.metadata``.
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_allocation, nc_leave_transaction
 from models.leave_notification import nc_leave_outbox, nc_notification
+from models.leave_policy_document import (
+    nc_leave_policy_document,
+    nc_leave_policy_sync_history,
+)
 from models.leave_policy import nc_company_holiday, nc_leave_policy, nc_leave_type
 from models.leave_request import (
     nc_leave_cancellation,
@@ -33,4 +37,6 @@ __all__ = (
     "nc_leave_transaction",
     "nc_leave_type",
     "nc_notification",
+    "nc_leave_policy_document",
+    "nc_leave_policy_sync_history",
 )
