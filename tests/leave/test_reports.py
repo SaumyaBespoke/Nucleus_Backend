@@ -270,13 +270,13 @@ def test_csv_exports_the_same_report_rows(db):
     assert balance_rows[0][0] == "job_code"
     assert balance_rows[0][-1] == "available_quantity"
     balance = _row_by(balance_rows, "job_code", str(employee.job_code))
-    assert balance["credited_quantity"] == "2.0000"
-    assert balance["used_quantity"] == "1.0000"
-    assert balance["available_quantity"] == "1.0000"
+    assert balance["credited_quantity"] == "2"
+    assert balance["used_quantity"] == "1"
+    assert balance["available_quantity"] == "1"
     assert balance["type_code"] == "EL"
     request = _row_by(request_rows, "leave_request_code", str(submitted.leave_request_code))
     assert request["status"] == "approved"
-    assert request["total_quantity"] == "1.0000"
+    assert request["total_quantity"] == "1"
     assert request["is_hr_exception"] == "false"
     assert sorted(row["entry_type"] for row in ledger_rows[1:]) == [
         "monthly_accrual",
@@ -286,7 +286,7 @@ def test_csv_exports_the_same_report_rows(db):
         "usage",
     ]
     accrued = next(row for row in ledger_rows[1:] if row["entry_type"] == "monthly_accrual")
-    assert accrued["credited_delta"] == "2.0000"
+    assert accrued["credited_delta"] == "2"
 
 
 def _parsed(text: str) -> list[dict[str, str] | list[str]]:

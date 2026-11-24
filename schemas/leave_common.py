@@ -1,11 +1,12 @@
 """Exact decimal values for leave API bodies and responses.
 
 JSON numbers are rejected. A decimal string keeps the scale the client sent,
-and responses emit that scale with ``format(value, "f")`` rather than a float.
+and responses emit normalized decimal strings.
 """
 
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
+from utils.decimal_formatting import format_quantity
 
 from pydantic import BeforeValidator, PlainSerializer
 
@@ -32,5 +33,5 @@ def _quantity(value: object) -> Decimal:
 Quantity = Annotated[
     Decimal,
     BeforeValidator(_quantity),
-    PlainSerializer(lambda value: format(value, "f"), return_type=str, when_used="json"),
+    PlainSerializer(format_quantity, return_type=str, when_used="json"),
 ]

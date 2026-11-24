@@ -35,6 +35,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from utils.decimal_formatting import format_quantity
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -140,7 +141,7 @@ def insert_expiry_notice(session: Session, notice: ExpiryNotice) -> str:
             "type_code": notice.type_code,
             "leave_year": notice.leave_year,
             "notice_date": notice.notice_date.isoformat(),
-            "quantity": format(expiring, "f"),
+            "quantity": format_quantity(expiring),
         },
     )
 
@@ -220,7 +221,7 @@ def insert_approval_reminder(session: Session, reminder: ApprovalReminder) -> st
         "leave_year": request.leave_year,
         "start_date": request.start_date.isoformat(),
         "end_date": request.end_date.isoformat(),
-        "total_quantity": format(quantity, "f"),
+        "total_quantity": format_quantity(quantity),
         "routed_to": request.routed_to,
         "assigned_approver_user_id": None
         if request.assigned_approver_user_id is None

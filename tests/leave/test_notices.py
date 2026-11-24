@@ -418,11 +418,11 @@ def test_expiry_notices_follow_the_policy_and_do_not_repeat(postgres_engine, mon
         assert all(row["status"] == "pending" for row in rows)
         assert keys[f"leave_expiry_upcoming:{identity['active']}:CL:2026:2026-12-01"]["payload"][
             "quantity"
-        ] == "2.5000"
+        ] == "2.5"
         el_payload = keys[
             f"leave_expiry_upcoming:{identity['carried']}:EL:2026:2026-12-01"
         ]["payload"]
-        assert el_payload["quantity"] == "1.0000"
+        assert el_payload["quantity"] == "1"
         assert el_payload["user_id"]
         assert "Notice" not in str(el_payload)
         assert "@" not in str(el_payload)
@@ -469,8 +469,8 @@ def test_thirty_and_seven_day_warnings_stay_distinct(postgres_engine, monkeypatc
         thirty = f"leave_expiry_upcoming:{identity['job_code']}:CL:2026:2026-12-01"
         seven = f"leave_expiry_upcoming:{identity['job_code']}:CL:2026:2026-12-24"
         assert set(keys) == {thirty, seven}
-        assert keys[thirty]["payload"]["quantity"] == "2.5000"
-        assert keys[seven]["payload"]["quantity"] == "2.5000"
+        assert keys[thirty]["payload"]["quantity"] == "2.5"
+        assert keys[seven]["payload"]["quantity"] == "2.5"
         assert keys[thirty]["payload"]["notice_date"] == "2026-12-01"
         assert keys[seven]["payload"]["notice_date"] == "2026-12-24"
         assert _credited(postgres_engine, identity["job_code"], "CL", 2026) == TWO_HALF
@@ -835,7 +835,7 @@ def test_reminders_use_one_threshold_and_the_approval_route(postgres_engine, mon
         manager_payload = first[identity["waiting"]]["payload"]
         assert manager_payload["routed_to"] == "manager"
         assert manager_payload["assigned_approver_user_id"] == str(identity["manager_id"])
-        assert manager_payload["total_quantity"] == "1.0000"
+        assert manager_payload["total_quantity"] == "1"
         assert "hr_admin_user_ids" not in manager_payload
         assert "hr_reviewer_user_ids" not in manager_payload
         assert "@" not in str(manager_payload)

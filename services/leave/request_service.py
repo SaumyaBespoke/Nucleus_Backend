@@ -34,6 +34,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from utils.decimal_formatting import format_quantity
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -620,7 +621,7 @@ def _outbox(
         "leave_year": request.leave_year,
         "start_date": request.start_date.isoformat(),
         "end_date": request.end_date.isoformat(),
-        "total_quantity": format(quantity, "f"),
+        "total_quantity": format_quantity(quantity),
         "routed_to": routed_to,
         "assigned_approver_user_id": None
         if approver_id is None

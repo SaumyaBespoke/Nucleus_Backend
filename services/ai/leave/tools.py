@@ -1,4 +1,4 @@
-"""LMS tools.
+﻿"""LMS tools.
 
 The signed-in member id comes from the request, not from model arguments.
 Leave services keep their own ownership and approver checks. Submission,
@@ -9,7 +9,7 @@ write during the proposal.
 from datetime import date, datetime, timezone
 from typing import Literal, Optional
 from uuid import UUID
-
+from utils.decimal_formatting import format_quantity
 
 from fastapi import HTTPException
 from langchain_core.tools import tool
@@ -234,7 +234,8 @@ def _balance_view(row) -> dict:
         "leave_year": row.leave_year,
     }
     for name in _BALANCE_QUANTITIES:
-        view[name] = getattr(row, name)
+        value = getattr(row, name)
+        view[name] = None if value is None else format_quantity(value)
     return view
 
 
@@ -247,7 +248,7 @@ def _request_view(row) -> dict:
         "status": row.status,
         "start_date": row.start_date,
         "end_date": row.end_date,
-        "total_quantity": row.total_quantity,
+        "total_quantity": format_quantity(row.total_quantity),
         "routed_to": row.routed_to,
         "assigned_approver_user_id": row.assigned_approver_user_id,
         "submitted_by_user_id": row.submitted_by_user_id,
@@ -266,7 +267,7 @@ def _hr_request_view(row) -> dict:
         "type_code": request.type_code,
         "start_date": request.start_date,
         "end_date": request.end_date,
-        "total_quantity": request.total_quantity,
+        "total_quantity": format_quantity(request.total_quantity),
         "status": request.status,
         "routed_to": request.routed_to,
         "is_hr_exception": request.is_hr_exception,

@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from utils.decimal_formatting import format_quantity
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -536,7 +537,7 @@ def _cell(value: object) -> str:
     if type(value) is bool:
         return "true" if value else "false"
     if type(value) is Decimal:
-        return format(value, "f")
+        return format_quantity(value)
     if type(value) is uuid.UUID:
         return str(value)
     if type(value) is datetime or type(value) is date:

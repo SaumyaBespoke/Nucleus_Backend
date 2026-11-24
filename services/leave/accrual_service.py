@@ -20,6 +20,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from utils.decimal_formatting import format_quantity
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -315,7 +316,7 @@ def _outbox(
             "type_code": type_code,
             "leave_year": leave_year,
             "accrual_period": accrual_period.isoformat(),
-            "quantity": format(quantity, "f"),
+            "quantity": format_quantity(quantity),
         },
         status="pending",
     )

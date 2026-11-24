@@ -7,6 +7,7 @@ service without committing that service's transaction.
 
 from datetime import date
 import uuid
+from utils.decimal_formatting import format_quantity
 
 from services.ai.employee.mutations import EMPLOYEE_HANDLERS
 from services.ai.payroll.mutations import PAYROLL_HANDLERS
@@ -54,7 +55,7 @@ def submit_own_leave(session, member_id, arguments: dict) -> dict:
         "assigned_approver_user_id": submitted.assigned_approver_user_id,
         "start_date": submitted.start_date,
         "end_date": submitted.end_date,
-        "total_quantity": str(submitted.total_quantity),
+        "total_quantity": format_quantity(submitted.total_quantity),
         "is_retroactive": submitted.is_retroactive,
         "is_hr_exception": submitted.is_hr_exception,
         "sessions": [
@@ -62,7 +63,7 @@ def submit_own_leave(session, member_id, arguments: dict) -> dict:
                 "leave_request_day_id": item.leave_request_day_id,
                 "leave_date": item.leave_date,
                 "session": item.session,
-                "quantity": str(item.quantity),
+                "quantity": format_quantity(item.quantity),
             }
             for item in submitted.sessions
         ],
@@ -99,7 +100,7 @@ def cancel_own_leave(session, member_id, arguments: dict) -> dict:
                 "leave_cancellation_day_id": item.leave_cancellation_day_id,
                 "leave_date": item.leave_date,
                 "session": item.session,
-                "quantity": str(item.quantity),
+                "quantity": format_quantity(item.quantity),
             }
             for item in cancelled.sessions
         ],
