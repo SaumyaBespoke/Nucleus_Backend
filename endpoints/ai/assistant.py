@@ -14,6 +14,7 @@ from schemas.ai.assistant import (
     ConfirmationResponse,
     ConfirmationResultUnion,
     ConsumeConfirmationRequest,
+    HrLeaveRequestsResponse,
     ConversationHistoryResponse,
     CreateConversationResponse,
     PayslipActionResponse,
@@ -43,6 +44,10 @@ from services.ai.memory import (
     merge_context,
     save_context,
     take_context_updates,
+)
+from services.ai.leave.hr_report_actions import (
+    clear_hr_leave_requests,
+    take_hr_leave_requests,
 )
 from services.ai.payslip.actions import clear_payslip_action, take_payslip_action
 
@@ -132,6 +137,7 @@ def nucleus_chat(
     bind_memory_context()
     bind_policy_cache(context)
     clear_payslip_action()
+    clear_hr_leave_requests()
     try:
         message = run_assistant(
             body.message,
@@ -150,6 +156,12 @@ def nucleus_chat(
                 expires_at=grant.expires_at,
                 preview=grant.preview,
             )
+        hr_leave_data = take_hr_leave_requests()
+        hr_leave_requests = (
+            HrLeaveRequestsResponse(**hr_leave_data)
+            if hr_leave_data is not None
+            else None
+        )
         payslip_grant = take_payslip_action()
         payslip_action = None
         if payslip_grant is not None:
@@ -195,10 +207,12 @@ def nucleus_chat(
             conversation_id=conversation_id,
             confirmation=confirmation,
             payslip_action=payslip_action,
+            hr_leave_requests=hr_leave_requests,
         )
     finally:
         clear_confirmation_context()
         clear_payslip_action()
+        clear_hr_leave_requests()
         clear_memory_context()
         clear_policy_cache()
 

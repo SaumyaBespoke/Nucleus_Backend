@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import security
 from services.ai.confirmation import propose_confirmation, require_conversation_id
 from services.ai.errors import rollback_session, tool_result
+from services.ai.leave.hr_report_actions import record_hr_leave_requests
 from services.ai.leave.mutations import (
     APPROVE_ASSIGNED_LEAVE,
     APPROVE_HR_LEAVE,
@@ -129,11 +130,11 @@ class HrBalanceArguments(BaseModel):
 
 
 class HrRequestArguments(BaseModel):
-    """One leave year and an optional request status the report already allows."""
+    """Optional leave year (defaults to the current year) and request status."""
 
     model_config = ConfigDict(extra="forbid")
 
-    leave_year: int = Field(ge=2000, le=9999)
+    leave_year: Optional[int] = Field(default=None, ge=2000, le=9999)
     status: Optional[Literal["pending", "approved", "rejected", "cancelled"]] = None
 
 
@@ -254,17 +255,21 @@ def _request_view(row) -> dict:
 
 
 def _hr_request_view(row) -> dict:
-    """Expose request fields plus the employee identity resolved by job_code."""
-    view = _request_view(row.request)
-    view.update(
-        {
-            "employee_name": row.employee_name,
-            "employee_email": row.employee_email,
-            "employee_code": row.employee_code,
-        }
-    )
-    return view
-
+    """Expose only safe fields needed by the HR leave report."""
+    request = row.request
+    return {
+        "leave_request_code": request.leave_request_code,
+        "employee_name": row.employee_name,
+        "employee_code": row.employee_code,
+        "type_code": request.type_code,
+        "start_date": request.start_date,
+        "end_date": request.end_date,
+        "total_quantity": request.total_quantity,
+        "status": request.status,
+        "routed_to": request.routed_to,
+        "is_hr_exception": request.is_hr_exception,
+        "reason": request.reason,
+    }
 
 def _bounded(rows, project) -> dict:
     """Keep the service result intact and expose at most the report limit.
@@ -755,20 +760,35 @@ def leave_tools(current_user: dict, db) -> list:
 
         @tool("list_hr_leave_requests", args_schema=HrRequestArguments)
         def list_hr_leave_requests(
-            leave_year: int,
+            leave_year: Optional[int] = None,
             status: Optional[str] = None,
         ) -> str:
-            """List leave requests for one year. At most 100 rows are returned."""
+            """List leave requests for one year; defaults to the current year."""
 
             def _read():
                 security.require_roles(current_user, db, (security.HR_ADMIN,))
+                report_year = (
+                    datetime.now(timezone.utc).year
+                    if leave_year is None
+                    else leave_year
+                )
                 rows = request_report_with_identity(
                     db,
                     actor_user_id=member_id,
-                    leave_year=leave_year,
+                    leave_year=report_year,
                     status=status,
                 )
-                return _bounded(rows, _hr_request_view)
+                result = _bounded(rows, _hr_request_view)
+                record_hr_leave_requests(result)
+
+                # Keep the employee's reason out of the LLM-facing tool result.
+                return {
+                    "rows": [
+                        {key: value for key, value in row.items() if key != "reason"}
+                        for row in result["rows"]
+                    ],
+                    "truncated": result["truncated"],
+                }
 
             return tool_result(db, _read, LEAVE_UNAVAILABLE)
 

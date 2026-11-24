@@ -90,6 +90,7 @@ class RequestReportRow:
     total_quantity: Decimal
     submitted_at: datetime
     is_hr_exception: bool
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -493,6 +494,7 @@ def _request_row(row: nc_leave_request) -> RequestReportRow:
         total_quantity=row.total_quantity,
         submitted_at=row.submitted_at,
         is_hr_exception=row.is_hr_exception,
+        reason=row.reason,
     )
 
 

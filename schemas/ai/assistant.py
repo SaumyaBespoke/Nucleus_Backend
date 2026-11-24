@@ -202,8 +202,33 @@ class PayslipActionResponse(BaseModel):
     has_document: bool = False
 
 
+class HrLeaveRequestItem(BaseModel):
+    """A safe, structured HR leave request for the chat interface."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leave_request_code: UUID
+    employee_name: Optional[str] = None
+    employee_code: Optional[int] = None
+    reason: Optional[str] = None
+    type_code: str
+    start_date: date
+    end_date: date
+    total_quantity: Decimal
+    status: str
+    routed_to: str
+    is_hr_exception: bool = False
+
+
+class HrLeaveRequestsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rows: list[HrLeaveRequestItem]
+    truncated: bool = False
+
+
 class AssistantChatResponse(BaseModel):
-    """The assistant's final text for this turn."""
+    """The assistant's final text and structured actions for this turn."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -211,6 +236,7 @@ class AssistantChatResponse(BaseModel):
     conversation_id: UUID
     confirmation: Optional[ConfirmationResponse] = None
     payslip_action: Optional[PayslipActionResponse] = None
+    hr_leave_requests: Optional[HrLeaveRequestsResponse] = None
 
 
 class CreateConversationResponse(BaseModel):

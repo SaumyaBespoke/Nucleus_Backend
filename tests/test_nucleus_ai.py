@@ -3616,11 +3616,19 @@ def test_hr_leave_reports_use_the_authenticated_admin_and_approved_fields(monkey
 
     def requests(session, *, actor_user_id, leave_year, status=None):
         calls.append(("requests", actor_user_id, leave_year, status))
-        return [_request_row(index, status or "pending") for index in range(3)]
+        return [
+            SimpleNamespace(
+                request=_request_row(index, status or "pending"),
+                employee_name=f"Report Employee {index}",
+                employee_email=f"report{index}@example.test",
+                employee_code=100 + index,
+            )
+            for index in range(3)
+        ]
 
     monkeypatch.setattr("services.ai.leave.tools.list_current_holidays", holidays)
     monkeypatch.setattr("services.ai.leave.tools.balance_report", balances)
-    monkeypatch.setattr("services.ai.leave.tools.request_report", requests)
+    monkeypatch.setattr("services.ai.leave.tools.request_report_with_identity", requests)
     tools = {item.name: item for item in leave_tools(principal(record), Database(record))}
 
     holiday_schema = tools["list_company_holidays"].args_schema
@@ -3635,10 +3643,16 @@ def test_hr_leave_reports_use_the_authenticated_admin_and_approved_fields(monkey
 
     holiday_rows = json.loads(tools["list_company_holidays"].invoke({"year": 2026}))
     balance_report_result = json.loads(tools["list_hr_leave_balances"].invoke({"leave_year": 2026}))
+    from services.ai.leave.hr_report_actions import (
+        clear_hr_leave_requests,
+        take_hr_leave_requests,
+    )
+    clear_hr_leave_requests()
     request_report_result = json.loads(tools["list_hr_leave_requests"].invoke({
         "leave_year": 2026,
         "status": "approved",
     }))
+    ui_request_report_result = take_hr_leave_requests()
 
     assert calls == [
         ("holidays", member_id, 2026),
@@ -3670,19 +3684,24 @@ def test_hr_leave_reports_use_the_authenticated_admin_and_approved_fields(monkey
     assert request_report_result["truncated"] is False
     assert len(request_report_result["rows"]) == 3
     assert request_report_result["rows"][0]["leave_request_code"] == str(uuid.UUID(int=1))
+    assert "employee_email" not in request_report_result["rows"][0]
+
+    assert ui_request_report_result is not None
+    assert ui_request_report_result["truncated"] is False
+    assert len(ui_request_report_result["rows"]) == 3
+    assert ui_request_report_result["rows"][0]["employee_name"] == "Report Employee 0"
+    assert ui_request_report_result["rows"][0]["employee_code"] == 100
+    assert "employee_email" not in ui_request_report_result["rows"][0]
     assert set(request_report_result["rows"][0]) == {
         "leave_request_code",
-        "job_code",
+        "employee_name",
+        "employee_code",
         "type_code",
-        "leave_year",
-        "status",
         "start_date",
         "end_date",
         "total_quantity",
+        "status",
         "routed_to",
-        "assigned_approver_user_id",
-        "submitted_by_user_id",
-        "submitted_at",
         "is_hr_exception",
     }
     rendered = json.dumps({
@@ -3693,6 +3712,8 @@ def test_hr_leave_reports_use_the_authenticated_admin_and_approved_fields(monkey
     assert "internal correction" not in rendered
     assert "secret-account" not in rendered
     assert "medical secret" not in rendered
+    assert "reason" not in request_report_result["rows"][0]
+    assert "reason" in ui_request_report_result["rows"][0]
     assert str(other_id) not in rendered
     assert "CL" not in rendered
     assert "SL" not in rendered
@@ -3709,7 +3730,7 @@ def test_hr_leave_report_execution_denies_other_roles_and_rolls_back(monkeypatch
 
     monkeypatch.setattr("services.ai.leave.tools.list_current_holidays", forbidden)
     monkeypatch.setattr("services.ai.leave.tools.balance_report", forbidden)
-    monkeypatch.setattr("services.ai.leave.tools.request_report", forbidden)
+    monkeypatch.setattr("services.ai.leave.tools.request_report_with_identity", forbidden)
     tools = {item.name: item for item in leave_tools(principal(record), db)}
 
     for level in (
@@ -4234,7 +4255,80 @@ def test_chat_route_uses_the_graph(monkeypatch):
         "conversation_id": str(conversation_id),
         "confirmation": None,
         "payslip_action": None,
+        "hr_leave_requests": None,
     }
+
+
+def test_chat_route_returns_structured_hr_leave_requests(monkeypatch):
+    record = user(security.HR_ADMIN)
+    conversation_id = uuid.uuid4()
+    request_code = uuid.uuid4()
+
+    def override_user():
+        return principal(record)
+
+    def override_db():
+        yield Database(record)
+
+    def graph_reply(*args, **kwargs):
+        from services.ai.leave.hr_report_actions import record_hr_leave_requests
+
+        record_hr_leave_requests({
+            "rows": [{
+                "leave_request_code": str(request_code),
+                "employee_name": "Report Employee",
+                "employee_code": 100,
+                "type_code": "EL",
+                "start_date": "2026-12-01",
+                "end_date": "2026-12-02",
+                "total_quantity": "2.0000",
+                "status": "pending",
+                "routed_to": "hr",
+                "is_hr_exception": False,
+            "reason": "Family commitment",
+            }],
+            "truncated": False,
+        })
+        return "Here are the pending requests."
+
+    _stub_conversation_memory(monkeypatch)
+    monkeypatch.setattr("endpoints.ai.assistant.run_assistant", graph_reply)
+    monkeypatch.setattr(
+        "endpoints.ai.assistant.ensure_conversation",
+        lambda member_id, requested: conversation_id,
+    )
+    app.dependency_overrides[security.get_current_user] = override_user
+    app.dependency_overrides[get_db] = override_db
+    try:
+        response = TestClient(app).post(
+            "/api/1.0/ai/chat",
+            json={"message": "Show pending leave requests"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["message"] == "Here are the pending requests."
+    assert body["hr_leave_requests"] == {
+        "rows": [{
+            "leave_request_code": str(request_code),
+            "employee_name": "Report Employee",
+            "employee_code": 100,
+            "type_code": "EL",
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-02",
+            "total_quantity": "2.0000",
+            "status": "pending",
+            "routed_to": "hr",
+            "is_hr_exception": False,
+            "reason": "Family commitment",
+        }],
+        "truncated": False,
+    }
+    row = body["hr_leave_requests"]["rows"][0]
+    assert "employee_email" not in row
+    assert row["reason"] == "Family commitment"
 
 
 def test_policy_registration_rolls_back_a_database_error(monkeypatch):
