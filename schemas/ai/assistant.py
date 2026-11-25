@@ -226,6 +226,28 @@ class HrLeaveRequestsResponse(BaseModel):
     rows: list[HrLeaveRequestItem]
     truncated: bool = False
 
+class NameChangeRequestItem(BaseModel):
+    """A safe, structured name-change request for the chat interface."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: UUID
+    status: str
+    proposed_full_name: str
+    proposed_first_name: str
+    proposed_middle_name: Optional[str] = None
+    proposed_last_name: str
+    current_first_name: str
+    current_last_name: str
+    employee_note: Optional[str] = None
+    decision_note: Optional[str] = None
+    requested_at: Optional[str] = None
+
+
+class NameChangeRequestsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requests: list[NameChangeRequestItem]
 
 class AssistantChatResponse(BaseModel):
     """The assistant's final text and structured actions for this turn."""
@@ -237,6 +259,7 @@ class AssistantChatResponse(BaseModel):
     confirmation: Optional[ConfirmationResponse] = None
     payslip_action: Optional[PayslipActionResponse] = None
     hr_leave_requests: Optional[HrLeaveRequestsResponse] = None
+    name_change_requests: Optional[NameChangeRequestsResponse] = None
 
 
 class CreateConversationResponse(BaseModel):

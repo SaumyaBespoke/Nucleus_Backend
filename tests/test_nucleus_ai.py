@@ -4256,6 +4256,7 @@ def test_chat_route_uses_the_graph(monkeypatch):
         "confirmation": None,
         "payslip_action": None,
         "hr_leave_requests": None,
+        "name_change_requests": None,
     }
 
 

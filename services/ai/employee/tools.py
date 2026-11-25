@@ -25,10 +25,16 @@ from services.ai.employee.mutations import (
     SET_REPORTING_MANAGER,
 )
 from services.ai.employee.section_reads import section_read_tools
+from services.ai.employee.name_change_actions import record_name_change_requests
+from services.employee.name_change import list_pending_name_change_requests
 from services.ai.employee.section_tools import section_tools
 from services.ai.employee.self_service_mutations import (
     SUBMIT_NAME_CHANGE_REQUEST,
     UPDATE_OWN_CONTACT,
+)
+from services.employee.name_change import (
+    approve_name_change,
+    reject_name_change,
 )
 from services.ai.errors import rollback_session, tool_result
 from services.employee.ai_payload_validation import validated_contact_payload
@@ -124,6 +130,13 @@ class OwnContactUpdateArguments(BaseModel):
             return None
         return validate_postal(value)
 
+class NameChangeDecisionArguments(BaseModel):
+    """HR decision for a specific pending request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: UUID
+    decision_note: Optional[str] = None
 
 class NameChangeRequestArguments(BaseModel):
     """Proposed legal name. The signed-in user is the only subject."""
@@ -368,7 +381,79 @@ def employee_tools(current_user: dict, db) -> list:
     ]
     if not _hr_updates_allowed(current_user, db):
         return tools
+    @tool("approve_name_change_request", args_schema=NameChangeDecisionArguments)
+    def approve_name_change_request_tool(
+        request_id: UUID,
+        decision_note: Optional[str] = None,
+    ) -> str:
+        """Immediately approve a pending legal name-change request as HR Admin."""
 
+        def _approve():
+            request = approve_name_change(
+                db,
+                current_user=current_user,
+                request_id=request_id,
+                decision_note=decision_note,
+            )
+            return {
+                "message": "Name-change request approved.",
+                "request": request,
+            }
+
+        return tool_result(
+            db,
+            _approve,
+            "The name-change request could not be approved.",
+        )
+
+    @tool("reject_name_change_request", args_schema=NameChangeDecisionArguments)
+    def reject_name_change_request_tool(
+        request_id: UUID,
+        decision_note: Optional[str] = None,
+    ) -> str:
+        """Immediately reject a pending legal name-change request as HR Admin."""
+
+        def _reject():
+            request = reject_name_change(
+                db,
+                current_user=current_user,
+                request_id=request_id,
+                decision_note=decision_note,
+            )
+            return {
+                "message": "Name-change request rejected.",
+                "request": request,
+            }
+
+        return tool_result(
+            db,
+            _reject,
+            "The name-change request could not be rejected.",
+        )
+
+    tools.extend([
+        approve_name_change_request_tool,
+        reject_name_change_request_tool,
+    ])
+    @tool("list_pending_name_change_requests", args_schema=EmptyArguments)
+    def list_pending_name_change_requests_tool() -> str:
+        """List pending legal name-change requests for HR review."""
+
+        def _read():
+            requests = list_pending_name_change_requests(
+                db,
+                current_user=current_user,
+            )
+            record_name_change_requests({"requests": requests})
+            return {"requests": requests, "count": len(requests)}
+
+        return tool_result(
+            db,
+            _read,
+            "Pending name-change requests could not be loaded.",
+        )
+
+    tools.append(list_pending_name_change_requests_tool)
     @tool("propose_joining_date", args_schema=JoiningDateArguments)
     def propose_joining_date(job_code: UUID, date_of_joining: Optional[date]) -> str:
         """Prepare an HR update of an employee's joining date. This does not write it."""

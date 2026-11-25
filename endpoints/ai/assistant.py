@@ -18,6 +18,7 @@ from schemas.ai.assistant import (
     ConversationHistoryResponse,
     CreateConversationResponse,
     PayslipActionResponse,
+    NameChangeRequestsResponse,
 )
 from services.ai.confirmation import (
     CONVERSATION_UNAVAILABLE,
@@ -48,6 +49,10 @@ from services.ai.memory import (
 from services.ai.leave.hr_report_actions import (
     clear_hr_leave_requests,
     take_hr_leave_requests,
+)
+from services.ai.employee.name_change_actions import (
+    clear_name_change_requests,
+    take_name_change_requests,
 )
 from services.ai.payslip.actions import clear_payslip_action, take_payslip_action
 
@@ -138,6 +143,7 @@ def nucleus_chat(
     bind_policy_cache(context)
     clear_payslip_action()
     clear_hr_leave_requests()
+    clear_name_change_requests()
     try:
         message = run_assistant(
             body.message,
@@ -160,6 +166,12 @@ def nucleus_chat(
         hr_leave_requests = (
             HrLeaveRequestsResponse(**hr_leave_data)
             if hr_leave_data is not None
+            else None
+        )
+        name_change_data = take_name_change_requests()
+        name_change_requests = (
+            NameChangeRequestsResponse(**name_change_data)
+            if name_change_data is not None
             else None
         )
         payslip_grant = take_payslip_action()
@@ -208,6 +220,7 @@ def nucleus_chat(
             confirmation=confirmation,
             payslip_action=payslip_action,
             hr_leave_requests=hr_leave_requests,
+            name_change_requests=name_change_requests,
         )
     finally:
         clear_confirmation_context()
@@ -215,6 +228,7 @@ def nucleus_chat(
         clear_hr_leave_requests()
         clear_memory_context()
         clear_policy_cache()
+        clear_name_change_requests()
 
 
 @router.post(
