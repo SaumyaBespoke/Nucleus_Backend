@@ -229,6 +229,7 @@ def _holiday_view(record) -> dict:
 def _balance_view(row) -> dict:
     view = {
         "job_code": row.job_code,
+        "employee_name": row.employee_name,
         "type_code": row.type_code,
         "display_name": row.display_name,
         "leave_year": row.leave_year,

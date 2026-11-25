@@ -66,6 +66,8 @@ def test_balance_and_request_reports_match_posted_leave(db):
     reviewer = _reviewer(db)
     approved = _employee(db)
     pending = _employee(db)
+    approved.full_name = "Approved Employee"
+    pending.full_name = "Pending Employee"
     _credit(db, approved)
     _credit(db, pending)
     approved_request = _submit(db, approved, MONDAY, "full")
@@ -86,6 +88,8 @@ def test_balance_and_request_reports_match_posted_leave(db):
     ]
     by_employee = {row.job_code: row for row in balances}
     assert set(by_employee) == owned
+    assert by_employee[approved.job_code].employee_name == "Approved Employee"
+    assert by_employee[pending.job_code].employee_name == "Pending Employee"
     assert by_employee[approved.job_code].type_code == "EL"
     assert by_employee[approved.job_code].display_name == "EL leave"
     assert by_employee[approved.job_code].credited_quantity == Decimal("2.0000")
@@ -235,6 +239,7 @@ def test_reports_reject_a_non_reviewer(db):
 def test_csv_exports_the_same_report_rows(db):
     reviewer = _reviewer(db)
     employee = _employee(db)
+    employee.full_name = "CSV Report Employee"
     _credit(db, employee)
     submitted = _submit(db, employee, MONDAY, "full")
     decide(
@@ -270,6 +275,8 @@ def test_csv_exports_the_same_report_rows(db):
     assert balance_rows[0][0] == "job_code"
     assert balance_rows[0][-1] == "available_quantity"
     balance = _row_by(balance_rows, "job_code", str(employee.job_code))
+    assert "employee_name" in balance_rows[0]
+    assert balance_rows[1]["employee_name"] == "CSV Report Employee"
     assert balance["credited_quantity"] == "2"
     assert balance["used_quantity"] == "1"
     assert balance["available_quantity"] == "1"

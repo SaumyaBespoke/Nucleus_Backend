@@ -58,6 +58,7 @@ class BalanceReportRow:
     """
 
     job_code: uuid.UUID
+    employee_name: str | None
     leave_balance_id: uuid.UUID
     type_code: str
     display_name: str
@@ -135,26 +136,59 @@ def balance_report(
     leave_year: int,
     type_code: str | None = None,
 ) -> tuple[BalanceReportRow, ...]:
-    """Return balance rows for ``leave_year``.
+    """Return balance rows for leave_year.
 
-    ``type_code`` limits the rows to EL. Employees with
+    type_code limits the rows to EL. Employees with
     no snapshot are omitted.
     """
-
     _require_reviewer(session, actor_user_id)
     year = _year(leave_year)
     selected = _optional_type(type_code)
+
     job_codes = session.scalars(
         select(nc_leave_balance.job_code)
         .where(nc_leave_balance.leave_year == year)
         .distinct()
         .order_by(nc_leave_balance.job_code)
     ).all()
+
     rows: list[BalanceReportRow] = []
+
     for job_code in job_codes:
-        for view in list_balances(session, job_code=job_code, leave_year=year):
+        employee = session.execute(
+            select(
+                nc_EmployeeDetails.full_name,
+                nc_EmployeeDetails.first_name,
+                nc_EmployeeDetails.middle_name,
+                nc_EmployeeDetails.last_name,
+            ).where(
+                nc_EmployeeDetails.job_code == job_code,
+                nc_EmployeeDetails.deleted.is_(False),
+            )
+        ).first()
+
+        employee_name = None
+        if employee is not None:
+            full_name, first_name, middle_name, last_name = employee
+            employee_name = (full_name or "").strip() or " ".join(
+                part.strip()
+                for part in (first_name, middle_name, last_name)
+                if part and part.strip()
+            ) or None
+
+        for view in list_balances(
+            session,
+            job_code=job_code,
+            leave_year=year,
+        ):
             if selected is None or view.type_code == selected:
-                rows.append(_balance_row(view))
+                rows.append(
+                    _balance_row(
+                        view,
+                        employee_name=employee_name,
+                    )
+                )
+
     return tuple(rows)
 
 
@@ -295,6 +329,7 @@ def balance_report_csv(
     return _csv(
         (
             "job_code",
+            "employee_name",
             "leave_balance_id",
             "type_code",
             "display_name",
@@ -313,6 +348,7 @@ def balance_report_csv(
         (
             (
                 row.job_code,
+                row.employee_name,
                 row.leave_balance_id,
                 row.type_code,
                 row.display_name,
@@ -460,9 +496,14 @@ def _employee(session: Session, job_code: uuid.UUID) -> uuid.UUID:
     return job_code
 
 
-def _balance_row(view: BalanceView) -> BalanceReportRow:
+def _balance_row(
+    view: BalanceView,
+    *,
+    employee_name: str | None = None,
+) -> BalanceReportRow:
     return BalanceReportRow(
         job_code=view.job_code,
+        employee_name=employee_name,
         leave_balance_id=view.leave_balance_id,
         type_code=view.type_code,
         display_name=view.display_name,
