@@ -19,6 +19,7 @@ from endpoints import (
     jobDetails,
     leaves,
     leave_hr,
+    leave_team,
     nominee,
     notifications,
     onlinePresence,
@@ -105,6 +106,7 @@ app.include_router(workspace.router, prefix="/api/1.0", tags=["workspace"])
 # Leave Management
 app.include_router(leaves.router, prefix="/api/1.0", tags=["leaves"])
 app.include_router(leave_hr.router, prefix="/api/1.0", tags=["leaveHr"])
+app.include_router(leave_team.router, prefix="/api/1.0", tags=["leaveTeam"])
 app.include_router(notifications.router, prefix="/api/1.0", tags=["notifications"])
 
 # Additional Employee Details modules

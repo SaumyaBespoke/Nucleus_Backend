@@ -13,6 +13,7 @@ from services.ai.employee.mutations import EMPLOYEE_HANDLERS
 from services.ai.payroll.mutations import PAYROLL_HANDLERS
 from services.leave.decision_service import DecisionConflict, decide
 from services.leave.request_service import cancel_request, submit_request
+from services.leave.team_service import apply_for_report, cancel_for_report
 import security
 
 
@@ -22,6 +23,8 @@ APPROVE_ASSIGNED_LEAVE = "approve_assigned_leave"
 REJECT_ASSIGNED_LEAVE = "reject_assigned_leave"
 APPROVE_HR_LEAVE = "approve_hr_leave"
 REJECT_HR_LEAVE = "reject_hr_leave"
+SUBMIT_LEAVE_FOR_REPORT = "submit_leave_for_report"
+CANCEL_REPORT_LEAVE = "cancel_report_leave"
 
 
 def submit_own_leave(session, member_id, arguments: dict) -> dict:
@@ -45,6 +48,10 @@ def submit_own_leave(session, member_id, arguments: dict) -> dict:
         portion=portion,
         reason=arguments.get("reason"),
     )
+    return _submitted_view(submitted)
+
+
+def _submitted_view(submitted) -> dict:
     return {
         "leave_request_code": submitted.leave_request_code,
         "job_code": submitted.job_code,
@@ -88,6 +95,10 @@ def cancel_own_leave(session, member_id, arguments: dict) -> dict:
         session_ids=session_ids,
         reason=reason,
     )
+    return _cancelled_view(cancelled)
+
+
+def _cancelled_view(cancelled) -> dict:
     return {
         "leave_cancellation_id": cancelled.leave_cancellation_id,
         "leave_request_code": cancelled.leave_request_code,
@@ -105,6 +116,59 @@ def cancel_own_leave(session, member_id, arguments: dict) -> dict:
             for item in cancelled.sessions
         ],
     }
+
+
+def submit_leave_for_report(session, member_id, arguments: dict) -> dict:
+    """Apply (and approve) leave for one of this manager's direct reports.
+
+    ``team_service`` re-checks at execution time that the employee still
+    reports to this member.
+    """
+    security.get_request_user({"member_id": str(member_id)}, session)
+    try:
+        employee_user_id = _uuid(arguments, "employee_user_id")
+        start_date = date.fromisoformat(arguments["start_date"])
+        end_date = date.fromisoformat(arguments["end_date"])
+        type_code = arguments["type_code"]
+        portion = arguments["portion"]
+    except (KeyError, TypeError, ValueError) as exc:
+        from services.ai.confirmation import ConfirmationInvalid
+
+        raise ConfirmationInvalid() from exc
+    return _submitted_view(
+        apply_for_report(
+            session,
+            manager_user_id=member_id,
+            employee_user_id=employee_user_id,
+            type_code=type_code,
+            start_date=start_date,
+            end_date=end_date,
+            portion=portion,
+            reason=arguments.get("reason"),
+        )
+    )
+
+
+def cancel_report_leave(session, member_id, arguments: dict) -> dict:
+    """Cancel a direct report's eligible leave sessions as their manager."""
+    security.get_request_user({"member_id": str(member_id)}, session)
+    try:
+        leave_request_code = _uuid(arguments, "leave_request_code")
+        session_ids = _uuid_list(arguments, "session_ids")
+        reason = arguments["reason"]
+    except (KeyError, TypeError, ValueError) as exc:
+        from services.ai.confirmation import ConfirmationInvalid
+
+        raise ConfirmationInvalid() from exc
+    return _cancelled_view(
+        cancel_for_report(
+            session,
+            manager_user_id=member_id,
+            leave_request_code=leave_request_code,
+            session_ids=session_ids,
+            reason=reason,
+        )
+    )
 
 
 def approve_assigned_leave(session, member_id, arguments: dict) -> dict:
@@ -215,6 +279,8 @@ HANDLERS = {
     REJECT_ASSIGNED_LEAVE: reject_assigned_leave,
     APPROVE_HR_LEAVE: approve_hr_leave,
     REJECT_HR_LEAVE: reject_hr_leave,
+    SUBMIT_LEAVE_FOR_REPORT: submit_leave_for_report,
+    CANCEL_REPORT_LEAVE: cancel_report_leave,
 }
 
 HANDLERS.update(EMPLOYEE_HANDLERS)

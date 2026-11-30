@@ -14,6 +14,7 @@ from utils.decimal_formatting import format_quantity
 from fastapi import HTTPException
 from langchain_core.tools import tool
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import SQLAlchemyError
 
 import security
 from services.ai.confirmation import propose_confirmation, require_conversation_id
@@ -26,7 +27,11 @@ from services.ai.leave.mutations import (
     REJECT_ASSIGNED_LEAVE,
     REJECT_HR_LEAVE,
     SUBMIT_LEAVE_REQUEST,
+    SUBMIT_LEAVE_FOR_REPORT,
+    CANCEL_REPORT_LEAVE,
 )
+from services.leave.team_service import list_team, require_direct_report
+from services.workspace import direct_report_count
 from services.leave.balance_service import list_balances
 from services.leave.policy_sync_service import synchronize_master_leave_policy
 from services.leave.decision_service import list_approvals
@@ -68,6 +73,25 @@ class ProposeCancellationArguments(BaseModel):
     leave_request_code: UUID
     session_ids: list[UUID] = Field(min_length=1)
     reason: str = Field(min_length=1, max_length=500)
+
+
+class TeamYearArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leave_year: Optional[int] = Field(default=None, ge=2000, le=2100)
+
+
+class ProposeLeaveForReportArguments(ProposeLeaveArguments):
+    """Leave for one of the signed-in manager's direct reports.
+
+    The manager is the signed-in member; only the report is named here.
+    """
+
+    employee_user_id: UUID
+
+
+class ProposeReportCancellationArguments(ProposeCancellationArguments):
+    """Sessions of a direct report's request, cancelled by their manager."""
 
 
 class ProposeApprovalArguments(BaseModel):
@@ -452,6 +476,20 @@ def _approval_item(row) -> dict:
     )
     view["sessions"] = [_allow(session, _SESSION_FIELDS) for session in _nested(row, "sessions")]
     return view
+
+
+def _has_direct_reports(db, member_id: UUID) -> bool:
+    """Whether to bind the team tools. Fails closed: no team tools on any error.
+
+    The team service re-checks the direct-report relationship on every call.
+    """
+    try:
+        return direct_report_count(db, member_id) > 0
+    except SQLAlchemyError:
+        rollback_session(db)
+        return False
+    except Exception:
+        return False
 
 
 def leave_tools(current_user: dict, db) -> list:
@@ -877,4 +915,95 @@ def leave_tools(current_user: dict, db) -> list:
             propose_hr_leave_rejection,
             sync_leave_policy_document,
         ])
+    if _has_direct_reports(db, member_id):
+        @tool("list_team_leave", args_schema=TeamYearArguments)
+        def list_team_leave(leave_year: Optional[int] = None) -> str:
+            """Read each direct report's leave balances and requests (manager only).
+
+            Use the returned employee_user_id with the team leave proposal tools.
+            """
+
+            def _read():
+                return [
+                    {
+                        "employee_user_id": str(member.user_id),
+                        "name": member.name,
+                        "balances": [_balance_snapshot(row) for row in member.balances],
+                        "requests": [_request_history(row) for row in member.requests],
+                    }
+                    for member in list_team(db, manager_user_id=member_id, leave_year=leave_year)
+                ]
+
+            return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+        @tool("propose_leave_for_report", args_schema=ProposeLeaveForReportArguments)
+        def propose_leave_for_report(
+            employee_user_id: UUID,
+            type_code: str,
+            start_date: date,
+            end_date: date,
+            portion: str,
+            reason: Optional[str] = None,
+        ) -> str:
+            """Prepare leave for one of the manager's direct reports. It is approved when confirmed.
+
+            This does not apply the leave; the manager confirms it with the Confirm button.
+            """
+
+            def _propose():
+                employee = require_direct_report(
+                    db, manager_user_id=member_id, employee_user_id=employee_user_id
+                )
+                arguments = {
+                    "employee_user_id": str(employee_user_id),
+                    "type_code": type_code,
+                    "start_date": start_date.isoformat(),
+                    "end_date": end_date.isoformat(),
+                    "portion": portion,
+                    "reason": reason,
+                }
+                preview = {
+                    "action": SUBMIT_LEAVE_FOR_REPORT,
+                    "employee_name": employee.full_name or employee.first_name,
+                    "approved_on_confirm": True,
+                    **arguments,
+                }
+                propose_confirmation(
+                    member_id=member_id,
+                    conversation_id=require_conversation_id(),
+                    tool_name=SUBMIT_LEAVE_FOR_REPORT,
+                    arguments=arguments,
+                    preview=preview,
+                )
+                return {"confirmation_required": True, "preview": preview}
+
+            return tool_result(db, _propose, "The leave for your team member could not be prepared.")
+
+        @tool("propose_report_leave_cancellation", args_schema=ProposeReportCancellationArguments)
+        def propose_report_leave_cancellation(
+            leave_request_code: UUID,
+            session_ids: list[UUID],
+            reason: str,
+        ) -> str:
+            """Prepare cancellation of a direct report's leave. This does not cancel it."""
+
+            def _propose():
+                arguments = {
+                    "leave_request_code": str(leave_request_code),
+                    "session_ids": [str(item) for item in session_ids],
+                    "reason": reason,
+                }
+                preview = {"action": CANCEL_REPORT_LEAVE, **arguments}
+                propose_confirmation(
+                    member_id=member_id,
+                    conversation_id=require_conversation_id(),
+                    tool_name=CANCEL_REPORT_LEAVE,
+                    arguments=arguments,
+                    preview=preview,
+                )
+                return {"confirmation_required": True, "preview": preview}
+
+            return tool_result(db, _propose, "The cancellation could not be prepared.")
+
+        tools.extend([list_team_leave, propose_leave_for_report, propose_report_leave_cancellation])
     return tools

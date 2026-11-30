@@ -256,7 +256,7 @@ class nc_leave_cancellation(Base):
     __tablename__ = "nc_leave_cancellation"
     __table_args__ = (
         CheckConstraint(
-            "actor_kind IN ('employee', 'hr')",
+            "actor_kind IN ('employee', 'manager', 'hr')",
             name="ck_nc_leave_cancellation_actor",
         ),
         Index(

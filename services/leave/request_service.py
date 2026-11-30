@@ -827,6 +827,10 @@ def _apply_cancellation(
         raise RequestForbidden(
             "an employee cannot cancel approved leave on or after the start date"
         )
+    if actor_kind == "manager" and opening_status == "approved" and after_start:
+        raise RequestForbidden(
+            "a manager cannot cancel approved leave on or after the start date; ask HR"
+        )
     if actor_kind == "hr" and opening_status != "approved":
         raise RequestConflict("HR cancellation applies to an approved request")
     is_after_start = after_start
