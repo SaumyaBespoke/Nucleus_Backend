@@ -22,6 +22,7 @@ from services.payroll.own_payslips import (
     own_published_payslip_detail,
     resolve_own_published_payslip,
 )
+from services.payroll.masking import mask_payslip_summary
 from services.payroll.payslip_documents import payslip_has_document, serve_payslip_pdf
 
 
@@ -36,7 +37,11 @@ def getPayslip(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
 ):
-    """Return the caller's latest published payslip(s), optionally for one month."""
+    """Return the caller's latest published payslip(s), optionally for one month.
+
+    Amounts are masked. The owner sees real figures through
+    ``getPayslipDetail`` and the downloaded PDF.
+    """
     user = security.get_request_user(current_user, db)
     result = list_own_published_payslips(
         db,
@@ -51,7 +56,8 @@ def getPayslip(
         total=result["total"],
         offset=result["offset"],
         limit=result["limit"],
-        payslips=[EmployeePayslipListItem(**item) for item in result["payslips"]],
+        # The list UI never carries real salary figures.
+        payslips=[EmployeePayslipListItem(**mask_payslip_summary(item)) for item in result["payslips"]],
     )
 
 

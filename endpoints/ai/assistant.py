@@ -17,6 +17,7 @@ from schemas.ai.assistant import (
     HrLeaveRequestsResponse,
     ConversationHistoryResponse,
     CreateConversationResponse,
+    RecentConversationsResponse,
     PayslipActionResponse,
     NameChangeRequestsResponse,
 )
@@ -40,6 +41,7 @@ from services.ai.memory import (
     clear_memory_context,
     harvest_context,
     list_messages,
+    list_recent_conversations,
     load_context,
     load_model_history,
     merge_context,
@@ -83,6 +85,22 @@ def create_conversation(
     except SQLAlchemyError as exc:
         raise HTTPException(status_code=503, detail="AI assistant is unavailable") from exc
     return CreateConversationResponse(conversation_id=conversation_id)
+
+
+@router.get("/ai/conversations", response_model=RecentConversationsResponse)
+def recent_conversations(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+    limit: int = Query(default=3, ge=1, le=10),
+):
+    """Return the signed-in member's most recent chats (three by default)."""
+    user = security.get_request_user(current_user, db)
+    member_id = UUID(str(user.user_id))
+    try:
+        conversations = list_recent_conversations(member_id, limit=limit)
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="AI assistant is unavailable") from exc
+    return RecentConversationsResponse(conversations=conversations)
 
 
 @router.get(

@@ -20,6 +20,11 @@ class AdminPayslipListItem(BaseModel):
     rejected_at: Optional[datetime] = None
     rejection_reason: Optional[str] = None
     published_at: Optional[datetime] = None
+    # Real figures for unpublished payslips under review; masked once published.
+    gross_earnings: Optional[str] = None
+    total_deductions: Optional[str] = None
+    net_pay: Optional[str] = None
+    amounts_masked: bool = False
 
 
 class AdminPayslipListResponse(BaseModel):
@@ -134,6 +139,9 @@ class EmployeePayslipListItem(BaseModel):
     total_deductions: Optional[str] = None
     net_pay: Optional[str] = None
     has_document: bool = False
+    # True when the amounts above are masked. The list is always masked; the
+    # owner opens getPayslipDetail or the PDF to see real figures.
+    amounts_masked: bool = False
 
 
 class EmployeePayslipListResponse(BaseModel):

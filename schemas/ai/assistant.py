@@ -270,6 +270,24 @@ class CreateConversationResponse(BaseModel):
     conversation_id: UUID
 
 
+class RecentConversationItem(BaseModel):
+    """One of the member's recent conversations for the sidebar."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: UUID
+    title: str = Field(min_length=1, max_length=80)
+    last_message_at: datetime
+
+
+class RecentConversationsResponse(BaseModel):
+    """The member's most recently active conversations, newest first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conversations: list[RecentConversationItem]
+
+
 class ConversationMessageItem(BaseModel):
     """One persisted user or assistant turn."""
 

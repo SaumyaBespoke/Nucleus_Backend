@@ -1,5 +1,6 @@
 """Payroll Admin payslip queue and private PDF download endpoints."""
 
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,6 +20,7 @@ from schemas.payroll.payslips import (
     UnreadablePayslipDocumentItem,
     UnreadablePayslipDocumentResponse,
 )
+from services.payroll.masking import admin_may_view_amounts, mask_amount
 from services.payroll.payslip_documents import serve_payslip_pdf
 from services.payroll.missing_documents import list_payslips_missing_documents
 from services.payroll.storage_reconciliation import list_payslips_unreadable_documents
@@ -73,8 +75,30 @@ def getAdminPayslips(
             created_at=payslip.created_at, reviewed_at=payslip.reviewed_at,
             rejected_at=payslip.rejected_at, rejection_reason=payslip.rejection_reason,
             published_at=payslip.published_at,
+            **_queue_amounts(payslip),
         ) for payslip, employee in rows],
     )
+
+
+def _queue_amounts(payslip) -> dict:
+    """Real figures while a payslip is under review; masked once published."""
+    if admin_may_view_amounts(payslip):
+        return {
+            "gross_earnings": _money(payslip.gross_earnings),
+            "total_deductions": _money(payslip.total_deductions),
+            "net_pay": _money(payslip.net_pay),
+            "amounts_masked": False,
+        }
+    return {
+        "gross_earnings": mask_amount(payslip.gross_earnings),
+        "total_deductions": mask_amount(payslip.total_deductions),
+        "net_pay": mask_amount(payslip.net_pay),
+        "amounts_masked": True,
+    }
+
+
+def _money(value):
+    return None if value is None else format(Decimal(str(value)), "f")
 
 
 @router.get("/downloadAdminPayslip")
@@ -83,13 +107,23 @@ def downloadAdminPayslip(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Let a Payroll Admin download any payslip version, including a rejected one."""
-    require_active_payroll_admin(current_user, db)
+    """Let a Payroll Admin download an unpublished payslip version for review.
+
+    Draft, reviewed and rejected versions are open to the reviewer. A
+    published payslip carries real salary figures that belong to the employee
+    alone, so it is refused here unless the admin is that employee.
+    """
+    admin = require_active_payroll_admin(current_user, db)
     payslip = db.query(nc_payslip).filter(
         nc_payslip.payslip_code == payslip_code,
     ).first()
     if not payslip:
         raise HTTPException(status_code=404, detail="Payslip not found")
+    if not admin_may_view_amounts(payslip) and payslip.job_code != admin.user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="A published payslip can only be opened by the employee it belongs to",
+        )
     return serve_payslip_pdf(payslip)
 
 

@@ -108,6 +108,38 @@ ORDER BY created_at ASC, message_id ASC
 """
 
 
+RECENT_CONVERSATIONS_LIMIT = 10
+CONVERSATION_TITLE_LIMIT = 60
+
+# Conversations with at least one message, newest activity first. The title
+# is the member's first question in that conversation.
+RECENT_CONVERSATIONS_SQL = """
+SELECT conversation.conversation_id,
+       conversation.updated_at,
+       (
+           SELECT message.body
+           FROM nc_ai_message AS message
+           WHERE message.conversation_id = conversation.conversation_id
+             AND message.role = 'user'
+           ORDER BY message.created_at ASC, message.message_id ASC
+           LIMIT 1
+       ) AS first_question,
+       (
+           SELECT max(message.created_at)
+           FROM nc_ai_message AS message
+           WHERE message.conversation_id = conversation.conversation_id
+       ) AS last_message_at
+FROM nc_ai_conversation AS conversation
+WHERE conversation.member_id = :member_id
+  AND EXISTS (
+      SELECT 1 FROM nc_ai_message AS message
+      WHERE message.conversation_id = conversation.conversation_id
+  )
+ORDER BY last_message_at DESC, conversation.conversation_id DESC
+LIMIT :limit
+"""
+
+
 @dataclass
 class _ContextBox:
     updates: dict
@@ -426,6 +458,44 @@ def list_messages(
     except ConversationUnavailable:
         session.rollback()
         raise
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def conversation_title(first_question: str | None) -> str:
+    """Return a short single-line title from the member's first question."""
+    title = " ".join(str(first_question or "").split())
+    if not title:
+        return "New chat"
+    if len(title) <= CONVERSATION_TITLE_LIMIT:
+        return title
+    return title[: CONVERSATION_TITLE_LIMIT - 1].rstrip() + "…"
+
+
+def list_recent_conversations(member_id: UUID, *, limit: int = 3) -> list[dict]:
+    """Return the member's most recently active conversations, newest first.
+
+    Only conversations owned by ``member_id`` are read. Conversations that
+    were issued but never used are left out.
+    """
+    page_limit = max(1, min(int(limit), RECENT_CONVERSATIONS_LIMIT))
+    session = _session()
+    try:
+        rows = session.execute(
+            text(RECENT_CONVERSATIONS_SQL),
+            {"member_id": member_id, "limit": page_limit},
+        ).mappings().all()
+        return [
+            {
+                "conversation_id": row["conversation_id"],
+                "title": conversation_title(row["first_question"]),
+                "last_message_at": row["last_message_at"] or row["updated_at"],
+            }
+            for row in rows
+        ]
     except Exception:
         session.rollback()
         raise

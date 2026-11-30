@@ -1,5 +1,6 @@
 
 from contextlib import asynccontextmanager
+import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,6 +28,7 @@ from endpoints import (
     referral,
     self_service,
     user,
+    workspace,
 )
 from endpoints.ai import assistant as nucleus_assistant
 from endpoints.payroll import (
@@ -57,9 +59,14 @@ register_exception_handlers(app)
 # API auth uses Authorization headers (not cross-origin cookies).
 app.add_middleware(
     CORSMiddleware,
+    # CORS_ALLOW_ORIGINS (comma-separated) overrides the local defaults, e.g.
+    # to run a second frontend on another port.
     allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
+        origin.strip()
+        for origin in os.environ.get(
+            "CORS_ALLOW_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+        ).split(",")
+        if origin.strip()
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -91,6 +98,9 @@ app.include_router(nucleus_assistant.router, prefix="/api/1.0", tags=["nucleusAi
 app.include_router(client.router, prefix="/api/1.0", tags=["clients"])
 app.include_router(project.router, prefix="/api/1.0", tags=["projects"])
 app.include_router(jobDetails.router, prefix="/api/1.0", tags=["jobCodeDetails"])
+
+# Shell: workspace, org chart, calendar, people admin
+app.include_router(workspace.router, prefix="/api/1.0", tags=["workspace"])
 
 # Leave Management
 app.include_router(leaves.router, prefix="/api/1.0", tags=["leaves"])
