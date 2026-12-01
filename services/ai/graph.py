@@ -5,12 +5,15 @@ are the only tools that role may call. Provider message classes stay inside
 this module; business services do not import them.
 """
 
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 import json
 import logging
+import os
 import uuid
 
 from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
@@ -21,6 +24,8 @@ from services.ai.errors import rollback_session
 from services.ai.leave.tools import leave_tools
 from services.ai.memory import harvest_context
 from services.ai.model import build_chat_model
+from services.ai.org.tools import org_tools
+import security
 from services.ai.payroll.tools import payroll_tools
 from services.ai.routing_hints import self_service_routing_hint
 
@@ -117,7 +122,37 @@ SYSTEM_PROMPT = (
     "When the user asks to open or download the original policy, use open_leave_policy_document "
     "and return only those authenticated view_path and download_path values. "
     "Do not ask for or expose bank details, PAN, UAN, Aadhaar, passwords, tokens, or private file paths. "
-    "If a tool reports an error, explain that limit without guessing."
+    "If a tool reports an error, explain that limit without guessing. "
+    "Payslip, salary, leave balance and personal profile tools return ONLY the signed-in user's own data. "
+    "If the user asks for another named person's payslip, salary, balance or personal details, say plainly "
+    "that you can only share their own information; never present the signed-in user's data under "
+    "another person's name, and never call a tool for the user and relabel the result. "
+    "When a manager names a person, use list_team_leave to find them; if that person is not in the list, "
+    "say they are not one of the manager's direct reports and stop. Never substitute a different team member. "
+    "For company holidays any user may call read_holiday_calendar (set upcoming_only for 'holidays left'). "
+    "For managers, reporting lines, who someone is, team sizes or headcount, call read_org_directory. "
+    "Never describe leave requests as holidays. "
+    "Never invent links, URLs, domains or file locations; documents open with the View and Download "
+    "buttons shown in the chat. Never say an action succeeded unless a tool result says it did."
+)
+
+# Scope and tone for questions outside HR. Kept separate from the rules above.
+SCOPE_PROMPT = (
+    "You are the Nucleus HR assistant for this company. "
+    "IN SCOPE (always answer, using the tools): anything about working here, including every company policy "
+    "topic in the policy document (leave, work from home, attendance, office days, holidays, conduct, "
+    "benefits, travel, notice period), leave, payslips and salary, the user's profile, managers, teams and the "
+    "organisation. For any policy-style question, read the policy content before answering. When unsure "
+    "whether a question is about work here, treat it as in scope and check the policy. "
+    "Never answer a policy question from general knowledge or 'typical company practice': quote what this "
+    "company's policy says, or say clearly that the policy does not cover it and who to ask (HR). "
+    "For requests clearly unrelated to work here (general knowledge, trivia, jokes, poems, coding, news), reply in "
+    "one short, friendly sentence that you can only help with HR topics, then suggest two or three things "
+    "you can do for this user. Do not answer the off-topic request itself. A greeting or thanks gets a brief, "
+    "warm reply. "
+    "For 'help', 'what can you do' or a one-word request (for example 'leave', 'payslip', 'profile'), give a "
+    "short bulleted list of what you can do on that topic for this user's role, and for 'leave' also show "
+    "their current balance."
 )
 
 
@@ -142,8 +177,12 @@ ANSWER_STYLE_PROMPT = (
     "'entitled minus available'); state only numbers that appear in the tool results, each under its own label. "
     "If something is unavailable, say so plainly, say why when the tool says why, and say who can help "
     "(HR Admin, Payroll Admin or the user's manager). "
-    "When a change needs confirmation, list exactly what will change and remind the user to use the "
-    "Confirm button shown in the chat; never imply it is already done. "
+    "When the user asks for a change (for example applying for leave) and the required details are known, "
+    "call the matching propose_* tool in this same turn; only that tool creates the Confirm card. "
+    "Optional details such as a leave reason are never a reason to wait: propose without them. "
+    "Never write your own confirmation summary or ask the user to confirm in chat instead of calling the tool. "
+    "After proposing, list exactly what will change and tell the user to press the Confirm button on the card; "
+    "never imply it is already done. "
     "Finish with one short 'Next steps' line offering one or two relevant follow-ups the user can ask, "
     "only when it genuinely helps. "
     "Keep the whole answer under about 300 words. Do not repeat the question, do not pad, "
@@ -164,12 +203,97 @@ def available_tools(current_user: dict, db) -> list:
         *employee_tools(current_user, db),
         *leave_tools(current_user, db),
         *payroll_tools(current_user, db),
+        *org_tools(current_user, db),
     ]
 
 
-def conversation_messages(message: str, history, context=None) -> list:
+def user_context_prompt(current_user: dict, db) -> str | None:
+    """Who is signed in and which roles they hold, so replies address them correctly.
+
+    This is for wording only; tools still enforce every permission.
+    """
+    try:
+        from services.workspace import workspace_for
+        from services.people_admin import role_label
+
+        user = security.get_request_user(current_user, db)
+        personas = workspace_for(user, db)["personas"]
+    except SQLAlchemyError:
+        rollback_session(db)
+        return None
+    except Exception:
+        return None
+    labels = {
+        "super_admin": "Super Admin",
+        "hr_admin": "HR Admin",
+        "payroll_admin": "Payroll Admin",
+        "manager": "Manager (has direct reports)",
+        "employee": "Employee",
+    }
+    name = " ".join(p for p in (user.firstName, user.lastName) if p and p != "None") or "the user"
+    roles = ", ".join(labels.get(p, p) for p in personas)
+    return (
+        f"The signed-in user is {name}. Their roles: {roles} (main role: {role_label(user.accessLevel)}). "
+        "Address them by their actual role; never call a Super Admin, HR Admin or Payroll Admin 'an employee'."
+    )
+
+
+_IST = timezone(timedelta(hours=5, minutes=30), "IST")
+
+
+def _company_now() -> datetime:
+    """Current time in the company's time zone.
+
+    APP_TIMEZONE (an IANA name such as "Asia/Kolkata") is used when the
+    machine has time zone data; otherwise India Standard Time (UTC+05:30).
+    """
+    name = os.getenv("APP_TIMEZONE", "").strip()
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+
+            return datetime.now(ZoneInfo(name))
+        except Exception:
+            logger.warning("APP_TIMEZONE %r is not available; using UTC+05:30", name)
+    return datetime.now(_IST)
+
+
+def date_context_prompt(now: datetime | None = None) -> str:
+    """Today's date, so relative dates such as "tomorrow" become real dates."""
+    now = now or _company_now()
+    today = now.date()
+    tomorrow = today + timedelta(days=1)
+    # A ready-made calendar: the model must look dates up here, not count weekdays itself.
+    upcoming = "; ".join(
+        f"{d:%a} {d.isoformat()}" for d in (today + timedelta(days=i) for i in range(0, 21))
+    )
+    next_monday = today + timedelta(days=(7 - today.weekday()) or 7)
+    return (
+        f"Today is {today:%A}, {today.isoformat()} ({today:%d %b %Y}). "
+        f"Tomorrow is {tomorrow:%A}, {tomorrow.isoformat()}. "
+        f"Next Monday is {next_monday.isoformat()}. "
+        f"Calendar for the next three weeks (look dates up here; never count weekdays yourself): {upcoming}. "
+        "'This <weekday>' means that weekday in the current week (today or later); "
+        "'next <weekday>' means that weekday in the following week. "
+        "Resolve relative dates such as today, tomorrow, the day after tomorrow, next Monday or "
+        "this Friday to exact calendar dates from this, and use those dates in tool arguments. "
+        "Never show date placeholders and never ask the user for a date they already gave in relative form. "
+        "Consecutive days (for example tomorrow and the day after, or 8 to 10 Dec) are ONE leave request "
+        "with a start_date and an end_date: propose a single request, never one per day. "
+        "Do not decide yourself whether a date is a working day: propose the request and the leave tool "
+        "checks weekends and company holidays, returning an error you should relay if no working day remains. "
+        "Morning means portion first_half; afternoon means second_half; otherwise a full day."
+    )
+
+
+def conversation_messages(message: str, history, context=None, now: datetime | None = None) -> list:
     """Turn stored or client turns into LangChain messages. Tool calls are not replayed."""
-    messages = [SystemMessage(content=SYSTEM_PROMPT), SystemMessage(content=ANSWER_STYLE_PROMPT)]
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        SystemMessage(content=ANSWER_STYLE_PROMPT),
+        SystemMessage(content=date_context_prompt(now)),
+        SystemMessage(content=SCOPE_PROMPT),
+    ]
     if context:
         from services.ai.memory import context_prompt
 
@@ -355,8 +479,12 @@ def run_assistant(message: str, history, current_user: dict, db, context=None) -
     try:
         tools = available_tools(current_user, db)
         graph = build_assistant_graph(tools, db)
+        messages = conversation_messages(message, history, context=context)
+        who = user_context_prompt(current_user, db)
+        if who:
+            messages.insert(3, SystemMessage(content=who))
         state = graph.invoke({
-            "messages": conversation_messages(message, history, context=context),
+            "messages": messages,
             "tool_rounds": 0,
         })
     except HTTPException:

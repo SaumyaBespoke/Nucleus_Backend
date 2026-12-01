@@ -735,12 +735,12 @@ def test_phase13_migration_proof_and_api():
     engine = _engine(target_url)
     try:
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "20261130_25"
+        assert _version(engine) == "20261201_26"
         _assert_new_schema(engine)
         _assert_seed(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "20261130_25"
+        assert _version(engine) == "20261201_26"
         _assert_seed(engine)
 
         _migrate(engine, "6653aefa3eac", downgrade=True)
@@ -748,7 +748,7 @@ def test_phase13_migration_proof_and_api():
         _assert_legacy(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "20261130_25"
+        assert _version(engine) == "20261201_26"
         _assert_new_schema(engine)
         _assert_seed(engine)
         _assert_api(engine)

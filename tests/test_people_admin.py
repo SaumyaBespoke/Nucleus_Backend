@@ -325,7 +325,24 @@ def test_every_role_sees_the_same_org_chart(client, db):
         assert find(worker_view, person.user_id) is not None
     assert find(worker_view, worker.user_id)["is_viewer"] is True
     assert find(worker_view, boss.user_id)["is_viewer"] is False
-    assert find(worker_view, lead.user_id)["role"] == "Manager"
+    assert find(worker_view, lead.user_id)["role"] == "Employee"  # the assigned role, not a label
+    assert find(worker_view, lead.user_id)["is_manager"] is True
     # Leave signals are present for everyone, not only managers.
     assert "on_leave_today" in find(worker_view, lead.user_id)
     assert find(worker_view, lead.user_id)["pending_approvals"] == 0
+
+
+def test_org_chart_shows_a_role_change_immediately(client, db):
+    admin = _user(db, ORGANIZATION_ADMIN, first="Ada", last="Boss")
+    lead = _user(db, EMPLOYEE, first="Lea", last="Lead", manager=admin)
+    _user(db, EMPLOYEE, first="Wes", last="Worker", manager=lead)
+
+    def lead_node():
+        roots = client.get("/api/1.0/org/chart", headers=_auth(admin)).json()["roots"]
+        return roots[0]["reports"][0]
+
+    assert lead_node()["role"] == "Employee" and lead_node()["is_manager"] is True
+    assert client.put(
+        f"/api/1.0/admin/users/{lead.user_id}/role", json={"access_level": HR_ADMIN}, headers=_auth(admin)
+    ).status_code == 200
+    assert lead_node()["role"] == "HR Admin" and lead_node()["is_manager"] is True

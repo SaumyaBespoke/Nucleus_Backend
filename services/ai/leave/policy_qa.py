@@ -257,13 +257,8 @@ def resolve_policy_file_id(
             "Please contact HR Admin."
         )
 
-    if file_id:
-        chosen = file_id.strip()
-        if chosen != record.drive_file_id:
-            raise PolicyDocumentNotFound(
-                "The requested policy document is not the synchronized master."
-            )
-
+    # There is exactly one master policy. A file id the model guessed or remembered
+    # from an older version must not block the answer: always read the current master.
     return record.drive_file_id
 
 

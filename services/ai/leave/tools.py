@@ -58,10 +58,11 @@ class ProposeLeaveArguments(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type_code: Literal["EL"]
+    type_code: Literal["EL"] = "EL"
     start_date: date
     end_date: date
-    portion: Literal["full", "first_half", "second_half"]
+    # A full day unless the user asks for a morning (first_half) or afternoon (second_half).
+    portion: Literal["full", "first_half", "second_half"] = "full"
     reason: Optional[str] = Field(default=None, max_length=500)
 
 
@@ -88,6 +89,8 @@ class ProposeLeaveForReportArguments(ProposeLeaveArguments):
     """
 
     employee_user_id: UUID
+    # The name the manager used. The server checks it matches the chosen report.
+    employee_name: str = Field(min_length=1, max_length=120)
 
 
 class ProposeReportCancellationArguments(ProposeCancellationArguments):
@@ -478,6 +481,57 @@ def _approval_item(row) -> dict:
     return view
 
 
+def _leave_days_check(db, start_date: date, end_date: date, portion: str) -> dict | None:
+    """Check a proposed range against the real leave calendar before showing a Confirm card.
+
+    Returns None when the range has working days, or an error the model can
+    relay (weekends and company holidays named by date). The leave service
+    applies the same rules again when the request is confirmed.
+    """
+    from services.leave.calendar import CalendarRuleError, expand_sessions
+    from services.leave.request_service import _current_holidays, _policy_on
+
+    if end_date < start_date:
+        return {"error": "The end date is before the start date."}
+    try:
+        policy = _policy_on(db, start_date)
+        holidays = _current_holidays(db)
+        sessions = expand_sessions(
+            start_date,
+            end_date,
+            portion=portion,
+            holidays=holidays,
+            saturday_is_weekend=policy.saturday_is_weekend,
+            sunday_is_weekend=policy.sunday_is_weekend,
+        )
+    except CalendarRuleError as exc:
+        skipped = []
+        day = start_date
+        while day <= end_date and len(skipped) < 10:
+            reason = "a company holiday" if day in set(holidays) else f"a {day:%A}, a non-working day"
+            skipped.append(f"{day.isoformat()} is {reason}")
+            day = date.fromordinal(day.toordinal() + 1)
+        return {"error": "No working days to take leave on: " + "; ".join(skipped) + ".", "detail": str(exc)}
+    except Exception:
+        return None  # the service re-checks on confirm
+    return {
+        "working_days": sorted({s.leave_date.isoformat() for s in sessions}),
+        "days": float(sum(s.quantity for s in sessions)),
+    }
+
+
+def _same_person(spoken_name: str, employee) -> bool:
+    """Whether the name the manager used refers to this employee (first, last or full name)."""
+    spoken = " ".join(str(spoken_name or "").lower().split())
+    if not spoken:
+        return False
+    full = " ".join(str(employee.full_name or "").lower().split())
+    parts = {p for p in (employee.first_name, employee.last_name) if p}
+    known = {full, *(p.lower() for p in parts)}
+    words = set(spoken.split())
+    return spoken in known or (bool(words) and words <= set(full.split()))
+
+
 def _has_direct_reports(db, member_id: UUID) -> bool:
     """Whether to bind the team tools. Fails closed: no team tools on any error.
 
@@ -602,15 +656,21 @@ def leave_tools(current_user: dict, db) -> list:
 
     @tool("propose_leave_request", args_schema=ProposeLeaveArguments)
     def propose_leave_request(
-        type_code: str,
         start_date: date,
         end_date: date,
-        portion: str,
+        type_code: str = "EL",
+        portion: str = "full",
         reason: Optional[str] = None,
     ) -> str:
-        """Prepare the signed-in employee's leave request. This does not submit it."""
+        """Prepare the signed-in employee's leave request. This does not submit it.
+
+        Weekends and company holidays are checked here; do not judge them yourself.
+        """
 
         def _propose():
+            days = _leave_days_check(db, start_date, end_date, portion)
+            if days and "error" in days:
+                return days
             arguments = {
                 "type_code": type_code,
                 "start_date": start_date.isoformat(),
@@ -626,7 +686,7 @@ def leave_tools(current_user: dict, db) -> list:
                 arguments=arguments,
                 preview=preview,
             )
-            return {"confirmation_required": True, "preview": preview}
+            return {"confirmation_required": True, "preview": preview, **(days or {})}
 
         return tool_result(db, _propose, "The leave request could not be prepared.")
 
@@ -939,14 +999,16 @@ def leave_tools(current_user: dict, db) -> list:
         @tool("propose_leave_for_report", args_schema=ProposeLeaveForReportArguments)
         def propose_leave_for_report(
             employee_user_id: UUID,
-            type_code: str,
+            employee_name: str,
             start_date: date,
             end_date: date,
-            portion: str,
+            type_code: str = "EL",
+            portion: str = "full",
             reason: Optional[str] = None,
         ) -> str:
             """Prepare leave for one of the manager's direct reports. It is approved when confirmed.
 
+            Pass the employee_user_id from list_team_leave and the name the manager used.
             This does not apply the leave; the manager confirms it with the Confirm button.
             """
 
@@ -954,6 +1016,16 @@ def leave_tools(current_user: dict, db) -> list:
                 employee = require_direct_report(
                     db, manager_user_id=member_id, employee_user_id=employee_user_id
                 )
+                if not _same_person(employee_name, employee):
+                    return {
+                        "error": (
+                            f"{employee_name} is not one of your direct reports. "
+                            "You can only apply leave for people who report to you."
+                        )
+                    }
+                days = _leave_days_check(db, start_date, end_date, portion)
+                if days and "error" in days:
+                    return days
                 arguments = {
                     "employee_user_id": str(employee_user_id),
                     "type_code": type_code,

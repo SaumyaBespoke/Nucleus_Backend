@@ -45,6 +45,8 @@ from services.leave.policy_document_service import (
 from services.leave.policy_sync_service import synchronize_master_leave_policy
 from services.leave.decision_service import decide, list_approvals
 from services.leave.identity import resolve_active_employee
+from services import policy_library as library
+from endpoints.policies import file_response as policy_file_response
 from services.leave.request_service import (
     cancel_request,
     get_own_request,
@@ -216,10 +218,29 @@ def list_hr_policy_documents(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
-    """List HR policy files in the configured Google Drive folder."""
+    """List policy documents: the policy published in Nucleus first, then Drive files.
+
+    When a policy has been published in Nucleus, a missing or unreachable
+    Drive folder no longer hides it.
+    """
 
     member_id = actor_id(current_user)
-    return list(invoke(db, lambda: list_policy_documents(db, member_id)))
+    library.require_reader(current_user, db)
+    version = library.current_version(db)
+    if version is None:
+        return list(invoke(db, lambda: list_policy_documents(db, member_id)))
+    nucleus = [{
+        "file_id": f"{library.FILE_ID_PREFIX}{version.version_id}",
+        "name": version.title,
+        "mime_type": version.mime_type,
+        "modified_at": version.created_at.isoformat() if version.created_at else None,
+    }]
+    try:
+        with db.begin_nested():
+            drive = list_policy_documents(db, member_id)
+    except Exception:
+        drive = []
+    return nucleus + [item for item in drive]
 
 @router.post("/leaves/policy-documents/sync")
 def sync_hr_policy_document(
@@ -260,7 +281,31 @@ def read_hr_policy_document(
     """
 
     member_id = actor_id(current_user)
+    version = _nucleus_version(current_user, db, file_id)
+    if version is not None:
+        return {
+            "file_id": file_id,
+            "name": version.title,
+            "mime_type": version.mime_type,
+            "modified_at": version.created_at.isoformat() if version.created_at else None,
+            "text": version.extracted_text,
+        }
     return invoke(db, lambda: read_policy_document(db, member_id, file_id))
+
+
+def _nucleus_version(current_user: dict, db, file_id: str):
+    """A Nucleus policy version for ``nucleus-<id>`` file ids.
+
+    Everyone may open the current version; only Super Admin and HR Admin may
+    open earlier versions. Other ids return None (Google Drive files).
+    """
+    if not str(file_id).startswith(library.FILE_ID_PREFIX):
+        return None
+    viewer = library.require_reader(current_user, db)
+    version = library.version_for_file_id(db, file_id)
+    if version is None or (not version.is_current and not library.can_manage(viewer)):
+        raise HTTPException(status_code=404, detail="policy document does not exist")
+    return version
 
 
 def _policy_file_response(document: PolicyDocumentBytes, *, as_attachment: bool) -> Response:
@@ -288,6 +333,9 @@ def view_hr_policy_document_file(
 ):
     """Serve the original policy document for authenticated inline viewing."""
 
+    version = _nucleus_version(current_user, db, file_id)
+    if version is not None:
+        return policy_file_response(version, download=False)
     member_id = actor_id(current_user)
     document = invoke(db, lambda: download_policy_document(db, member_id, file_id))
     return _policy_file_response(document, as_attachment=False)
@@ -301,6 +349,9 @@ def download_hr_policy_document_file(
 ):
     """Serve the original policy document as an authenticated download."""
 
+    version = _nucleus_version(current_user, db, file_id)
+    if version is not None:
+        return policy_file_response(version, download=True)
     member_id = actor_id(current_user)
     document = invoke(db, lambda: download_policy_document(db, member_id, file_id))
     return _policy_file_response(document, as_attachment=True)

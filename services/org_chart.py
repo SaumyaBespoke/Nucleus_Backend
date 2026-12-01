@@ -73,9 +73,9 @@ def org_chart(db, viewer, today: date | None = None) -> dict:
     def build(user_id, seen: frozenset) -> dict:
         employee, user = people[user_id]
         reports = [r for r in children.get(user_id, []) if r not in seen]
+        # The role a Super Admin assigned, exactly. Managing people is shown separately
+        # (is_manager / direct_reports), so a role change is never hidden behind "Manager".
         role = role_label(user.accessLevel)
-        if role == "Employee" and reports:
-            role = "Manager"
         node_seen = seen | {user_id}
         return {
             "user_id": str(user_id),
@@ -84,6 +84,7 @@ def org_chart(db, viewer, today: date | None = None) -> dict:
             "role": role,
             "date_of_joining": employee.date_of_joining.isoformat() if employee.date_of_joining else None,
             "direct_reports": len(reports),
+            "is_manager": bool(reports),
             "pending_approvals": int(pending.get(user_id, 0)),
             "on_leave_today": user_id in on_leave,
             "is_viewer": user_id == viewer.user_id,
