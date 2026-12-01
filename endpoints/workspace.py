@@ -23,6 +23,7 @@ from database import get_db
 from services import people_admin
 from services.leave.calendar_view import leave_calendar
 from services.org_chart import org_chart
+from services.profile_overview import own_profile_summary
 from services.workspace import workspace_for
 
 router = APIRouter()
@@ -59,6 +60,13 @@ class RoleChange(BaseModel):
 def my_workspace(current_user: dict = Depends(security.get_current_user), db: Session = Depends(get_db)):
     user = security.get_request_user(current_user, db)
     return workspace_for(user, db)
+
+
+@router.get("/me/profile")
+def my_profile_overview(current_user: dict = Depends(security.get_current_user), db: Session = Depends(get_db)):
+    """The signed-in user's own profile overview. No bank, PAN or Aadhaar data."""
+    security.get_request_user(current_user, db)
+    return own_profile_summary(db, current_user)
 
 
 @router.get("/org/chart")
