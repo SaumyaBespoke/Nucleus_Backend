@@ -30,7 +30,7 @@ from services.payroll.payslip_documents import (
 )
 from services.payroll.storage import PayslipDocumentStorageError
 from services.payroll.audit import record_payroll_event
-from services.payroll.access import require_active_payroll_admin
+from services.payroll.access import require_active_payroll_admin, require_payslip_workflow_operator
 from services.payroll.payslip_versions import (
     current_run_payslips_query,
     has_newer_payslip_version,
@@ -56,7 +56,7 @@ def reviewPayslip(
     db: Session = Depends(get_db),
 ):
     """Record Payroll Admin review for a draft without publishing it."""
-    payroll_admin = require_active_payroll_admin(current_user, db)
+    payroll_admin = require_payslip_workflow_operator(current_user, db)
 
     payslip = (
         db.query(nc_payslip)
@@ -122,7 +122,7 @@ def rejectPayslip(
     db: Session = Depends(get_db),
 ):
     """Reject one current draft and retain a reason before a replacement is made."""
-    payroll_admin = require_active_payroll_admin(current_user, db)
+    payroll_admin = require_payslip_workflow_operator(current_user, db)
     payslip = db.query(nc_payslip).filter(
         nc_payslip.payslip_code == rejection_request.payslip_code
     ).with_for_update().first()
@@ -177,7 +177,7 @@ def publishPayslip(
     db: Session = Depends(get_db),
 ):
     """Publish a reviewed payslip so its owner can view and download it."""
-    payroll_admin = require_active_payroll_admin(current_user, db)
+    payroll_admin = require_payslip_workflow_operator(current_user, db)
 
     payslip = (
         db.query(nc_payslip)

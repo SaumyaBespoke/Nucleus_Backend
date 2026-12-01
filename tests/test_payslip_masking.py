@@ -24,11 +24,13 @@ from main import app
 from models.compensationDetails import nc_CompensationDetails
 from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday
+from models.payroll.audit import nc_payroll_audit_event
+from models.payroll.notifications import nc_payroll_notification
 from models.payroll.payslip_lines import nc_payslip_line
 from models.payroll.payslips import nc_payslip
 from models.payroll.runs import nc_payroll_run
 from models.user import nc_user
-from security import EMPLOYEE, ORGANIZATION_ADMIN, PAYROLL_ADMIN, create_jwt_token
+from security import EMPLOYEE, HR_ADMIN, ORGANIZATION_ADMIN, PAYROLL_ADMIN, RECRUITER, create_jwt_token
 from services.payroll.masking import MASKED_AMOUNT, mask_payslip_summary
 
 _CODES = itertools.count(750000)
@@ -47,6 +49,8 @@ def db(postgres_db):
         nc_payroll_run,
         nc_payslip,
         nc_payslip_line,
+        nc_payroll_audit_event,
+        nc_payroll_notification,
     ):
         model.__table__.create(connection, checkfirst=True)
     return postgres_db
@@ -273,7 +277,7 @@ def test_admin_may_download_their_own_published_payslip(client, db, served):
     assert served == [own.payslip_code]
 
 
-@pytest.mark.parametrize("level", [EMPLOYEE, ORGANIZATION_ADMIN])
+@pytest.mark.parametrize("level", [EMPLOYEE, HR_ADMIN, RECRUITER])
 def test_non_payroll_roles_cannot_open_the_admin_queue(client, db, served, level):
     admin = _user(db, PAYROLL_ADMIN)
     run = _run(db, admin)
@@ -292,3 +296,61 @@ def test_non_payroll_roles_cannot_open_the_admin_queue(client, db, served, level
     )
     assert download.status_code == 403
     assert served == []
+
+
+# --- Super Admin payslip generation page --------------------------------------
+
+
+def test_super_admin_review_queue_follows_the_same_masking_rule(client, db):
+    payroll = _user(db, PAYROLL_ADMIN)
+    run = _run(db, payroll)
+    draft = _payslip(db, run, _user(db, EMPLOYEE), "draft")
+    published = _payslip(db, run, _user(db, EMPLOYEE), "published")
+    super_admin = _user(db, ORGANIZATION_ADMIN)
+    response = client.get(
+        "/api/1.0/getAdminPayslips",
+        params={"payroll_run_code": str(run.payroll_run_code)},
+        headers=_auth(super_admin),
+    )
+    assert response.status_code == 200, response.text
+    rows = {row["payslip_code"]: row for row in response.json()["payslips"]}
+    assert rows[str(draft.payslip_code)]["net_pay"] == "86419.76"
+    assert rows[str(published.payslip_code)]["net_pay"] == MASKED_AMOUNT
+
+
+def test_generation_page_shows_real_figures_only_while_unpublished(client, db):
+    payroll = _user(db, PAYROLL_ADMIN)
+    run = _run(db, payroll)
+    draft = _payslip(db, run, _user(db, EMPLOYEE), "draft")
+    published = _payslip(db, run, _user(db, EMPLOYEE), "published")
+    super_admin = _user(db, ORGANIZATION_ADMIN)
+    response = client.get(
+        "/api/1.0/orchestration/payroll",
+        params={"payroll_run_code": str(run.payroll_run_code)},
+        headers=_auth(super_admin),
+    )
+    assert response.status_code == 200, response.text
+    rows = {row["payslip_code"]: row for row in response.json()["payslips"]}
+    assert str(rows[str(draft.payslip_code)]["net_pay"]) in ("86419.76", "86419.7600")
+    assert rows[str(draft.payslip_code)]["amounts_masked"] is False
+    hidden = rows[str(published.payslip_code)]
+    assert hidden["amounts_masked"] is True
+    for field in ("gross_earnings", "total_deductions", "net_pay"):
+        assert hidden[field] == MASKED_AMOUNT
+    assert "86419" not in str(hidden)
+
+
+@pytest.mark.parametrize("level", [EMPLOYEE, HR_ADMIN, RECRUITER])
+def test_only_super_and_payroll_admins_open_the_generation_page(client, db, level):
+    actor = _user(db, level)
+    snapshot = client.get("/api/1.0/orchestration/payroll", headers=_auth(actor))
+    assert snapshot.status_code == 403
+    generate = client.post("/api/1.0/orchestration/payroll/generate", json={"pay_period": "2091-05"}, headers=_auth(actor))
+    assert generate.status_code == 403
+
+
+@pytest.mark.parametrize("level", [ORGANIZATION_ADMIN, PAYROLL_ADMIN])
+def test_super_and_payroll_admins_open_the_generation_page(client, db, level):
+    actor = _user(db, level)
+    snapshot = client.get("/api/1.0/orchestration/payroll", headers=_auth(actor))
+    assert snapshot.status_code == 200, snapshot.text

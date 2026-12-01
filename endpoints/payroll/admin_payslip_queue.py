@@ -24,7 +24,7 @@ from services.payroll.masking import admin_may_view_amounts, mask_amount
 from services.payroll.payslip_documents import serve_payslip_pdf
 from services.payroll.missing_documents import list_payslips_missing_documents
 from services.payroll.storage_reconciliation import list_payslips_unreadable_documents
-from services.payroll.access import require_active_payroll_admin
+from services.payroll.access import require_payslip_workflow_operator
 from services.payroll.payslip_versions import latest_payslip_version_filter
 
 
@@ -42,7 +42,7 @@ def getAdminPayslips(
     limit: int = Query(default=20, ge=1, le=100),
 ):
     """Return a Payroll Admin's payslip queue for one selected monthly run."""
-    require_active_payroll_admin(current_user, db)
+    require_payslip_workflow_operator(current_user, db)
     payroll_run = db.query(nc_payroll_run).filter(nc_payroll_run.payroll_run_code == payroll_run_code).first()
     if not payroll_run:
         raise HTTPException(status_code=404, detail="Payroll run not found")
@@ -113,7 +113,7 @@ def downloadAdminPayslip(
     published payslip carries real salary figures that belong to the employee
     alone, so it is refused here unless the admin is that employee.
     """
-    admin = require_active_payroll_admin(current_user, db)
+    admin = require_payslip_workflow_operator(current_user, db)
     payslip = db.query(nc_payslip).filter(
         nc_payslip.payslip_code == payslip_code,
     ).first()
@@ -140,7 +140,7 @@ def listPayslipsMissingDocuments(
     limit: int = Query(default=100, ge=1, le=200),
 ):
     """Report payslips that have no stored PDF. Does not regenerate files."""
-    require_active_payroll_admin(current_user, db)
+    require_payslip_workflow_operator(current_user, db)
     result = list_payslips_missing_documents(
         db,
         pay_period=pay_period,
@@ -172,7 +172,7 @@ def listPayslipsUnreadableDocuments(
     limit: int = Query(default=100, ge=1, le=200),
 ):
     """Report payslips whose locator no longer resolves. Does not delete files."""
-    require_active_payroll_admin(current_user, db)
+    require_payslip_workflow_operator(current_user, db)
     result = list_payslips_unreadable_documents(
         db,
         pay_period=pay_period,

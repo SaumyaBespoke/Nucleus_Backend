@@ -25,7 +25,7 @@ from services.payroll.notifications import deliver_notification_emails
 from services.payroll.audit import record_payroll_event
 from services.payroll.calculation import calculate_payroll_run
 from services.payroll.workflow import payroll_run_completeness, publish_payroll_run
-from services.payroll.access import require_active_payroll_admin
+from services.payroll.access import require_payslip_workflow_operator
 from services.payroll.payslip_versions import latest_payslip_version_filter
 
 
@@ -52,7 +52,7 @@ def _locked_payroll_run(db: Session, payroll_run_code: UUID) -> nc_payroll_run:
 @router.post("/createPayrollRun", response_model=CreatePayrollRunResponse, status_code=status.HTTP_201_CREATED)
 def createPayrollRun(payroll_run_request: CreatePayrollRunRequest, current_user: dict = Depends(security.get_current_user), db: Session = Depends(get_db)):
     """Start one Payroll Admin workspace for a monthly pay period."""
-    payroll_admin = require_active_payroll_admin(current_user, db)
+    payroll_admin = require_payslip_workflow_operator(current_user, db)
     payroll_run = nc_payroll_run(pay_period=payroll_run_request.pay_period, lifecycle_status="preparing", created_by=payroll_admin.user_id)
     try:
         db.add(payroll_run)
@@ -76,7 +76,7 @@ def getPayrollRuns(
     offset: int = Query(default=0, ge=0), limit: int = Query(default=20, ge=1, le=100),
 ):
     """List monthly payroll workspaces for Payroll Admin."""
-    require_active_payroll_admin(current_user, db)
+    require_payslip_workflow_operator(current_user, db)
     query = db.query(nc_payroll_run)
     if lifecycle_status:
         query = query.filter(nc_payroll_run.lifecycle_status == lifecycle_status)
@@ -92,7 +92,7 @@ def calculatePayrollRun(calculation_request: CalculatePayrollRunRequest, current
     A completed month may accept explicitly selected employees who do not yet
     have a payslip. It never recalculates existing payslips in that month.
     """
-    payroll_admin = require_active_payroll_admin(current_user, db)
+    payroll_admin = require_payslip_workflow_operator(current_user, db)
     payroll_run = _locked_payroll_run(db, calculation_request.payroll_run_code)
     if payroll_run.lifecycle_status not in ("preparing", "partially_published", "published"):
         raise HTTPException(status_code=409, detail="This payroll run cannot accept additional payslips")
@@ -115,7 +115,7 @@ def calculatePayrollRun(calculation_request: CalculatePayrollRunRequest, current
 @router.get("/getPayrollRunSummary", response_model=PayrollRunSummaryResponse)
 def getPayrollRunSummary(payroll_run_code: UUID = Query(...), current_user: dict = Depends(security.get_current_user), db: Session = Depends(get_db)):
     """Return Payroll Admin totals and lifecycle counts for one payroll month."""
-    require_active_payroll_admin(current_user, db)
+    require_payslip_workflow_operator(current_user, db)
     payroll_run = db.query(nc_payroll_run).filter(nc_payroll_run.payroll_run_code == payroll_run_code).first()
     if not payroll_run:
         raise HTTPException(status_code=404, detail="Payroll run not found")
@@ -159,7 +159,7 @@ def getPayrollAuditEvents(
     offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100),
 ):
     """Let Payroll Admin review a deliberately scoped slice of audit history."""
-    require_active_payroll_admin(current_user, db)
+    require_payslip_workflow_operator(current_user, db)
 
     has_date_range = date_from is not None or date_to is not None
     if (date_from is None) != (date_to is None):
@@ -209,7 +209,7 @@ def getPayrollRunCompleteness(
     offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100),
 ):
     """Report eligible employees who do not yet have a payslip in one payroll run."""
-    require_active_payroll_admin(current_user, db)
+    require_payslip_workflow_operator(current_user, db)
     payroll_run = db.query(nc_payroll_run).filter(nc_payroll_run.payroll_run_code == payroll_run_code).first()
     if not payroll_run:
         raise HTTPException(status_code=404, detail="Payroll run not found")
@@ -229,7 +229,7 @@ def publishPayrollRun(
     current_user: dict = Depends(security.get_current_user), db: Session = Depends(get_db),
 ):
     """Publish every currently reviewed payslip in one payroll month atomically."""
-    payroll_admin = require_active_payroll_admin(current_user, db)
+    payroll_admin = require_payslip_workflow_operator(current_user, db)
     payroll_run = _locked_payroll_run(db, publish_request.payroll_run_code)
     if payroll_run.lifecycle_status not in ("preparing", "partially_published", "published"):
         raise HTTPException(status_code=409, detail="This payroll run cannot publish reviewed payslips")
