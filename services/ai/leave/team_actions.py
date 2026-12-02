@@ -32,3 +32,29 @@ def take_team_members() -> Optional[dict[str, Any]]:
     value = box.get("value")
     box["value"] = None
     return value
+
+
+# --- Team leave balances for the chat's balances table (QA #26) -----------------
+
+_balances_box: ContextVar[Optional[dict[str, Any]]] = ContextVar("team_leave_balances", default=None)
+
+
+def clear_team_balances() -> None:
+    _balances_box.set({"value": None})
+
+
+def record_team_balances(value: dict[str, Any]) -> None:
+    box = _balances_box.get()
+    if box is None:
+        box = {"value": None}
+        _balances_box.set(box)
+    box["value"] = value
+
+
+def take_team_balances() -> Optional[dict[str, Any]]:
+    box = _balances_box.get()
+    if box is None:
+        return None
+    value = box.get("value")
+    box["value"] = None
+    return value

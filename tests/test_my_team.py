@@ -83,3 +83,32 @@ def test_chat_gets_the_team_as_cards(db):
     # An employee without reports does not get the tool.
     loner = _person(db, "Kabir", "Rao")
     assert "list_my_team" not in {t.name for t in leave_tools({"member_id": str(loner.user_id)}, db)}
+
+
+def test_team_balances_tool_sends_one_table(db, monkeypatch):
+    # QA #26: every member comes back in the same shape, even with no balance set up.
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from services.ai.leave.team_actions import clear_team_balances, take_team_balances
+
+    arjun = _person(db, "Arjun", "Mehta")
+    _person(db, "Rohan", "Das", manager=arjun)
+    balance = SimpleNamespace(
+        type_code="EL", display_name="Earned Leave", entitled_quantity=Decimal("24"),
+        accrued_quantity=Decimal("20"), used_quantity=Decimal("1"), reserved_quantity=Decimal("1"),
+        available_quantity=Decimal("18"),
+    )
+    members = (
+        SimpleNamespace(user_id="u-rohan", name="Rohan Das", balances=(balance,)),
+        SimpleNamespace(user_id="u-isha", name="Isha Verma", balances=()),
+    )
+    monkeypatch.setattr("services.ai.leave.tools.list_team", lambda *a, **k: members)
+    tools = {t.name: t for t in leave_tools({"member_id": str(arjun.user_id)}, db)}
+
+    clear_team_balances()
+    shown = json.loads(tools["list_team_balances"].invoke({"leave_year": 2026}))
+    assert [m["name"] for m in shown["members"]] == ["Isha Verma", "Rohan Das"]
+    rohan = shown["members"][1]["balances"][0]
+    assert (rohan["available_quantity"], rohan["used_quantity"], rohan["pending_quantity"]) == ("18", "1", "1")
+    assert take_team_balances()["leave_year"] == 2026

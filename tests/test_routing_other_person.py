@@ -54,3 +54,21 @@ def test_team_leave_questions_keep_their_own_route(message):
     from services.ai.routing_hints import TEAM_HINT
 
     assert self_service_routing_hint(message) != TEAM_HINT
+
+
+@pytest.mark.parametrize("message", [
+    "show leave balances of my team",
+    "how many leaves are left for my direct reports",
+    "Leave Balances for Direct Reports",
+])
+def test_team_balance_questions_get_one_table(message):
+    # QA #26: the whole team's balances come back in one consistent table, fetched fresh.
+    from services.ai.routing_hints import TEAM_BALANCE_HINT
+
+    assert self_service_routing_hint(message) == TEAM_BALANCE_HINT
+
+
+def test_own_balance_is_not_routed_to_the_team():
+    from services.ai.routing_hints import TEAM_BALANCE_HINT
+
+    assert self_service_routing_hint("what is my leave balance") != TEAM_BALANCE_HINT

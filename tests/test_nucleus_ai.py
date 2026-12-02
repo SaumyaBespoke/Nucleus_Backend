@@ -4265,6 +4265,7 @@ def test_chat_route_uses_the_graph(monkeypatch):
         "name_change_requests": None,
         "manager_leave_approvals": None,
         "team_members": None,
+        "team_leave_balances": None,
     }
 
 

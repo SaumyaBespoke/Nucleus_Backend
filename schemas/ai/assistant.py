@@ -337,6 +337,35 @@ class TeamMembersResponse(BaseModel):
     count: int = 0
 
 
+class TeamBalanceRow(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    type_code: str
+    display_name: Optional[str] = None
+    entitled_quantity: Optional[str] = None
+    accrued_quantity: Optional[str] = None
+    used_quantity: Optional[str] = None
+    pending_quantity: Optional[str] = None
+    available_quantity: Optional[str] = None
+
+
+class TeamBalanceMember(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    user_id: UUID
+    name: str
+    balances: list[TeamBalanceRow] = Field(default_factory=list)
+
+
+class TeamBalancesResponse(BaseModel):
+    """Every direct report's leave balances in one layout (QA #26)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    leave_year: int
+    members: list[TeamBalanceMember]
+
+
 class AssistantChatResponse(BaseModel):
     """The assistant's final text and structured actions for this turn."""
 
@@ -350,6 +379,7 @@ class AssistantChatResponse(BaseModel):
     name_change_requests: Optional[NameChangeRequestsResponse] = None
     manager_leave_approvals: Optional[ManagerLeaveApprovalsResponse] = None
     team_members: Optional[TeamMembersResponse] = None
+    team_leave_balances: Optional[TeamBalancesResponse] = None
 
 
 class CreateConversationResponse(BaseModel):

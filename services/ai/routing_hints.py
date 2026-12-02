@@ -149,6 +149,20 @@ TEAM_HINT = (
 )
 
 
+TEAM_BALANCE_QUESTION = re.compile(
+    r"\b(team|direct\s+reports?|reportees|people\s+under\s+me|working\s+under\s+me)\b.*"
+    r"\b(balance|balances|left|remaining|how\s+many\s+leaves?)\b"
+    r"|\b(balance|balances|left|remaining|how\s+many\s+leaves?)\b.*"
+    r"\b(team|direct\s+reports?|reportees|people\s+under\s+me|working\s+under\s+me)\b",
+    re.IGNORECASE,
+)
+TEAM_BALANCE_HINT = (
+    "Routing: this asks for the team's leave balances. If list_team_balances is bound, call it now, "
+    "even if balances were shown earlier in this conversation, and answer in one short sentence (the chat "
+    "shows one table for everyone). Never answer from earlier messages."
+)
+
+
 def about_another_person(message: str) -> bool:
     text = (message or "").strip()
     return bool(_OTHER_PERSON.search(text)) and not _SELF.search(text)
@@ -160,6 +174,9 @@ def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | Non
     text = (message or "").strip()
     if not text:
         return None
+    if TEAM_BALANCE_QUESTION.search(text):
+        # QA #26: one consistent balances table for the whole team, always fetched fresh.
+        return TEAM_BALANCE_HINT
     if TEAM_QUESTION.search(text) and not re.search(r"\bleave|balance|holiday|absent|off\b", text, re.IGNORECASE):
         # QA #20 (live): a repeated "who works under me" was answered from earlier messages
         # and dropped a team member. Always fetch the team fresh.

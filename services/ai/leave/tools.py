@@ -20,7 +20,7 @@ import security
 from services.ai.confirmation import propose_confirmation, require_conversation_id
 from services.ai.errors import rollback_session, tool_result
 from services.ai.leave.approval_actions import record_manager_leave_approvals
-from services.ai.leave.team_actions import record_team_members
+from services.ai.leave.team_actions import record_team_balances, record_team_members
 from services.ai.leave.hr_report_actions import record_hr_leave_requests
 from services.ai.leave.mutations import (
     APPROVE_ASSIGNED_LEAVE,
@@ -1018,6 +1018,39 @@ def leave_tools(current_user: dict, db) -> list:
 
             return tool_result(db, _read, LEAVE_UNAVAILABLE)
 
+        @tool("list_team_balances", args_schema=TeamYearArguments)
+        def list_team_balances(leave_year: Optional[int] = None) -> str:
+            """Leave balances of every direct report for one year, in one consistent layout: per leave
+            type the entitled, accrued, used, pending and available days. Use for 'team leave balances',
+            'how much leave does my team have'. The chat shows a table, so reply in one short sentence."""
+
+            def _read():
+                year = leave_year or datetime.now(timezone.utc).year
+                members = []
+                for member in list_team(db, manager_user_id=member_id, leave_year=year):
+                    members.append({
+                        "user_id": str(member.user_id),
+                        "name": member.name,
+                        "balances": [
+                            {
+                                "type_code": row.type_code,
+                                "display_name": row.display_name,
+                                "entitled_quantity": format_quantity(row.entitled_quantity),
+                                "accrued_quantity": format_quantity(row.accrued_quantity),
+                                "used_quantity": format_quantity(row.used_quantity),
+                                "pending_quantity": format_quantity(row.reserved_quantity),
+                                "available_quantity": format_quantity(row.available_quantity),
+                            }
+                            for row in member.balances
+                        ],
+                    })
+                members.sort(key=lambda m: (m["name"] or "").lower())
+                result = {"leave_year": year, "members": members}
+                record_team_balances(result)
+                return result
+
+            return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
         @tool("list_team_leave", args_schema=TeamYearArguments)
         def list_team_leave(leave_year: Optional[int] = None) -> str:
             """Read each direct report's leave balances and requests (manager only).
@@ -1119,5 +1152,5 @@ def leave_tools(current_user: dict, db) -> list:
 
             return tool_result(db, _propose, "The cancellation could not be prepared.")
 
-        tools.extend([list_my_team, list_team_leave, propose_leave_for_report, propose_report_leave_cancellation])
+        tools.extend([list_my_team, list_team_balances, list_team_leave, propose_leave_for_report, propose_report_leave_cancellation])
     return tools
