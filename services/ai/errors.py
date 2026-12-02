@@ -17,6 +17,7 @@ _PUBLIC_MESSAGES = frozenset({
     "Access denied",
     "Employee profile not found",
     "Inactive Payroll Admin cannot access payroll",
+    "Inactive account cannot run the payslip workflow",
     "Payroll run not found",
     "No active employee record exists for this user",
     "Multiple active employee records exist for this user",

@@ -7,6 +7,7 @@ from typing import Optional
 from uuid import UUID
 
 from langchain_core.tools import tool
+from services.ai.employee.own_record import own_record_label
 from pydantic import BaseModel, ConfigDict, Field
 
 from services.ai.confirmation import propose_confirmation, require_conversation_id
@@ -191,7 +192,7 @@ def _propose(db, member_id, tool_name: str, arguments: dict, unavailable: str, v
     def _run():
         cleaned = validator(arguments) if validator is not None else arguments
         serializable = _jsonable(cleaned)
-        preview = {"action": tool_name, **serializable}
+        preview = {"action": tool_name, "whose_record": own_record_label(member_id, db), **serializable}
         propose_confirmation(
             member_id=member_id,
             conversation_id=require_conversation_id(),
@@ -220,7 +221,9 @@ def section_tools(current_user: dict, db) -> list:
         spouseName: Optional[str] = None,
         marriageDate: Optional[date] = None,
     ) -> str:
-        """Prepare a self-service demographics update for the signed-in employee.
+        """Prepare a self-service demographics update for the signed-in employee ONLY (their own record).
+
+        Never use this for another employee: HR uses propose_update_employee_details for that.
 
         Supports gender, bloodGroup (A+/A-/B+/B-/AB+/AB-/O+/O-, including spoken
         forms like 'B positive'), maritalStatus, spouseName, and marriageDate.

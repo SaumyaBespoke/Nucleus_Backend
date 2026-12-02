@@ -13,7 +13,7 @@ from utils.decimal_formatting import format_quantity
 
 from fastapi import HTTPException
 from langchain_core.tools import tool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 import security
@@ -123,11 +123,27 @@ class YearArguments(BaseModel):
     leave_year: Optional[int] = Field(default=None, ge=1, le=9999)
 
 
+def normalise_request_status(value):
+    """Accept the status the way people (and the model) write it (QA #17).
+
+    'Pending', ' PENDING ' and 'canceled' become the stored values; 'all' or
+    'any' means no filter. Anything else is passed on for the service to refuse.
+    """
+    if not isinstance(value, str):
+        return value
+    cleaned = value.strip().lower()
+    if cleaned in ("", "all", "any"):
+        return None
+    return {"canceled": "cancelled"}.get(cleaned, cleaned)
+
+
 class RequestListArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     leave_year: Optional[int] = Field(default=None, ge=1, le=9999)
     status: Optional[str] = None
+
+    _status = field_validator("status", mode="before")(normalise_request_status)
 
 
 class RequestArguments(BaseModel):
@@ -140,6 +156,8 @@ class ApprovalArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: Optional[str] = None
+
+    _status = field_validator("status", mode="before")(normalise_request_status)
 
 
 class HolidayYearArguments(BaseModel):
@@ -165,6 +183,8 @@ class HrRequestArguments(BaseModel):
 
     leave_year: Optional[int] = Field(default=None, ge=2000, le=9999)
     status: Optional[Literal["pending", "approved", "rejected", "cancelled"]] = None
+
+    _status = field_validator("status", mode="before")(normalise_request_status)
 
 
 class PolicyDocumentArguments(BaseModel):

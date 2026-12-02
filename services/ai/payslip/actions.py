@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Optional
 from uuid import UUID
 
-_box: ContextVar[Optional["PayslipAction"]] = ContextVar("payslip_action", default=None)
+_box: ContextVar[Optional[dict]] = ContextVar("payslip_action", default=None)
 
 
 @dataclass(frozen=True)
@@ -24,14 +24,26 @@ class PayslipAction:
 
 
 def clear_payslip_action() -> None:
-    _box.set(None)
+    # A fresh mutable container is created for each assistant request.
+    _box.set({"value": None})
 
 
 def record_payslip_action(action: PayslipAction) -> None:
-    _box.set(action)
+    # LangChain may run tools in a copied context, where a plain ContextVar.set()
+    # never reaches the request that builds the response (so no buttons were
+    # sent). Mutating the request-local container stays visible to the parent,
+    # the same approach as services/ai/leave/hr_report_actions.py.
+    box = _box.get()
+    if box is None:
+        box = {"value": None}
+        _box.set(box)
+    box["value"] = action
 
 
 def take_payslip_action() -> Optional[PayslipAction]:
-    action = _box.get()
-    _box.set(None)
+    box = _box.get()
+    if box is None:
+        return None
+    action = box["value"]
+    box["value"] = None
     return action

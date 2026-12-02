@@ -25,6 +25,7 @@ from services.ai.leave.tools import leave_tools
 from services.ai.memory import harvest_context
 from services.ai.model import build_chat_model
 from services.ai.org.tools import org_tools
+from services.ai.hr.tools import hr_tools
 import security
 from services.ai.payroll.tools import payroll_tools
 from services.ai.routing_hints import self_service_routing_hint
@@ -34,6 +35,8 @@ MAX_TOOL_ROUNDS = 3
 UNKNOWN_TOOL = "That tool is not available."
 REJECTED_TOOL = "The tool arguments were rejected."
 INCOMPLETE = "I could not complete that request within the allowed number of steps."
+from services.ai.reply_cleanup import strip_closing_offer
+
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
@@ -46,8 +49,14 @@ SYSTEM_PROMPT = (
     "For factual questions about the signed-in user's stored profile, call the matching read tool "
     "before answering: read_own_contact, read_own_demographics, list_own_family, "
     "list_own_emergency_contacts, list_own_education, list_own_previous_employment, or list_own_nominees. "
+    "When the user asks to see their profile, their details or 'my profile', call read_my_full_profile "
+    "and show every section it returns under '### ' headings in this order: Personal, Job details "
+    "(title, responsibilities, project, client, joining date, reporting manager, work email, employee code), "
+    "Contact, Emergency contacts, Education, Previous employment; then say how many family members and "
+    "nominees are on file and the profile completeness. Show 'Not added' for an empty section rather than "
+    "leaving it out. Do not show family or nominee details unless the user asks for them. "
     "view_employee_profile returns name and work email only; it does not include phone, demographics, "
-    "family, education, or nominees. "
+    "family, education, or nominees, so never use it alone to answer 'show my profile'. "
     "Use list_own_family and list_own_nominees only when the user explicitly asks for those details. "
     "If a profile read tool returns no data or an error, say the information is unavailable; do not guess. "
     "An empty list or empty rows means no matching records. "
@@ -71,17 +80,26 @@ SYSTEM_PROMPT = (
     "For those restricted fields, explain the permission limit and the HR path; do not invent a chat write. "
     "A name-change request does not change the live name until HR approves it. "
     "Education and previous employment are employee-maintained and are never described as HR-verified. "
-    "For payslip or salary questions, call list_published_payslips or get_my_payslip_details "
-    "and answer with the returned pay period, gross earnings, deductions, net pay, and line items. "
-    "When the user asks to view or download a payslip, also call view_payslip_intent or "
-    "download_payslip_intent after resolving the payslip. "
-    "Those intents prepare a chat action; they do not stream PDF bytes themselves. "
+    "Payslip figures are never shown in chat: never state gross pay, deductions, net pay, salary, "
+    "or any earning or deduction amount, even if the user asks or the figure appears in an earlier message. "
+    "Say the figures are in the payslip PDF, which opens with the View or Download button. "
+    "Use payslip tools only when the user asks about their payslip, salary or pay; never call them, "
+    "and never offer or mention payslips, for any other topic. "
+    "When the user asks to show, see, view, open or download a payslip, always call view_payslip_intent "
+    "(or download_payslip_intent for download) first, not list_published_payslips; only those two tools "
+    "create the View/Download buttons. "
+    "Use list_published_payslips only when the user asks which payslips they have. "
+    "If a payslip tool returns needs_pay_period, reply with a question: 'Which month's payslip would you "
+    "like to see?' followed by available_pay_periods as month names (for example November 2026). Do not "
+    "pick one yourself and do not say buttons are available yet. When the user then names a month (for "
+    "example 'November' or 'November 2026'), call view_payslip_intent again with that pay_period "
+    "(YYYY-MM) in the same turn. Set use_latest only when the user explicitly said latest, last or most recent. "
+    "Never write View or Download buttons, links or bullet items yourself; the chat adds the real buttons "
+    "only when view_payslip_intent or download_payslip_intent returned found true in this turn. "
+    "The intents prepare a chat action; they do not stream PDF bytes themselves. "
     "If document_available is true, tell the user the View/Download buttons in this chat open the document. "
-    "If document_available is false or found is false, say clearly that the PDF is unavailable "
-    "while still reporting any amounts returned by the tools. "
-    "Never say payslips cannot be shown in chat when tool data is available. "
+    "If document_available is false or found is false, say clearly that the PDF is unavailable. "
     "Never redirect the user to the Payroll section when tools already returned payslip data. "
-    "Ask for a pay period only when more than one published payslip exists and the request is ambiguous. "
     "A leave request, cancellation, approval, or rejection is only proposed in chat. "
     "The user confirms it outside this conversation. "
     "For HR Admin requests to review HR-routed leave, call list_hr_leave_requests. "
@@ -96,8 +114,17 @@ SYSTEM_PROMPT = (
     "employee_user_id and current requests, then propose_leave_for_report or "
     "propose_report_leave_cancellation. Leave a manager applies for a report is approved when the "
     "manager confirms it; say so in the proposal. Never use the employee's own leave tools for a team member. "
+    "Use only leave types that appear in the leave tools' results (type_code and display_name). If the user "
+    "asks for a type that does not exist here (for example casual or sick leave when only Earned Leave exists), "
+    "say plainly that this type is not offered and that the proposal uses the available type (for example "
+    "Earned Leave); never call the proposal by the type the user asked for. "
     "An employment date or reporting-manager change is only proposed in chat for authorized HR. "
     "A payroll run publication is only proposed in chat. "
+    "Payroll Admins and Super Admins run the payslip workflow; when list_payroll_runs is bound, the user "
+    "is allowed to see payroll runs, so never say they lack access. For payroll run summaries, call "
+    "list_payroll_runs first, then list_payroll_run_summary with each run's payroll_run_code (most recent "
+    "first). For payslips pending publication or review, call list_payroll_runs, then "
+    "list_admin_payslip_queue for runs that are not fully published. "
     "The user confirms it outside this conversation. "
     "Use conversation references only to choose tool arguments for follow-ups. "
     "Always re-fetch current records with tools before answering or proposing a change. "
@@ -127,6 +154,21 @@ SYSTEM_PROMPT = (
     "If the user asks for another named person's payslip, salary, balance or personal details, say plainly "
     "that you can only share their own information; never present the signed-in user's data under "
     "another person's name, and never call a tool for the user and relabel the result. "
+    "HR ACTIONS (only when these tools are bound, i.e. the user is HR Admin or Super Admin; then the "
+    "'own data only' rule above does not stop HR work on other employees): whatever HR can do on the HR "
+    "screens can be done here. First call find_employee with the person's name to get job_code and user_id "
+    "(if several match, ask which one; if none, say so). Then: edit another employee's phone, emails, "
+    "address, gender, blood group, marital status, spouse name or marriage date with "
+    "propose_update_employee_details (name, date of birth and nationality cannot be changed here); change "
+    "joining date, last working date or reporting manager with the existing propose_* employment tools; "
+    "create a new employee with propose_create_employee (ask for first name, last name and work email if "
+    "missing; never ask for or mention a password); add or move a company holiday with propose_add_holiday "
+    "or propose_correct_holiday; change someone's leave days with propose_leave_balance_adjustment, passing "
+    "from_value and to_value when the user says 'from 24 to 30', or change_by for 'add 2 days'. These only "
+    "show a Confirm card; tell the user to press Confirm and never say it is done before that. When the "
+    "conversation is about another employee ('her', 'his', a named person), NEVER use the propose_*_own_* "
+    "tools: those change the signed-in user's own profile. Never "
+    "tell HR to use another system or that you cannot make these changes when the tool is bound. "
     "When a manager names a person, use list_team_leave to find them; if that person is not in the list, "
     "say they are not one of the manager's direct reports and stop. Never substitute a different team member. "
     "For company holidays any user may call read_holiday_calendar (set upcoming_only for 'holidays left'). "
@@ -148,7 +190,7 @@ SCOPE_PROMPT = (
     "company's policy says, or say clearly that the policy does not cover it and who to ask (HR). "
     "For requests clearly unrelated to work here (general knowledge, trivia, jokes, poems, coding, news), reply in "
     "one short, friendly sentence that you can only help with HR topics, then suggest two or three things "
-    "you can do for this user. Do not answer the off-topic request itself. A greeting or thanks gets a brief, "
+    "you can do for this user (leave, profile, holidays or policy; never payslips). Do not answer the off-topic request itself. A greeting or thanks gets a brief, "
     "warm reply. "
     "For 'help', 'what can you do' or a one-word request (for example 'leave', 'payslip', 'profile'), give a "
     "short bulleted list of what you can do on that topic for this user's role, and for 'leave' also show "
@@ -162,14 +204,14 @@ SCOPE_PROMPT = (
 ANSWER_STYLE_PROMPT = (
     "How to write your answer. "
     "Write like a helpful HR partner: complete, well organised and easy to scan, never curt. "
-    "Open with one sentence that directly answers the question (for example the balance, net pay or decision). "
+    "Open with one sentence that directly answers the question (for example the balance, date or decision). "
     "Then give the supporting detail from the tool results, using Markdown the chat renders: "
     "short '### ' section headings when there are two or more topics, '- ' bullet lists for several items, "
     "'**bold**' for the key figure or date, and a Markdown table when comparing three or more rows "
-    "(for example leave types with balances, payslip earnings and deductions, or a list of requests). "
+    "(for example leave types with balances or a list of requests). "
     "Explain what the numbers mean in plain words: for leave, say how much is available, used and pending, "
-    "and what that leaves; for a payslip, show the pay period, gross earnings, total deductions and net pay, "
-    "then the main earning and deduction lines. "
+    "and what that leaves; for a payslip, give the month and point to the View/Download buttons, and "
+    "never state pay amounts. "
     "When a tool returns a list, summarise it (how many, which need attention, the most recent) before the rows. "
     "Use friendly names for dates (for example 3 Dec 2026) and Indian rupee amounts with the ₹ sign and separators "
     "exactly as the values returned, without rounding or recomputing them. "
@@ -183,8 +225,9 @@ ANSWER_STYLE_PROMPT = (
     "Never write your own confirmation summary or ask the user to confirm in chat instead of calling the tool. "
     "After proposing, list exactly what will change and tell the user to press the Confirm button on the card; "
     "never imply it is already done. "
-    "Finish with one short 'Next steps' line offering one or two relevant follow-ups the user can ask, "
-    "only when it genuinely helps. "
+    "End when the answer is complete: never add a 'Next steps', 'What you can do next' or "
+    "suggested-follow-ups section or line, and no closing offer such as 'feel free to ask' or "
+    "'let me know if you need anything else'. "
     "Keep the whole answer under about 300 words. Do not repeat the question, do not pad, "
     "and do not show internal identifiers unless the user needs them to act."
 )
@@ -204,6 +247,7 @@ def available_tools(current_user: dict, db) -> list:
         *leave_tools(current_user, db),
         *payroll_tools(current_user, db),
         *org_tools(current_user, db),
+        *hr_tools(current_user, db),
     ]
 
 
@@ -286,7 +330,9 @@ def date_context_prompt(now: datetime | None = None) -> str:
     )
 
 
-def conversation_messages(message: str, history, context=None, now: datetime | None = None) -> list:
+def conversation_messages(
+    message: str, history, context=None, now: datetime | None = None, hr_editor: bool = False
+) -> list:
     """Turn stored or client turns into LangChain messages. Tool calls are not replayed."""
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
@@ -300,7 +346,7 @@ def conversation_messages(message: str, history, context=None, now: datetime | N
         hint = context_prompt(context)
         if hint:
             messages.append(SystemMessage(content=hint))
-    routing = self_service_routing_hint(message)
+    routing = self_service_routing_hint(message, hr_editor=hr_editor)
     if routing:
         messages.append(SystemMessage(content=routing))
     for turn in list(history or []):
@@ -470,7 +516,7 @@ def final_text(messages) -> str:
         if isinstance(message, AIMessage) and not (getattr(message, "tool_calls", None) or []):
             content = message_text(message.content)
             if content:
-                return content
+                return strip_closing_offer(content)
     return INCOMPLETE
 
 
@@ -479,7 +525,8 @@ def run_assistant(message: str, history, current_user: dict, db, context=None) -
     try:
         tools = available_tools(current_user, db)
         graph = build_assistant_graph(tools, db)
-        messages = conversation_messages(message, history, context=context)
+        hr_editor = any(t.name == "propose_update_employee_details" for t in tools)
+        messages = conversation_messages(message, history, context=context, hr_editor=hr_editor)
         who = user_context_prompt(current_user, db)
         if who:
             messages.insert(3, SystemMessage(content=who))

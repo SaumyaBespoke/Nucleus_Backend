@@ -36,6 +36,8 @@ from services.employee.name_change import (
     approve_name_change,
     reject_name_change,
 )
+from services.ai.employee.full_profile import own_full_profile
+from services.ai.employee.own_record import own_record_label
 from services.ai.errors import rollback_session, tool_result
 from services.employee.ai_payload_validation import validated_contact_payload
 from services.personal_info import not_deleted, profile_completeness, resolve_employee, work_email_for
@@ -265,6 +267,19 @@ def employee_tools(current_user: dict, db) -> list:
 
         return tool_result(db, _read, COMPLETENESS_UNAVAILABLE)
 
+    @tool("read_my_full_profile", args_schema=EmptyArguments)
+    def read_my_full_profile() -> str:
+        """Read the signed-in user's complete profile: personal, job, contact, emergency
+        contacts, education, previous employment, and counts of family and nominees.
+
+        Use this for 'show my profile' or 'my details'. Own data only; no bank or ID numbers.
+        """
+
+        def _read():
+            return own_full_profile(db, current_user)
+
+        return tool_result(db, _read, PROFILE_UNAVAILABLE)
+
     @tool("read_job_role", args_schema=EmptyArguments)
     def read_job_role() -> str:
         """Read the signed-in user's job title and responsibilities."""
@@ -295,7 +310,8 @@ def employee_tools(current_user: dict, db) -> list:
         permanent_country: Optional[str] = None,
         permanent_postal_code: Optional[str] = None,
     ) -> str:
-        """Prepare an update to the signed-in user's phone, personal email, or address. Does not write it."""
+        """Prepare an update to the signed-in user's OWN phone, personal email, or address. Does not write it.
+        Never use this for another employee: HR uses propose_update_employee_details for that."""
 
         arguments = {
             key: value
@@ -329,7 +345,7 @@ def employee_tools(current_user: dict, db) -> list:
                 key: (value.isoformat() if hasattr(value, "isoformat") else value)
                 for key, value in cleaned.items()
             }
-            preview = {"action": UPDATE_OWN_CONTACT, **serializable}
+            preview = {"action": UPDATE_OWN_CONTACT, "whose_record": own_record_label(member_id, db), **serializable}
             propose_confirmation(
                 member_id=member_id,
                 conversation_id=require_conversation_id(),
@@ -372,6 +388,7 @@ def employee_tools(current_user: dict, db) -> list:
 
     tools = [
         view_employee_profile,
+        read_my_full_profile,
         read_profile_completeness,
         read_job_role,
         propose_update_own_contact,

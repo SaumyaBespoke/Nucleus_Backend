@@ -1,0 +1,252 @@
+"""Confirmed HR Admin / Super Admin writes started from chat.
+
+Each handler runs only after the user pressed Confirm on the card. It rechecks
+the signed-in member's authority, uses only the stored arguments, and calls the
+same service the REST endpoints use. Nothing here commits; the confirmation
+consumer commits once the result shape is valid.
+"""
+
+from __future__ import annotations
+
+import secrets
+import uuid
+from datetime import date
+from decimal import Decimal, InvalidOperation
+
+from fastapi import HTTPException
+
+from services.employee.hr_updates import hr_update_employee
+
+ADD_HOLIDAY = "add_company_holiday"
+CORRECT_HOLIDAY = "correct_company_holiday"
+ADJUST_LEAVE_BALANCE = "adjust_leave_balance"
+CREATE_EMPLOYEE = "create_employee_profile"
+UPDATE_EMPLOYEE = "update_employee_details"
+
+
+def _invalid(exc: Exception | None = None):
+    from services.ai.confirmation import ConfirmationInvalid
+
+    error = ConfirmationInvalid()
+    if exc is not None:
+        raise error from exc
+    raise error
+
+
+def _date(arguments: dict, name: str) -> date:
+    try:
+        return date.fromisoformat(str(arguments[name]))
+    except (KeyError, TypeError, ValueError) as exc:
+        _invalid(exc)
+
+
+def _text(value) -> str | None:
+    return None if value is None else str(value)
+
+
+def add_company_holiday(session, member_id, arguments: dict) -> dict:
+    from services.leave.policy_service import add_holiday
+
+    record = add_holiday(
+        session,
+        actor_user_id=member_id,
+        holiday_date=_date(arguments, "holiday_date"),
+        holiday_name=str(arguments.get("holiday_name") or ""),
+    )
+    return {
+        "hr_action": "holiday_added",
+        "summary": f"{record.holiday_name} added on {record.holiday_date.isoformat()}",
+        "details": {
+            "holiday_name": record.holiday_name,
+            "holiday_date": record.holiday_date.isoformat(),
+        },
+    }
+
+
+def correct_company_holiday(session, member_id, arguments: dict) -> dict:
+    from services.leave.policy_service import correct_holiday
+
+    try:
+        holiday_id = uuid.UUID(str(arguments["holiday_id"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        _invalid(exc)
+    record = correct_holiday(
+        session,
+        actor_user_id=member_id,
+        holiday_id=holiday_id,
+        holiday_date=_date(arguments, "holiday_date"),
+        holiday_name=str(arguments.get("holiday_name") or ""),
+        correction_reason=str(arguments.get("reason") or ""),
+    )
+    return {
+        "hr_action": "holiday_corrected",
+        "summary": f"Holiday corrected to {record.holiday_name} on {record.holiday_date.isoformat()}",
+        "details": {
+            "holiday_name": record.holiday_name,
+            "holiday_date": record.holiday_date.isoformat(),
+            "previous_date": _text(arguments.get("previous_date")),
+            "previous_name": _text(arguments.get("previous_name")),
+        },
+    }
+
+
+def _credit_date(leave_year: int) -> date:
+    today = date.today()
+    if today.year == leave_year:
+        return today
+    return date(leave_year, 12, 31) if today.year > leave_year else date(leave_year, 1, 1)
+
+
+def adjust_leave_balance(session, member_id, arguments: dict) -> dict:
+    """Add days as one HR credit, or remove them from the newest credits first."""
+    from services.leave.adjustment_service import AdjustmentError, adjust_balance
+    from services.leave.balance_service import get_balance
+
+    try:
+        job_code = uuid.UUID(str(arguments["job_code"]))
+        type_code = str(arguments["type_code"])
+        leave_year = int(arguments["leave_year"])
+        quantity = Decimal(str(arguments["quantity"]))
+        reason = str(arguments["reason"])
+        token = str(arguments["token"])
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        _invalid(exc)
+    if quantity == 0:
+        _invalid()
+
+    if quantity > 0:
+        adjust_balance(
+            session,
+            actor_user_id=member_id,
+            job_code=job_code,
+            type_code=type_code,
+            leave_year=leave_year,
+            quantity=quantity,
+            reason=reason,
+            token=token,
+            credit_date=_credit_date(leave_year),
+        )
+    else:
+        remaining = -quantity
+        balance = get_balance(session, job_code=job_code, type_code=type_code, leave_year=leave_year)
+        if balance.available_quantity < remaining:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Only {balance.available_quantity} days are available to remove",
+            )
+        buckets = sorted(
+            (b for b in balance.buckets if b.available_quantity > 0),
+            key=lambda b: b.credit_date,
+            reverse=True,
+        )
+        for index, bucket in enumerate(buckets):
+            if remaining <= 0:
+                break
+            take = min(remaining, bucket.available_quantity)
+            try:
+                adjust_balance(
+                    session,
+                    actor_user_id=member_id,
+                    job_code=job_code,
+                    type_code=type_code,
+                    leave_year=leave_year,
+                    quantity=-take,
+                    reason=reason,
+                    token=f"{token}-{index}",
+                    leave_balance_bucket_id=bucket.leave_balance_bucket_id,
+                )
+            except AdjustmentError:
+                continue
+            remaining -= take
+        if remaining > 0:
+            raise HTTPException(
+                status_code=409,
+                detail="Those days are reserved for pending leave and cannot be removed now",
+            )
+
+    after = get_balance(session, job_code=job_code, type_code=type_code, leave_year=leave_year)
+    sign = "+" if quantity > 0 else ""
+    name = _text(arguments.get("employee_name")) or "the employee"
+    return {
+        "hr_action": "leave_balance_adjusted",
+        "summary": f"{name}: {sign}{quantity} {type_code} days, now {after.available_quantity} available",
+        "details": {
+            "employee_name": name,
+            "leave_type": type_code,
+            "leave_year": leave_year,
+            "change": f"{sign}{quantity}",
+            "available_before": _text(arguments.get("available_before")),
+            "available_now": str(after.available_quantity),
+            "reason": reason,
+        },
+    }
+
+
+def create_employee(session, member_id, arguments: dict) -> dict:
+    """Create the login and profile. The initial password is random and never shown."""
+    from services.people_admin import create_employee_profile, require_profile_creator
+
+    actor = require_profile_creator({"member_id": str(member_id)}, session)
+    manager = arguments.get("reporting_manager_user_id")
+    joining = arguments.get("date_of_joining")
+    try:
+        manager_id = uuid.UUID(str(manager)) if manager else None
+        joining_date = date.fromisoformat(str(joining)) if joining else None
+    except (TypeError, ValueError) as exc:
+        _invalid(exc)
+    created = create_employee_profile(
+        session,
+        actor=actor,
+        email=str(arguments.get("email") or ""),
+        password=secrets.token_urlsafe(24),
+        first_name=str(arguments.get("first_name") or ""),
+        middle_name=_text(arguments.get("middle_name")),
+        last_name=str(arguments.get("last_name") or ""),
+        date_of_joining=joining_date,
+        reporting_manager_user_id=manager_id,
+    )
+    return {
+        "hr_action": "employee_created",
+        "summary": f"{created['name']} created (employee #{created['employee_code']})",
+        "details": {
+            "name": created["name"],
+            "email": created["email"],
+            "employee_code": created["employee_code"],
+            "role": created["role"],
+            "date_of_joining": _text(created["date_of_joining"]),
+            "reporting_manager": _text(arguments.get("reporting_manager_name")),
+        },
+    }
+
+
+def update_employee_details(session, member_id, arguments: dict) -> dict:
+    changes = arguments.get("changes")
+    if not isinstance(changes, dict):
+        _invalid()
+    result = hr_update_employee(
+        session,
+        actor_user_id=member_id,
+        job_code=arguments.get("job_code"),
+        changes=changes,
+    )
+    return {
+        "hr_action": "employee_updated",
+        "summary": (
+            f"{result['employee_name']}: {', '.join(c.replace('_', ' ') for c in result['changed'])} updated"
+            if result["changed"]
+            else f"{result['employee_name']}: already up to date"
+        ),
+        "details": {
+            "employee_name": result["employee_name"],
+            **{key: _text(value) for key, value in changes.items()},
+        },
+    }
+
+
+HR_HANDLERS = {
+    ADD_HOLIDAY: add_company_holiday,
+    CORRECT_HOLIDAY: correct_company_holiday,
+    ADJUST_LEAVE_BALANCE: adjust_leave_balance,
+    CREATE_EMPLOYEE: create_employee,
+    UPDATE_EMPLOYEE: update_employee_details,
+}

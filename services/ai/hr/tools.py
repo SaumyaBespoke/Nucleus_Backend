@@ -1,0 +1,440 @@
+"""HR Admin / Super Admin actions in chat (QA #22, #23, #24, #27, #28).
+
+Everything HR can do on the HR screens for these tasks can now be asked in
+chat. Reads answer directly; every change is only *proposed* here and shows a
+Confirm card. The write happens in services.ai.hr.mutations after Confirm,
+which rechecks authority.
+
+Who gets which tools (same rules as the REST endpoints):
+* find_employee, create employee, edit employee details: HR Admin, Super Admin
+* holidays and leave-balance adjustments: HR Admin (central leave authority)
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Optional
+
+from fastapi import HTTPException
+from langchain_core.tools import tool
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+import security
+from services.ai.confirmation import propose_confirmation, require_conversation_id
+from services.ai.errors import rollback_session, tool_result
+from services.ai.hr.mutations import (
+    ADD_HOLIDAY,
+    ADJUST_LEAVE_BALANCE,
+    CORRECT_HOLIDAY,
+    CREATE_EMPLOYEE,
+    UPDATE_EMPLOYEE,
+)
+
+HR_UNAVAILABLE = "That HR action could not be prepared."
+LOOKUP_UNAVAILABLE = "The employee search could not be completed."
+_MAX_MATCHES = 10
+
+
+# --- arguments ----------------------------------------------------------------
+
+
+class FindEmployeeArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=120, description="Name, email or employee code")
+
+
+class AddHolidayArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    holiday_date: date
+    holiday_name: str = Field(min_length=1, max_length=120)
+
+
+class CorrectHolidayArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_holiday_date: date = Field(description="Date of the holiday as it is now")
+    new_holiday_date: date
+    new_holiday_name: str = Field(min_length=1, max_length=120)
+    reason: str = Field(default="Corrected by HR", min_length=1, max_length=500)
+
+
+class AdjustBalanceArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_code: uuid.UUID = Field(description="From find_employee")
+    employee_name: str = Field(min_length=1, max_length=200)
+    change_by: Optional[Decimal] = Field(
+        default=None, description="Signed number of days, e.g. 6 or -2. Use this OR from_value/to_value."
+    )
+    from_value: Optional[Decimal] = Field(default=None, description="The number the user said it is now")
+    to_value: Optional[Decimal] = Field(default=None, description="The number the user wants")
+    reason: Optional[str] = Field(default=None, max_length=500)
+    leave_year: Optional[int] = Field(default=None, ge=2000, le=9999)
+    type_code: str = Field(default="EL", max_length=10)
+
+
+class CreateEmployeeArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    first_name: str = Field(min_length=1, max_length=50)
+    middle_name: Optional[str] = Field(default=None, max_length=50)
+    last_name: str = Field(min_length=1, max_length=50)
+    email: EmailStr
+    date_of_joining: Optional[date] = None
+    reporting_manager_user_id: Optional[uuid.UUID] = Field(default=None, description="user_id from find_employee")
+    reporting_manager_name: Optional[str] = Field(default=None, max_length=200)
+
+
+class UpdateEmployeeArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_code: uuid.UUID = Field(description="From find_employee")
+    employee_name: str = Field(min_length=1, max_length=200)
+    mobile_number: Optional[str] = None
+    alternate_contact_number: Optional[str] = None
+    personal_email: Optional[EmailStr] = None
+    current_address_line1: Optional[str] = None
+    current_address_line2: Optional[str] = None
+    current_city: Optional[str] = None
+    current_state: Optional[str] = None
+    current_country: Optional[str] = None
+    current_postal_code: Optional[str] = None
+    permanent_address_line1: Optional[str] = None
+    permanent_address_line2: Optional[str] = None
+    permanent_city: Optional[str] = None
+    permanent_state: Optional[str] = None
+    permanent_country: Optional[str] = None
+    permanent_postal_code: Optional[str] = None
+    same_as_current: Optional[bool] = None
+    gender: Optional[str] = None
+    blood_group: Optional[str] = None
+    marital_status: Optional[str] = None
+    spouse_name: Optional[str] = None
+    marriage_date: Optional[date] = None
+
+
+_PERSONAL_KEYS = {
+    "gender": "gender",
+    "blood_group": "bloodGroup",
+    "marital_status": "maritalStatus",
+    "spouse_name": "spouseName",
+    "marriage_date": "marriageDate",
+}
+
+
+# --- helpers --------------------------------------------------------------------
+
+
+def _has_role(current_user: dict, db, levels: tuple[int, ...]) -> bool:
+    try:
+        user = security.require_roles(current_user, db, levels)
+        return security.account_is_active(user)
+    except HTTPException:
+        return False
+    except Exception:
+        rollback_session(db)
+        return False
+
+
+def _propose(db, member_id, action: str, arguments: dict, preview: dict, levels: tuple[int, ...]):
+    def _run():
+        security.require_roles({"member_id": str(member_id)}, db, levels)
+        propose_confirmation(
+            member_id=member_id,
+            conversation_id=require_conversation_id(),
+            tool_name=action,
+            arguments=arguments,
+            preview={"action": action, **preview},
+        )
+        return {"confirmation_required": True, "preview": {"action": action, **preview}}
+
+    return _run
+
+
+def _current_holiday_on(db, day: date):
+    from models.leave_policy import nc_company_holiday
+
+    return (
+        db.query(nc_company_holiday)
+        .filter(nc_company_holiday.holiday_date == day, nc_company_holiday.is_current.is_(True))
+        .first()
+    )
+
+
+def find_employees(db, query: str) -> list[dict]:
+    from sqlalchemy import func, or_
+
+    from models.employeeDetails import nc_EmployeeDetails
+    from models.jobDetails import nc_job_role
+    from models.user import nc_user
+    from services.personal_info import not_deleted
+
+    text = query.strip()
+    pattern = f"%{text.lower()}%"
+    conditions = [
+        func.lower(nc_EmployeeDetails.full_name).like(pattern),
+        func.lower(func.concat(nc_EmployeeDetails.first_name, " ", nc_EmployeeDetails.last_name)).like(pattern),
+        func.lower(nc_user.emailID).like(pattern),
+    ]
+    if text.isdigit():
+        conditions.append(nc_EmployeeDetails.employee_code == int(text))
+    rows = (
+        db.query(nc_EmployeeDetails, nc_user)
+        .join(nc_user, nc_user.user_id == nc_EmployeeDetails.user_id)
+        .filter(not_deleted(nc_EmployeeDetails.deleted), nc_user.deleted.is_(False), or_(*conditions))
+        .order_by(nc_EmployeeDetails.full_name.asc())
+        .limit(_MAX_MATCHES)
+        .all()
+    )
+    matches = []
+    for employee, user in rows:
+        role = db.query(nc_job_role).filter(nc_job_role.job_code == employee.job_code).first()
+        manager = None
+        if employee.reporting_manager_user_id:
+            boss = db.get(nc_user, employee.reporting_manager_user_id)
+            if boss is not None:
+                manager = " ".join(p for p in (boss.firstName, boss.lastName) if p)
+        matches.append({
+            "name": employee.full_name
+            or " ".join(p for p in (employee.first_name, employee.last_name) if p),
+            "employee_code": employee.employee_code,
+            "job_code": str(employee.job_code),
+            "user_id": str(user.user_id),
+            "work_email": user.emailID,
+            "job_title": getattr(role, "job_role", None),
+            "reporting_manager": manager,
+            "active": security.account_is_active(user),
+        })
+    return matches
+
+
+# --- tools ----------------------------------------------------------------------
+
+
+def hr_tools(current_user: dict, db) -> list:
+    """HR / Super Admin chat actions, bound only for those roles."""
+    editors = (security.HR_ADMIN, security.ORGANIZATION_ADMIN)
+    hr_only = (security.HR_ADMIN,)
+    is_editor = _has_role(current_user, db, editors)
+    is_hr = _has_role(current_user, db, hr_only)
+    if not is_editor:
+        return []
+    member_id = uuid.UUID(str(current_user["member_id"]))
+    tools = []
+
+    @tool("find_employee", args_schema=FindEmployeeArguments)
+    def find_employee(query: str) -> str:
+        """Find employees by name, email or employee code. Returns job_code and user_id for HR actions."""
+
+        def _read():
+            security.require_roles(current_user, db, editors)
+            matches = find_employees(db, query)
+            return {"matches": matches, "count": len(matches)}
+
+        return tool_result(db, _read, LOOKUP_UNAVAILABLE)
+
+    @tool("propose_create_employee", args_schema=CreateEmployeeArguments)
+    def propose_create_employee(
+        first_name: str,
+        last_name: str,
+        email: str,
+        middle_name: Optional[str] = None,
+        date_of_joining: Optional[date] = None,
+        reporting_manager_user_id: Optional[uuid.UUID] = None,
+        reporting_manager_name: Optional[str] = None,
+    ) -> str:
+        """Prepare a new Employee login and profile. A random initial password is set on Confirm and
+        never shown; the person signs in with their work email. This only shows a Confirm card."""
+
+        def _check():
+            from services.people_admin import _email_taken
+
+            if _email_taken(db, email):
+                return {"error": "A user with this email already exists."}
+            if reporting_manager_user_id is not None:
+                from models.user import nc_user
+
+                boss = db.get(nc_user, reporting_manager_user_id)
+                if boss is None or not security.account_is_active(boss):
+                    return {"error": "The reporting manager is not an active user. Use find_employee first."}
+            arguments = {
+                "first_name": first_name.strip(),
+                "middle_name": (middle_name or "").strip() or None,
+                "last_name": last_name.strip(),
+                "email": str(email).strip().lower(),
+                "date_of_joining": date_of_joining.isoformat() if date_of_joining else None,
+                "reporting_manager_user_id": str(reporting_manager_user_id) if reporting_manager_user_id else None,
+                "reporting_manager_name": reporting_manager_name,
+            }
+            preview = {
+                "name": " ".join(p for p in (arguments["first_name"], arguments["middle_name"], arguments["last_name"]) if p),
+                "email": arguments["email"],
+                "role": "Employee",
+                "date_of_joining": arguments["date_of_joining"],
+                "reporting_manager": reporting_manager_name,
+                "sign_in": "Work email; no password is shared in chat",
+            }
+            return _propose(db, member_id, CREATE_EMPLOYEE, arguments, preview, editors)()
+
+        return tool_result(db, _check, HR_UNAVAILABLE)
+
+    @tool("propose_update_employee_details", args_schema=UpdateEmployeeArguments)
+    def propose_update_employee_details(job_code: uuid.UUID, employee_name: str, **fields) -> str:
+        """Prepare changes to another employee's contact or personal details (phone, emails, addresses,
+        gender, blood group, marital status, spouse name, marriage date). Name, date of birth and
+        nationality cannot be changed here. This only shows a Confirm card."""
+
+        def _check():
+            from services.employee.ai_payload_validation import (
+                validated_contact_payload,
+                validated_demographics_payload,
+            )
+            from services.employee.hr_updates import employee_by_job_code, split_changes
+
+            employee = employee_by_job_code(db, job_code)
+            changes = {}
+            for key, value in fields.items():
+                if value is None:
+                    continue
+                changes[_PERSONAL_KEYS.get(key, key)] = (
+                    value.isoformat() if isinstance(value, date) else str(value) if key == "personal_email" else value
+                )
+            contact, personal = split_changes(changes)
+            if contact:
+                validated_contact_payload(contact)
+            if personal:
+                validated_demographics_payload(personal)
+            arguments = {"job_code": str(employee.job_code), "changes": changes}
+            preview = {"employee_name": employee.full_name or employee_name, **changes}
+            return _propose(db, member_id, UPDATE_EMPLOYEE, arguments, preview, editors)()
+
+        return tool_result(db, _check, HR_UNAVAILABLE)
+
+    tools.extend([find_employee, propose_create_employee, propose_update_employee_details])
+
+    if not is_hr:
+        return tools
+
+    @tool("propose_add_holiday", args_schema=AddHolidayArguments)
+    def propose_add_holiday(holiday_date: date, holiday_name: str) -> str:
+        """Prepare adding one company holiday. This only shows a Confirm card."""
+
+        def _check():
+            existing = _current_holiday_on(db, holiday_date)
+            if existing is not None:
+                return {"error": f"{existing.holiday_name} is already a holiday on {holiday_date.isoformat()}."}
+            arguments = {"holiday_date": holiday_date.isoformat(), "holiday_name": holiday_name.strip()}
+            preview = {"holiday_name": holiday_name.strip(), "holiday_date": holiday_date.isoformat(),
+                       "day": holiday_date.strftime("%A")}
+            return _propose(db, member_id, ADD_HOLIDAY, arguments, preview, hr_only)()
+
+        return tool_result(db, _check, HR_UNAVAILABLE)
+
+    @tool("propose_correct_holiday", args_schema=CorrectHolidayArguments)
+    def propose_correct_holiday(
+        current_holiday_date: date,
+        new_holiday_date: date,
+        new_holiday_name: str,
+        reason: str = "Corrected by HR",
+    ) -> str:
+        """Prepare moving or renaming an existing company holiday. This only shows a Confirm card."""
+
+        def _check():
+            original = _current_holiday_on(db, current_holiday_date)
+            if original is None:
+                return {"error": f"There is no current holiday on {current_holiday_date.isoformat()}."}
+            if new_holiday_date != current_holiday_date and _current_holiday_on(db, new_holiday_date):
+                return {"error": f"{new_holiday_date.isoformat()} is already a holiday."}
+            arguments = {
+                "holiday_id": str(original.holiday_id),
+                "holiday_date": new_holiday_date.isoformat(),
+                "holiday_name": new_holiday_name.strip(),
+                "reason": reason.strip(),
+                "previous_date": current_holiday_date.isoformat(),
+                "previous_name": original.holiday_name,
+            }
+            preview = {
+                "from": f"{original.holiday_name} on {current_holiday_date.isoformat()}",
+                "to": f"{new_holiday_name.strip()} on {new_holiday_date.isoformat()} ({new_holiday_date.strftime('%A')})",
+                "reason": reason.strip(),
+            }
+            return _propose(db, member_id, CORRECT_HOLIDAY, arguments, preview, hr_only)()
+
+        return tool_result(db, _check, HR_UNAVAILABLE)
+
+    @tool("propose_leave_balance_adjustment", args_schema=AdjustBalanceArguments)
+    def propose_leave_balance_adjustment(
+        job_code: uuid.UUID,
+        employee_name: str,
+        change_by: Optional[Decimal] = None,
+        from_value: Optional[Decimal] = None,
+        to_value: Optional[Decimal] = None,
+        reason: Optional[str] = None,
+        leave_year: Optional[int] = None,
+        type_code: str = "EL",
+    ) -> str:
+        """Prepare adding or removing leave days for one employee (an HR adjustment on the available
+        balance). Pass change_by, or from_value and to_value ('change from 24 to 30'); the tool does
+        the arithmetic. This only shows a Confirm card."""
+
+        def _check():
+            from services.leave.balance_service import BalanceNotFound, get_balance
+
+            if change_by is not None and (from_value is not None or to_value is not None):
+                return {"error": "Give either change_by or from_value and to_value, not both."}
+            if change_by is not None:
+                delta = Decimal(change_by)
+            elif from_value is not None and to_value is not None:
+                delta = Decimal(to_value) - Decimal(from_value)
+            else:
+                return {"error": "Say how many days to add or remove, or the current and new numbers."}
+            if delta == 0:
+                return {"error": "That is no change."}
+            year = leave_year or datetime.now(timezone.utc).year
+            try:
+                balance = get_balance(db, job_code=job_code, type_code=type_code, leave_year=year)
+                available = balance.available_quantity
+                entitled = balance.entitled_quantity
+            except BalanceNotFound:
+                if delta < 0:
+                    return {"error": f"{employee_name} has no {type_code} balance for {year} to reduce."}
+                available, entitled = Decimal(0), None
+            if delta < 0 and available < -delta:
+                return {"error": f"{employee_name} has only {available} days available, so {-delta} cannot be removed."}
+            note = reason.strip() if reason and reason.strip() else (
+                f"HR adjustment from chat: {from_value} to {to_value}" if from_value is not None
+                else f"HR adjustment from chat: {'+' if delta > 0 else ''}{delta} days"
+            )
+            arguments = {
+                "job_code": str(job_code),
+                "employee_name": employee_name,
+                "type_code": type_code,
+                "leave_year": year,
+                "quantity": str(delta),
+                "reason": note,
+                "token": uuid.uuid4().hex,
+                "available_before": str(available),
+            }
+            preview = {
+                "employee_name": employee_name,
+                "leave_type": type_code,
+                "leave_year": year,
+                "available_now": str(available),
+                "change": f"{'+' if delta > 0 else ''}{delta}",
+                "available_after": str(available + delta),
+                "reason": note,
+                "note": (
+                    f"This changes the available balance. The yearly entitlement ({entitled}) in the leave "
+                    "policy is not changed." if entitled is not None else "This adds an HR credit."
+                ),
+            }
+            return _propose(db, member_id, ADJUST_LEAVE_BALANCE, arguments, preview, hr_only)()
+
+        return tool_result(db, _check, HR_UNAVAILABLE)
+
+    tools.extend([propose_add_holiday, propose_correct_holiday, propose_leave_balance_adjustment])
+    return tools

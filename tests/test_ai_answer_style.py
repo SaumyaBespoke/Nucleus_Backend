@@ -14,8 +14,25 @@ def test_every_turn_carries_the_rules_then_the_style_guide():
 
 def test_style_guide_asks_for_structured_detailed_answers():
     lowered = ANSWER_STYLE_PROMPT.lower()
-    for expected in ("heading", "bullet", "table", "**bold**", "next steps", "net pay", "available"):
+    for expected in ("heading", "bullet", "table", "**bold**", "available"):
         assert expected in lowered
+
+
+def test_payslip_figures_are_never_shown_in_chat():
+    # QA #3: the chat never states pay amounts; the PDF has them.
+    assert "never state pay amounts" in ANSWER_STYLE_PROMPT.lower()
+    assert "Payslip figures are never shown in chat" in SYSTEM_PROMPT
+    assert "gross earnings, total deductions and net pay" not in ANSWER_STYLE_PROMPT
+    # QA #4 and #7: ask which month; payslips only for payslip questions.
+    assert "needs_pay_period" in SYSTEM_PROMPT
+    assert "never offer or mention payslips, for any other topic" in SYSTEM_PROMPT
+
+
+def test_style_guide_forbids_a_next_steps_section():
+    # QA feedback #14: answers must not end with a "Next steps" line.
+    lowered = ANSWER_STYLE_PROMPT.lower()
+    assert "never add a 'next steps'" in lowered
+    assert "finish with one short 'next steps' line" not in lowered
 
 
 def test_style_guide_keeps_the_safety_rules_in_charge():

@@ -7,7 +7,7 @@ from functools import reduce
 from operator import or_
 import json
 import uuid
-from typing import Optional, Union
+from typing import Literal, Optional, Union
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
@@ -166,7 +166,24 @@ class ConfirmedPayrollPublication(BaseModel):
     published_at: datetime
 
 
+class ConfirmedHrAction(BaseModel):
+    """An HR Admin / Super Admin action applied from chat (QA #22, #23, #24, #27)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hr_action: Literal[
+        "holiday_added",
+        "holiday_corrected",
+        "leave_balance_adjusted",
+        "employee_created",
+        "employee_updated",
+    ]
+    summary: str
+    details: dict[str, Optional[Union[str, int, float, bool]]]
+
+
 CONFIRMATION_RESULT_MODELS = (
+    ConfirmedHrAction,
     ConfirmedLeaveRequest,
     ConfirmedLeaveCancellation,
     ConfirmedLeaveDecision,

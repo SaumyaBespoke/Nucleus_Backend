@@ -113,12 +113,41 @@ _HINT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def self_service_routing_hint(message: str) -> str | None:
+# The request is about someone else: "her blood group", "Diya's phone", "for Rohan".
+_OTHER_PERSON = re.compile(
+    r"\b(her|his|him|their|them|she|he)\b"
+    r"|\b(?i:(?!(?:it|that|what|let|there|here|who|where|how|my)['’]s\b))[A-Za-z]+['’]s\b"
+    r"|\b(for|of)\s+(?!me\b|my\b|myself\b|the\b|a\b|an\b|this\b|that\b|leave\b|tomorrow\b|today\b)[A-Z][a-z]+",
+)
+_SELF = re.compile(r"\b(my|mine|myself|me)\b", re.IGNORECASE)
+
+OTHER_PERSON_HINT = (
+    "Routing: this request is about ANOTHER employee, not the signed-in user. Do not use any "
+    "propose_*_own_* tool (those change the signed-in user's own profile). The signed-in user is an "
+    "HR Admin or Super Admin and IS allowed to make this change: call find_employee for that person, "
+    "then propose_update_employee_details with their job_code. Never tell them to ask an HR Admin."
+)
+OTHER_PERSON_NOT_ALLOWED_HINT = (
+    "Routing: this request is about ANOTHER employee, not the signed-in user. Do not use any "
+    "propose_*_own_* tool. Say plainly that you can only change the user's own profile, and that HR can "
+    "update other employees' details."
+)
+
+
+def about_another_person(message: str) -> bool:
+    text = (message or "").strip()
+    return bool(_OTHER_PERSON.search(text)) and not _SELF.search(text)
+
+
+def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | None:
     """Return a routing reminder for employee self-service requests, if any."""
 
     text = (message or "").strip()
     if not text:
         return None
+    if about_another_person(text) and any(pattern.search(text) for pattern, _ in _HINT_RULES):
+        # QA #23 (live): "change her blood group" was routed to the own-profile tool.
+        return OTHER_PERSON_HINT if hr_editor else OTHER_PERSON_NOT_ALLOWED_HINT
     hints: list[str] = []
     seen: set[str] = set()
     for pattern, hint in _HINT_RULES:

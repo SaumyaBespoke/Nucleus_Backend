@@ -285,3 +285,7 @@ HANDLERS = {
 
 HANDLERS.update(EMPLOYEE_HANDLERS)
 HANDLERS.update(PAYROLL_HANDLERS)
+
+from services.ai.hr.mutations import HR_HANDLERS  # noqa: E402
+
+HANDLERS.update(HR_HANDLERS)

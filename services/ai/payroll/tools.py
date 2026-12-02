@@ -25,7 +25,7 @@ from services.ai.errors import tool_result
 from services.ai.payroll.mutations import PUBLISH_PAYROLL_RUN
 from services.ai.payslip.actions import PayslipAction, record_payslip_action
 from services.ai.payslip.chat import DOWNLOAD_SIGNAL, VIEW_SIGNAL, download_payslip, view_payslip
-from services.payroll.access import require_active_payroll_admin
+from services.payroll.access import require_payslip_workflow_operator
 from services.payroll.own_payslips import (
     list_own_published_payslips,
     own_published_payslip_detail,
@@ -45,11 +45,18 @@ class PayslipListArguments(BaseModel):
     pay_period: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
+_LATEST_HELP = (
+    "True only when the user explicitly asked for their latest, last or most recent payslip. "
+    "Otherwise leave false: with several payslips and no month, the tool asks which month."
+)
+
+
 class PayslipDetailArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pay_period: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     payslip_code: Optional[UUID] = None
+    use_latest: bool = Field(default=False, description=_LATEST_HELP)
 
 
 class PayslipIntentArguments(BaseModel):
@@ -57,6 +64,7 @@ class PayslipIntentArguments(BaseModel):
 
     pay_period: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     payslip_code: Optional[UUID] = None
+    use_latest: bool = Field(default=False, description=_LATEST_HELP)
 
 
 class TaxArguments(BaseModel):
@@ -140,6 +148,9 @@ def _record_list(result, collection: str, item_fields: tuple[str, ...]) -> dict:
     return view
 
 
+# Pay figures never reach the assistant (QA #3): no gross, deductions, net pay
+# or line amounts. The real figures stay in the payslip PDF, which the owner
+# opens with the View/Download buttons through the employee download route.
 _PAYSLIP_FIELDS = (
     "payslip_code",
     "pay_period",
@@ -147,12 +158,14 @@ _PAYSLIP_FIELDS = (
     "version",
     "published_at",
     "lifecycle_status",
-    "gross_earnings",
-    "total_deductions",
-    "net_pay",
     "has_document",
 )
-_PAYSLIP_DETAIL_FIELDS = _PAYSLIP_FIELDS + ("earnings", "deductions")
+_PAYSLIP_DETAIL_FIELDS = _PAYSLIP_FIELDS
+AMOUNTS_NOT_IN_CHAT = (
+    "Pay figures are not shown in chat. They are in the payslip PDF, "
+    "which the user opens with the View or Download button."
+)
+_PERIOD_CHOICE_LIMIT = 24
 _TAX_FIELDS = (
     "tax_computation_code",
     "employee_user_id",
@@ -281,6 +294,36 @@ def _own_member_id(current_user: dict, db) -> UUID:
     return UUID(str(user.user_id))
 
 
+def period_choice(
+    db,
+    member_id: UUID,
+    *,
+    pay_period: Optional[str],
+    payslip_code: Optional[UUID],
+    use_latest: bool,
+) -> Optional[dict]:
+    """Ask which month instead of guessing when several payslips exist (QA #4).
+
+    Returns None when the request already names one payslip, the user asked for
+    the latest, or there is at most one published month to choose from.
+    """
+    if pay_period or payslip_code is not None or use_latest:
+        return None
+    listed = list_own_published_payslips(db, member_id, offset=0, limit=_PERIOD_CHOICE_LIMIT)
+    periods = list(dict.fromkeys(row["pay_period"] for row in listed["payslips"]))
+    if len(periods) <= 1:
+        return None
+    return {
+        "found": False,
+        "needs_pay_period": True,
+        "available_pay_periods": periods,
+        "message": (
+            "More than one payslip is published. Ask the user which month they want, "
+            "listing these months by name (for example October 2026). Do not choose one yourself."
+        ),
+    }
+
+
 def _intent_payload(
     current_user: dict,
     db,
@@ -290,10 +333,16 @@ def _intent_payload(
     expected: str,
     pay_period: Optional[str],
     payslip_code: Optional[UUID],
+    use_latest: bool = False,
 ) -> dict:
     if signal != expected:
         return {"error": f"Payslip {intent.split('_')[0]} is unavailable."}
     member_id = _own_member_id(current_user, db)
+    choice = period_choice(
+        db, member_id, pay_period=pay_period, payslip_code=payslip_code, use_latest=use_latest
+    )
+    if choice is not None:
+        return {"intent": intent, **choice}
     try:
         payslip = resolve_own_published_payslip(
             db,
@@ -326,6 +375,7 @@ def _intent_payload(
         "intent": intent,
         "found": True,
         "payslip": _allow(detail, _PAYSLIP_DETAIL_FIELDS),
+        "amounts": AMOUNTS_NOT_IN_CHAT,
         "document_available": bool(detail.get("has_document")),
         "client_action": intent if detail.get("has_document") else None,
     }
@@ -341,10 +391,12 @@ def payroll_tools(current_user: dict, db) -> list:
     def view_payslip_intent(
         pay_period: Optional[str] = None,
         payslip_code: Optional[UUID] = None,
+        use_latest: bool = False,
     ) -> str:
         """Resolve the signed-in member's published payslip for viewing in the chat UI.
 
-        Returns payslip totals and whether a document action can be offered.
+        Returns the payslip's month and whether a document action can be offered,
+        never pay figures. With several payslips and no month, it asks which month.
         Does not stream PDF bytes.
         """
 
@@ -357,6 +409,7 @@ def payroll_tools(current_user: dict, db) -> list:
                 expected=VIEW_SIGNAL,
                 pay_period=pay_period,
                 payslip_code=payslip_code,
+                use_latest=use_latest,
             )
 
         return tool_result(db, _read, PAYROLL_UNAVAILABLE)
@@ -365,10 +418,12 @@ def payroll_tools(current_user: dict, db) -> list:
     def download_payslip_intent(
         pay_period: Optional[str] = None,
         payslip_code: Optional[UUID] = None,
+        use_latest: bool = False,
     ) -> str:
         """Resolve the signed-in member's published payslip for download in the chat UI.
 
-        Returns payslip totals and whether a document action can be offered.
+        Returns the payslip's month and whether a document action can be offered,
+        never pay figures. With several payslips and no month, it asks which month.
         Does not stream PDF bytes.
         """
 
@@ -381,17 +436,18 @@ def payroll_tools(current_user: dict, db) -> list:
                 expected=DOWNLOAD_SIGNAL,
                 pay_period=pay_period,
                 payslip_code=payslip_code,
+                use_latest=use_latest,
             )
 
         return tool_result(db, _read, PAYROLL_UNAVAILABLE)
 
     @tool("list_published_payslips", args_schema=PayslipListArguments)
     def list_published_payslips(pay_period: Optional[str] = None) -> str:
-        """Read the signed-in member's published payslips, including amounts."""
+        """List the signed-in member's published payslips (months and status, no pay figures)."""
 
         def _read():
             member_id = _own_member_id(current_user, db)
-            return _record_list(
+            view = _record_list(
                 list_own_published_payslips(
                     db,
                     member_id,
@@ -402,6 +458,17 @@ def payroll_tools(current_user: dict, db) -> list:
                 "payslips",
                 _PAYSLIP_FIELDS,
             )
+            view["amounts"] = AMOUNTS_NOT_IN_CHAT
+            months = list(dict.fromkeys(row["pay_period"] for row in view["payslips"]))
+            if pay_period is None and len(months) > 1:
+                # The model must not pick a month itself after listing (QA #4, live test).
+                view["needs_pay_period"] = True
+                view["available_pay_periods"] = months
+                view["message"] = (
+                    "Several payslips exist. If the user wants to see or download one, ask which month "
+                    "they want and wait for the answer; do not choose a month or call view_payslip_intent yet."
+                )
+            return view
 
         return tool_result(db, _read, PAYROLL_UNAVAILABLE)
 
@@ -409,21 +476,28 @@ def payroll_tools(current_user: dict, db) -> list:
     def get_my_payslip_details(
         pay_period: Optional[str] = None,
         payslip_code: Optional[UUID] = None,
+        use_latest: bool = False,
     ) -> str:
-        """Read gross pay, deductions, net pay, and line items for one owned payslip.
+        """Read one owned payslip's month, status and document availability.
 
-        When no period or code is supplied, the latest published payslip is used.
+        Pay figures are never returned: they are only in the payslip PDF.
+        With several payslips and no month, it asks which month.
         """
 
         def _read():
             member_id = _own_member_id(current_user, db)
+            choice = period_choice(
+                db, member_id, pay_period=pay_period, payslip_code=payslip_code, use_latest=use_latest
+            )
+            if choice is not None:
+                return choice
             detail = own_published_payslip_detail(
                 db,
                 member_id,
                 payslip_code=payslip_code,
                 pay_period=pay_period,
             )
-            return _allow(detail, _PAYSLIP_DETAIL_FIELDS)
+            return {**_allow(detail, _PAYSLIP_DETAIL_FIELDS), "amounts": AMOUNTS_NOT_IN_CHAT}
 
         return tool_result(db, _read, PAYROLL_UNAVAILABLE)
 
@@ -455,10 +529,10 @@ def payroll_tools(current_user: dict, db) -> list:
 
     @tool("list_payroll_runs", args_schema=RunListArguments)
     def list_payroll_runs(lifecycle_status: Optional[str] = None) -> str:
-        """Read payroll runs when the signed-in user is an active Payroll Admin."""
+        """Read payroll runs when the signed-in user is an active Payroll Admin or Super Admin."""
 
         def _read():
-            require_active_payroll_admin(current_user, db)
+            require_payslip_workflow_operator(current_user, db)
             return _record_list(
                 getPayrollRuns(
                     current_user=current_user,
@@ -478,7 +552,7 @@ def payroll_tools(current_user: dict, db) -> list:
         """Read totals for one payroll run. Does not open a payslip file."""
 
         def _read():
-            require_active_payroll_admin(current_user, db)
+            require_payslip_workflow_operator(current_user, db)
             summary = getPayrollRunSummary(
                 payroll_run_code=payroll_run_code,
                 current_user=current_user,
@@ -498,7 +572,7 @@ def payroll_tools(current_user: dict, db) -> list:
         """Read which eligible employees are missing a payslip in one payroll run."""
 
         def _read():
-            require_active_payroll_admin(current_user, db)
+            require_payslip_workflow_operator(current_user, db)
             payroll_run = _payroll_run(db, payroll_run_code)
             page_limit = min(limit, _QUEUE_PAGE_LIMIT)
             result = payroll_run_completeness(
@@ -523,7 +597,7 @@ def payroll_tools(current_user: dict, db) -> list:
         """Read the payslip review queue for one payroll run. Does not download a PDF."""
 
         def _read():
-            require_active_payroll_admin(current_user, db)
+            require_payslip_workflow_operator(current_user, db)
             page_limit = min(limit, _QUEUE_PAGE_LIMIT)
             queue = getAdminPayslips(
                 current_user=current_user,
@@ -547,7 +621,7 @@ def payroll_tools(current_user: dict, db) -> list:
         list_payroll_notifications,
     ]
     try:
-        require_active_payroll_admin(current_user, db)
+        require_payslip_workflow_operator(current_user, db)
     except HTTPException:
         pass
     else:
@@ -558,7 +632,7 @@ def payroll_tools(current_user: dict, db) -> list:
             """Prepare publication of one payroll run. This does not publish it."""
 
             def _propose():
-                require_active_payroll_admin({"member_id": str(member_id)}, db)
+                require_payslip_workflow_operator({"member_id": str(member_id)}, db)
                 payroll_run = db.query(nc_payroll_run).filter(
                     nc_payroll_run.payroll_run_code == payroll_run_code
                 ).first()

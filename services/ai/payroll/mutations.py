@@ -10,7 +10,7 @@ import uuid
 from fastapi import HTTPException
 
 from models.payroll.runs import nc_payroll_run
-from services.payroll.access import require_active_payroll_admin
+from services.payroll.access import require_payslip_workflow_operator
 from services.payroll.workflow import apply_payroll_run_publication
 
 
@@ -18,8 +18,8 @@ PUBLISH_PAYROLL_RUN = "publish_payroll_run"
 
 
 def publish_confirmed_payroll_run(session, member_id, arguments: dict) -> dict:
-    """Recheck Payroll Admin authority and publish the stored run."""
-    payroll_admin = require_active_payroll_admin({"member_id": str(member_id)}, session)
+    """Recheck Payroll Admin or Super Admin authority and publish the stored run."""
+    payroll_admin = require_payslip_workflow_operator({"member_id": str(member_id)}, session)
     try:
         payroll_run_code = uuid.UUID(str(arguments["payroll_run_code"]))
     except (KeyError, TypeError, ValueError) as exc:
