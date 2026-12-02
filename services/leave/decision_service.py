@@ -116,6 +116,9 @@ class ApprovalItem:
     total_quantity: Decimal
     submitted_at: datetime
     sessions: tuple[ApprovalSession, ...]
+    # Who asked and why, so an approver can decide without opening records.
+    employee_name: str | None = None
+    reason: str | None = None
 
 
 def decide(
@@ -796,6 +799,18 @@ def _approval_items(
                     blocks_calendar=day.blocks_calendar,
                 )
             )
+    names: dict[uuid.UUID, str] = {}
+    if rows:
+        for employee in session.scalars(
+            select(nc_EmployeeDetails).where(
+                nc_EmployeeDetails.job_code.in_({row.job_code for row in rows})
+            )
+        ):
+            name = employee.full_name or " ".join(
+                part for part in (employee.first_name, employee.last_name) if part
+            )
+            if name:
+                names[employee.job_code] = name
     return tuple(
         ApprovalItem(
             leave_request_code=row.leave_request_code,
@@ -810,6 +825,8 @@ def _approval_items(
             total_quantity=row.total_quantity,
             submitted_at=row.submitted_at,
             sessions=tuple(grouped[row.leave_request_code]),
+            employee_name=names.get(row.job_code),
+            reason=row.reason,
         )
         for row in rows
     )

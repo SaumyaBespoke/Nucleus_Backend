@@ -222,6 +222,8 @@ class ApprovalItemResponse(BaseModel):
     total_quantity: Quantity
     submitted_at: datetime
     sessions: tuple[ApprovalSessionResponse, ...]
+    employee_name: str | None = None
+    reason: str | None = None
 
 
 class DecisionResponse(BaseModel):

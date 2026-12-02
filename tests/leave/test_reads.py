@@ -224,6 +224,8 @@ def test_approval_queue_uses_the_snapshotted_approver(db):
     second, _second_manager = _employee(db)
     second.reporting_manager_user_id = first_manager.user_id
     third, third_manager = _employee(db)
+    first.first_name, first.last_name = "Aarav", "Sharma"
+    second.full_name = "Diya Patel"
     for employee in (first, second, third):
         _credit(db, employee)
     first_monday = _submit(db, first, MONDAY, "full")
@@ -246,6 +248,11 @@ def test_approval_queue_uses_the_snapshotted_approver(db):
     ]
     assert all(row.status == "pending" for row in queue)
     assert all(row.assigned_approver_user_id == first_manager.user_id for row in queue)
+    # QA #15: the approver sees who asked (full_name, else first + last name).
+    names = {row.leave_request_code: row.employee_name for row in queue}
+    assert names[first_monday.leave_request_code] == "Aarav Sharma"
+    assert names[first_tuesday.leave_request_code] == "Aarav Sharma"
+    assert names[second_monday.leave_request_code] == "Diya Patel"
     assert third_monday.leave_request_code not in {
         row.leave_request_code for row in queue
     }
