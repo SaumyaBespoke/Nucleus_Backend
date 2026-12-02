@@ -4263,6 +4263,7 @@ def test_chat_route_uses_the_graph(monkeypatch):
         "payslip_action": None,
         "hr_leave_requests": None,
         "name_change_requests": None,
+        "manager_leave_approvals": None,
     }
 
 
@@ -5106,3 +5107,32 @@ def test_leave_status_is_accepted_however_it_is_written():
     assert RequestListArguments(status="all").status is None
     assert ApprovalArguments(status="Canceled").status == "cancelled"
     assert HrRequestArguments(status="Approved").status == "approved"
+
+
+def test_manager_approvals_reach_the_chat_however_the_question_is_worded(monkeypatch):
+    # QA #16: the approval cards come from the tool result, not from matching the user's wording.
+    from services.ai.leave.approval_actions import clear_manager_leave_approvals, take_manager_leave_approvals
+    from services.ai.leave.tools import leave_tools
+
+    row = SimpleNamespace(
+        leave_request_code=uuid.uuid4(), job_code=uuid.uuid4(), type_code="EL", leave_year=2026,
+        status="pending", routed_to="manager", assigned_approver_user_id=uuid.uuid4(),
+        start_date=date(2026, 12, 3), end_date=date(2026, 12, 3), total_quantity=Decimal("1"),
+        submitted_at=None, sessions=(), employee_name="Rohan Das", reason="Family function",
+    )
+    monkeypatch.setattr("services.ai.leave.tools.list_approvals", lambda *a, **k: (row,))
+    record = user(security.EMPLOYEE, status=1)
+    tool = {t.name: t for t in leave_tools(principal(record), Database(record))}["list_leave_approvals"]
+
+    clear_manager_leave_approvals()
+    shown = json.loads(tool.invoke({}))
+    assert shown["rows"][0]["employee_name"] == "Rohan Das"
+    sent = take_manager_leave_approvals()
+    assert sent["rows"][0]["employee_name"] == "Rohan Das"
+    assert sent["rows"][0]["reason"] == "Family function"
+    assert take_manager_leave_approvals() is None
+
+    from schemas.ai.assistant import ManagerLeaveApprovalsResponse
+
+    payload = ManagerLeaveApprovalsResponse(**json.loads(json.dumps(sent, default=str)))
+    assert payload.rows[0].total_quantity == "1"

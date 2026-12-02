@@ -269,6 +269,54 @@ class NameChangeRequestsResponse(BaseModel):
 
     requests: list[NameChangeRequestItem]
 
+class ManagerApprovalSession(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    leave_request_day_id: UUID
+    leave_date: date
+    session: str
+    quantity: str
+    blocks_calendar: Optional[bool] = None
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def _quantity_text(cls, value):
+        return str(value)
+
+
+class ManagerApprovalItem(BaseModel):
+    """One leave request assigned to the signed-in approver (QA #16)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    leave_request_code: UUID
+    job_code: UUID
+    type_code: str
+    leave_year: int
+    status: str
+    routed_to: str
+    assigned_approver_user_id: Optional[UUID] = None
+    start_date: date
+    end_date: date
+    total_quantity: str
+    submitted_at: Optional[datetime] = None
+    employee_name: Optional[str] = None
+    reason: Optional[str] = None
+    sessions: list[ManagerApprovalSession] = Field(default_factory=list)
+
+    @field_validator("total_quantity", mode="before")
+    @classmethod
+    def _total_text(cls, value):
+        return str(value)
+
+
+class ManagerLeaveApprovalsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rows: list[ManagerApprovalItem]
+    truncated: bool = False
+
+
 class AssistantChatResponse(BaseModel):
     """The assistant's final text and structured actions for this turn."""
 
@@ -280,6 +328,7 @@ class AssistantChatResponse(BaseModel):
     payslip_action: Optional[PayslipActionResponse] = None
     hr_leave_requests: Optional[HrLeaveRequestsResponse] = None
     name_change_requests: Optional[NameChangeRequestsResponse] = None
+    manager_leave_approvals: Optional[ManagerLeaveApprovalsResponse] = None
 
 
 class CreateConversationResponse(BaseModel):

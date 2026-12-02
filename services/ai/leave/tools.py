@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 import security
 from services.ai.confirmation import propose_confirmation, require_conversation_id
 from services.ai.errors import rollback_session, tool_result
+from services.ai.leave.approval_actions import record_manager_leave_approvals
 from services.ai.leave.hr_report_actions import record_hr_leave_requests
 from services.ai.leave.mutations import (
     APPROVE_ASSIGNED_LEAVE,
@@ -497,6 +498,9 @@ def _approval_item(row) -> dict:
             "submitted_at",
         ),
     )
+    # Who asked and why (QA #15/#16); absent on older service objects.
+    view["employee_name"] = getattr(row, "employee_name", None) if not isinstance(row, dict) else row.get("employee_name")
+    view["reason"] = getattr(row, "reason", None) if not isinstance(row, dict) else row.get("reason")
     view["sessions"] = [_allow(session, _SESSION_FIELDS) for session in _nested(row, "sessions")]
     return view
 
@@ -644,11 +648,14 @@ def leave_tools(current_user: dict, db) -> list:
         """
 
         def _read():
-            return _recent(
+            result = _recent(
                 list_approvals(db, actor_user_id=member_id, status=status),
                 _approval_item,
                 OWN_RESULT_LIMIT,
             )
+            # The chat draws the same approval cards however the question was worded (QA #16).
+            record_manager_leave_approvals(result)
+            return result
 
         return tool_result(db, _read, LEAVE_UNAVAILABLE)
 
