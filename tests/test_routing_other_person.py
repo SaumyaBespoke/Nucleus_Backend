@@ -33,3 +33,24 @@ def test_requests_about_someone_else_get_the_hr_route(message):
 def test_own_requests_keep_the_self_service_route(message):
     assert not about_another_person(message)
     assert self_service_routing_hint(message).startswith("Self-service routing")
+
+
+@pytest.mark.parametrize("message", [
+    "who are working under me",
+    "Who works under me?",
+    "show my team",
+    "list my direct reports",
+    "who reports to me",
+])
+def test_team_questions_always_fetch_the_team(message):
+    # QA #20 (live): a repeated team question was answered from memory and dropped a person.
+    from services.ai.routing_hints import TEAM_HINT
+
+    assert self_service_routing_hint(message) == TEAM_HINT
+
+
+@pytest.mark.parametrize("message", ["show my team's leave balances", "is anyone in my team on leave tomorrow"])
+def test_team_leave_questions_keep_their_own_route(message):
+    from services.ai.routing_hints import TEAM_HINT
+
+    assert self_service_routing_hint(message) != TEAM_HINT

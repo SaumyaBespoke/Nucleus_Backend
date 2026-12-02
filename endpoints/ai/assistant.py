@@ -16,6 +16,7 @@ from schemas.ai.assistant import (
     ConsumeConfirmationRequest,
     HrLeaveRequestsResponse,
     ManagerLeaveApprovalsResponse,
+    TeamMembersResponse,
     ConversationHistoryResponse,
     CreateConversationResponse,
     RecentConversationsResponse,
@@ -49,6 +50,7 @@ from services.ai.memory import (
     save_context,
     take_context_updates,
 )
+from services.ai.leave.team_actions import clear_team_members, take_team_members
 from services.ai.leave.approval_actions import (
     clear_manager_leave_approvals,
     take_manager_leave_approvals,
@@ -168,6 +170,7 @@ def nucleus_chat(
     clear_hr_leave_requests()
     clear_name_change_requests()
     clear_manager_leave_approvals()
+    clear_team_members()
     try:
         message = run_assistant(
             body.message,
@@ -192,6 +195,8 @@ def nucleus_chat(
             if hr_leave_data is not None
             else None
         )
+        team_data = take_team_members()
+        team_members = TeamMembersResponse(**team_data) if team_data is not None else None
         approvals_data = take_manager_leave_approvals()
         manager_leave_approvals = (
             ManagerLeaveApprovalsResponse(**approvals_data)
@@ -252,12 +257,14 @@ def nucleus_chat(
             hr_leave_requests=hr_leave_requests,
             name_change_requests=name_change_requests,
             manager_leave_approvals=manager_leave_approvals,
+            team_members=team_members,
         )
     finally:
         clear_confirmation_context()
         clear_payslip_action()
         clear_hr_leave_requests()
         clear_manager_leave_approvals()
+        clear_team_members()
         clear_memory_context()
         clear_policy_cache()
         clear_name_change_requests()

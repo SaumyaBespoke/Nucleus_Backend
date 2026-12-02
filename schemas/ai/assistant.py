@@ -317,6 +317,26 @@ class ManagerLeaveApprovalsResponse(BaseModel):
     truncated: bool = False
 
 
+class TeamMemberItem(BaseModel):
+    """One direct report for the chat's team cards (QA #20)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    user_id: UUID
+    name: str
+    job_title: Optional[str] = None
+    work_email: Optional[str] = None
+    employee_code: Optional[int] = None
+    date_of_joining: Optional[date] = None
+
+
+class TeamMembersResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    members: list[TeamMemberItem]
+    count: int = 0
+
+
 class AssistantChatResponse(BaseModel):
     """The assistant's final text and structured actions for this turn."""
 
@@ -329,6 +349,7 @@ class AssistantChatResponse(BaseModel):
     hr_leave_requests: Optional[HrLeaveRequestsResponse] = None
     name_change_requests: Optional[NameChangeRequestsResponse] = None
     manager_leave_approvals: Optional[ManagerLeaveApprovalsResponse] = None
+    team_members: Optional[TeamMembersResponse] = None
 
 
 class CreateConversationResponse(BaseModel):

@@ -238,3 +238,34 @@ def cancel_for_report(
         reason=stored_reason,
         on=_as_of(as_of),
     )
+
+
+def list_direct_reports(
+    session: Session,
+    *,
+    manager_user_id: uuid.UUID,
+    today: date | None = None,
+) -> list[dict]:
+    """Who reports to this manager: names and job details only, no leave data (QA #20)."""
+    from models.jobDetails import nc_job_role
+
+    manager_user_id = _uuid(manager_user_id, "manager_user_id")
+    _active_manager(session, manager_user_id)
+    rows = session.execute(_reports_query(manager_user_id, today or date.today())).all()
+    members = []
+    for employee, user in rows:
+        role = session.execute(
+            select(nc_job_role).where(nc_job_role.job_code == employee.job_code)
+        ).scalars().first()
+        name = employee.full_name or " ".join(
+            part for part in (employee.first_name, employee.last_name) if part
+        )
+        members.append({
+            "user_id": str(user.user_id),
+            "name": name or user.emailID,
+            "job_title": getattr(role, "job_role", None),
+            "work_email": user.emailID,
+            "employee_code": employee.employee_code,
+            "date_of_joining": employee.date_of_joining.isoformat() if employee.date_of_joining else None,
+        })
+    return sorted(members, key=lambda m: (m["name"] or "").lower())

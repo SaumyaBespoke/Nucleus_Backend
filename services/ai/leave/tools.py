@@ -20,6 +20,7 @@ import security
 from services.ai.confirmation import propose_confirmation, require_conversation_id
 from services.ai.errors import rollback_session, tool_result
 from services.ai.leave.approval_actions import record_manager_leave_approvals
+from services.ai.leave.team_actions import record_team_members
 from services.ai.leave.hr_report_actions import record_hr_leave_requests
 from services.ai.leave.mutations import (
     APPROVE_ASSIGNED_LEAVE,
@@ -31,7 +32,7 @@ from services.ai.leave.mutations import (
     SUBMIT_LEAVE_FOR_REPORT,
     CANCEL_REPORT_LEAVE,
 )
-from services.leave.team_service import list_team, require_direct_report
+from services.leave.team_service import list_direct_reports, list_team, require_direct_report
 from services.workspace import direct_report_count
 from services.leave.balance_service import list_balances
 from services.leave.policy_sync_service import synchronize_master_leave_policy
@@ -1003,6 +1004,20 @@ def leave_tools(current_user: dict, db) -> list:
             sync_leave_policy_document,
         ])
     if _has_direct_reports(db, member_id):
+        @tool("list_my_team", args_schema=EmptyArguments)
+        def list_my_team() -> str:
+            """List who reports to the signed-in manager: name, job title, work email, employee code,
+            joining date. No leave data. Use for 'who works under me', 'my team', 'my direct reports'.
+            The chat shows these as cards, so reply in one short sentence."""
+
+            def _read():
+                members = list_direct_reports(db, manager_user_id=member_id)
+                result = {"members": members, "count": len(members)}
+                record_team_members(result)
+                return result
+
+            return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
         @tool("list_team_leave", args_schema=TeamYearArguments)
         def list_team_leave(leave_year: Optional[int] = None) -> str:
             """Read each direct report's leave balances and requests (manager only).
@@ -1104,5 +1119,5 @@ def leave_tools(current_user: dict, db) -> list:
 
             return tool_result(db, _propose, "The cancellation could not be prepared.")
 
-        tools.extend([list_team_leave, propose_leave_for_report, propose_report_leave_cancellation])
+        tools.extend([list_my_team, list_team_leave, propose_leave_for_report, propose_report_leave_cancellation])
     return tools

@@ -134,6 +134,21 @@ OTHER_PERSON_NOT_ALLOWED_HINT = (
 )
 
 
+TEAM_QUESTION = re.compile(
+    r"\b(who\s+(is|are)\s+(working|reporting)\s+(under|to|for)\s+me"
+    r"|who\s+(works|reports)\s+(under|to|for)\s+me"
+    r"|working\s+under\s+me|reporting\s+to\s+me"
+    r"|my\s+(team|team\s+members|direct\s+reports|reportees|reports|subordinates))\b",
+    re.IGNORECASE,
+)
+TEAM_HINT = (
+    "Routing: this asks who is in the user's team. If list_my_team is bound, call it now, even if "
+    "the team was listed earlier in this conversation, and answer in one short sentence (the chat "
+    "shows the people as cards). Never answer from earlier messages. If it is not bound, say the user "
+    "has no direct reports."
+)
+
+
 def about_another_person(message: str) -> bool:
     text = (message or "").strip()
     return bool(_OTHER_PERSON.search(text)) and not _SELF.search(text)
@@ -145,6 +160,10 @@ def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | Non
     text = (message or "").strip()
     if not text:
         return None
+    if TEAM_QUESTION.search(text) and not re.search(r"\bleave|balance|holiday|absent|off\b", text, re.IGNORECASE):
+        # QA #20 (live): a repeated "who works under me" was answered from earlier messages
+        # and dropped a team member. Always fetch the team fresh.
+        return TEAM_HINT
     if about_another_person(text) and any(pattern.search(text) for pattern, _ in _HINT_RULES):
         # QA #23 (live): "change her blood group" was routed to the own-profile tool.
         return OTHER_PERSON_HINT if hr_editor else OTHER_PERSON_NOT_ALLOWED_HINT
