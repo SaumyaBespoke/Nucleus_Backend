@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 import security
 from database import get_db
-from services import people_admin
+from services import people_admin, people_removal
 from services.leave.calendar_view import leave_calendar
 from services.org_chart import org_chart
 from services.profile_overview import own_profile_summary
@@ -167,3 +167,76 @@ def create_employee_profile(
         db.rollback()
         raise
     return result
+
+
+# --- Employee removal with Super Admin approval (QA #21) ----------------------
+
+
+class RemovalRequestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=500)
+    last_working_date: date | None = None
+
+
+class RemovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(default=None, max_length=500)
+
+
+def _committed(db: Session, action):
+    try:
+        result = action()
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return result
+
+
+@router.post("/hr/employees/{user_id}/removal-requests", status_code=201)
+def request_employee_removal(
+    user_id: uuid.UUID,
+    body: RemovalRequestCreate,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """HR Admin raises a removal for Super Admin approval; a Super Admin removes at once."""
+    return _committed(db, lambda: people_removal.request_removal(
+        db, current_user=current_user, target_user_id=user_id,
+        reason=body.reason, last_working_date=body.last_working_date,
+    ))
+
+
+@router.get("/hr/removal-requests")
+def list_employee_removal_requests(
+    status: str | None = Query(default="pending", pattern="^(pending|approved|rejected|cancelled)$"),
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    return {"requests": people_removal.list_removal_requests(db, current_user=current_user, status=status)}
+
+
+@router.post("/admin/removal-requests/{request_id}/approve")
+def approve_employee_removal(
+    request_id: uuid.UUID,
+    body: RemovalDecision,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _committed(db, lambda: people_removal.approve_removal(
+        db, current_user=current_user, request_id=request_id, note=body.note,
+    ))
+
+
+@router.post("/admin/removal-requests/{request_id}/reject")
+def reject_employee_removal(
+    request_id: uuid.UUID,
+    body: RemovalDecision,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _committed(db, lambda: people_removal.reject_removal(
+        db, current_user=current_user, request_id=request_id, note=body.note,
+    ))

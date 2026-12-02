@@ -274,10 +274,14 @@ def test_user_list_is_super_admin_only(client, db):
 @pytest.mark.parametrize(
     "level,expected",
     [
-        (EMPLOYEE, {"create_employee_profile": False, "create_super_admin": False, "manage_roles": False}),
-        (HR_ADMIN, {"create_employee_profile": True, "create_super_admin": False, "manage_roles": False}),
-        (PAYROLL_ADMIN, {"create_employee_profile": False, "create_super_admin": False, "manage_roles": False}),
-        (ORGANIZATION_ADMIN, {"create_employee_profile": True, "create_super_admin": True, "manage_roles": True}),
+        (EMPLOYEE, {"create_employee_profile": False, "create_super_admin": False, "manage_roles": False,
+                   "remove_employee": False, "approve_removals": False}),
+        (HR_ADMIN, {"create_employee_profile": True, "create_super_admin": False, "manage_roles": False,
+                   "remove_employee": True, "approve_removals": False}),
+        (PAYROLL_ADMIN, {"create_employee_profile": False, "create_super_admin": False, "manage_roles": False,
+                        "remove_employee": False, "approve_removals": False}),
+        (ORGANIZATION_ADMIN, {"create_employee_profile": True, "create_super_admin": True, "manage_roles": True,
+                             "remove_employee": True, "approve_removals": True}),
     ],
 )
 def test_workspace_reports_capabilities(client, db, level, expected):

@@ -28,7 +28,10 @@ from services.ai.hr.mutations import (
     ADD_HOLIDAY,
     ADJUST_LEAVE_BALANCE,
     CORRECT_HOLIDAY,
+    APPROVE_REMOVAL,
     CREATE_EMPLOYEE,
+    REJECT_REMOVAL,
+    REQUEST_REMOVAL,
     UPDATE_EMPLOYEE,
 )
 
@@ -117,6 +120,28 @@ class UpdateEmployeeArguments(BaseModel):
     marriage_date: Optional[date] = None
 
 
+class RemovalArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: uuid.UUID = Field(description="user_id from find_employee")
+    employee_name: str = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=1, max_length=500)
+    last_working_date: Optional[date] = None
+
+
+class RemovalListArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: str = Field(default="pending", pattern="^(pending|approved|rejected|cancelled)$")
+
+
+class RemovalDecisionArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: uuid.UUID = Field(description="From list_removal_requests")
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
 _PERSONAL_KEYS = {
     "gender": "gender",
     "blood_group": "bloodGroup",
@@ -138,6 +163,13 @@ def _has_role(current_user: dict, db, levels: tuple[int, ...]) -> bool:
     except Exception:
         rollback_session(db)
         return False
+
+
+def _reason_or_raise(exc: HTTPException) -> dict:
+    """HR checks (409/422/404) carry our own plain reasons; show them instead of a generic error."""
+    if exc.status_code in (404, 409, 422) and isinstance(exc.detail, str):
+        return {"error": exc.detail}
+    raise exc
 
 
 def _propose(db, member_id, action: str, arguments: dict, preview: dict, levels: tuple[int, ...]):
@@ -295,7 +327,10 @@ def hr_tools(current_user: dict, db) -> list:
             )
             from services.employee.hr_updates import employee_by_job_code, split_changes
 
-            employee = employee_by_job_code(db, job_code)
+            try:
+                employee = employee_by_job_code(db, job_code)
+            except HTTPException as exc:
+                return _reason_or_raise(exc)
             changes = {}
             for key, value in fields.items():
                 if value is None:
@@ -303,18 +338,111 @@ def hr_tools(current_user: dict, db) -> list:
                 changes[_PERSONAL_KEYS.get(key, key)] = (
                     value.isoformat() if isinstance(value, date) else str(value) if key == "personal_email" else value
                 )
-            contact, personal = split_changes(changes)
-            if contact:
-                validated_contact_payload(contact)
-            if personal:
-                validated_demographics_payload(personal)
+            try:
+                contact, personal = split_changes(changes)
+                if contact:
+                    validated_contact_payload(contact)
+                if personal:
+                    validated_demographics_payload(personal)
+            except HTTPException as exc:
+                return _reason_or_raise(exc)
             arguments = {"job_code": str(employee.job_code), "changes": changes}
             preview = {"employee_name": employee.full_name or employee_name, **changes}
             return _propose(db, member_id, UPDATE_EMPLOYEE, arguments, preview, editors)()
 
         return tool_result(db, _check, HR_UNAVAILABLE)
 
-    tools.extend([find_employee, propose_create_employee, propose_update_employee_details])
+    @tool("propose_employee_removal", args_schema=RemovalArguments)
+    def propose_employee_removal(
+        user_id: uuid.UUID, employee_name: str, reason: str, last_working_date: Optional[date] = None
+    ) -> str:
+        """Prepare removing (deactivating) an employee. From an HR Admin it becomes a request a Super
+        Admin must approve; from a Super Admin it removes them on Confirm. History is kept. A reason is
+        required. This only shows a Confirm card."""
+
+        def _check():
+            from services.people_removal import check_removable
+
+            actor = security.require_roles(current_user, db, editors)
+            try:
+                target, _employee = check_removable(db, actor=actor, target_user_id=user_id)
+            except HTTPException as exc:
+                return _reason_or_raise(exc)
+            direct = actor.accessLevel == security.ORGANIZATION_ADMIN
+            arguments = {
+                "target_user_id": str(target.user_id),
+                "reason": reason.strip(),
+                "last_working_date": last_working_date.isoformat() if last_working_date else None,
+            }
+            preview = {
+                "employee_name": employee_name,
+                "reason": reason.strip(),
+                "last_working_date": arguments["last_working_date"],
+                "what_happens": (
+                    "Removed on Confirm: they can no longer sign in; history is kept."
+                    if direct
+                    else "Sent to a Super Admin for approval. Nothing changes until they approve."
+                ),
+            }
+            return _propose(db, member_id, REQUEST_REMOVAL, arguments, preview, editors)()
+
+        return tool_result(db, _check, HR_UNAVAILABLE)
+
+    @tool("list_removal_requests", args_schema=RemovalListArguments)
+    def list_removal_requests(status: str = "pending") -> str:
+        """List employee removal requests (Super Admin: all; HR Admin: the ones they raised), with who
+        requested and who decided. status: 'pending' (waiting, the default), 'approved' (removed),
+        'rejected' or 'cancelled'. For questions about past removals ('who approved', 'was X removed'),
+        call it with 'approved' and 'rejected', not only 'pending'."""
+
+        def _read():
+            from services.people_removal import list_removal_requests as list_requests
+
+            rows = list_requests(db, current_user=current_user, status=status)
+            return {"requests": rows, "count": len(rows)}
+
+        return tool_result(db, _read, LOOKUP_UNAVAILABLE)
+
+    tools.extend([
+        find_employee,
+        propose_create_employee,
+        propose_update_employee_details,
+        propose_employee_removal,
+        list_removal_requests,
+    ])
+
+    if _has_role(current_user, db, (security.ORGANIZATION_ADMIN,)):
+        approver = (security.ORGANIZATION_ADMIN,)
+
+        def _decision(action: str, request_id: uuid.UUID, note: Optional[str]):
+            def _check():
+                from models.employee_removal import nc_employee_removal_request
+
+                row = db.get(nc_employee_removal_request, request_id)
+                if row is None or row.status != "pending":
+                    return {"error": "That removal request is not waiting for a decision."}
+                arguments = {"request_id": str(request_id), "note": (note or "").strip() or None}
+                preview = {
+                    "employee_name": row.target_name,
+                    "reason": row.reason,
+                    "decision": "Approve: deactivate the account" if action == APPROVE_REMOVAL else "Reject",
+                    "note": arguments["note"],
+                }
+                return _propose(db, member_id, action, arguments, preview, approver)()
+
+            return tool_result(db, _check, HR_UNAVAILABLE)
+
+        @tool("propose_approve_removal", args_schema=RemovalDecisionArguments)
+        def propose_approve_removal(request_id: uuid.UUID, note: Optional[str] = None) -> str:
+            """Super Admin: prepare approving a pending removal request. Shows a Confirm card."""
+            return _decision(APPROVE_REMOVAL, request_id, note)
+
+        @tool("propose_reject_removal", args_schema=RemovalDecisionArguments)
+        def propose_reject_removal(request_id: uuid.UUID, note: Optional[str] = None) -> str:
+            """Super Admin: prepare rejecting a pending removal request. Shows a Confirm card."""
+            return _decision(REJECT_REMOVAL, request_id, note)
+
+        tools.extend([propose_approve_removal, propose_reject_removal])
 
     if not is_hr:
         return tools

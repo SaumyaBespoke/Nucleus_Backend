@@ -64,6 +64,9 @@ def capabilities_for(access_level: int) -> dict:
         "create_employee_profile": access_level in PROFILE_CREATOR_LEVELS,
         "create_super_admin": is_super,
         "manage_roles": is_super,
+        # QA #21: HR Admin raises removals, Super Admin approves (or removes directly).
+        "remove_employee": access_level in PROFILE_CREATOR_LEVELS,
+        "approve_removals": is_super,
     }
 
 

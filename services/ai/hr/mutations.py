@@ -22,6 +22,9 @@ CORRECT_HOLIDAY = "correct_company_holiday"
 ADJUST_LEAVE_BALANCE = "adjust_leave_balance"
 CREATE_EMPLOYEE = "create_employee_profile"
 UPDATE_EMPLOYEE = "update_employee_details"
+REQUEST_REMOVAL = "request_employee_removal"
+APPROVE_REMOVAL = "approve_employee_removal"
+REJECT_REMOVAL = "reject_employee_removal"
 
 
 def _invalid(exc: Exception | None = None):
@@ -243,7 +246,67 @@ def update_employee_details(session, member_id, arguments: dict) -> dict:
     }
 
 
+def _removal_result(view: dict) -> dict:
+    status = view["status"]
+    action = {"approved": "employee_removed", "rejected": "removal_rejected"}.get(status, "removal_requested")
+    summary = {
+        "employee_removed": f"{view['target_name']} removed (account deactivated)",
+        "removal_rejected": f"Removal of {view['target_name']} rejected",
+        "removal_requested": f"Removal of {view['target_name']} sent to a Super Admin for approval",
+    }[action]
+    return {
+        "hr_action": action,
+        "summary": summary,
+        "details": {
+            "employee_name": view["target_name"],
+            "status": status,
+            "reason": view["reason"],
+            "last_working_date": view["last_working_date"],
+            "decision_note": view["decision_note"],
+        },
+    }
+
+
+def request_employee_removal(session, member_id, arguments: dict) -> dict:
+    from services.people_removal import request_removal
+
+    lwd = arguments.get("last_working_date")
+    try:
+        last_working = date.fromisoformat(str(lwd)) if lwd else None
+    except ValueError as exc:
+        _invalid(exc)
+    view = request_removal(
+        session,
+        current_user={"member_id": str(member_id)},
+        target_user_id=arguments.get("target_user_id"),
+        reason=str(arguments.get("reason") or ""),
+        last_working_date=last_working,
+    )
+    return _removal_result(view)
+
+
+def approve_employee_removal(session, member_id, arguments: dict) -> dict:
+    from services.people_removal import approve_removal
+
+    return _removal_result(approve_removal(
+        session, current_user={"member_id": str(member_id)},
+        request_id=arguments.get("request_id"), note=_text(arguments.get("note")),
+    ))
+
+
+def reject_employee_removal(session, member_id, arguments: dict) -> dict:
+    from services.people_removal import reject_removal
+
+    return _removal_result(reject_removal(
+        session, current_user={"member_id": str(member_id)},
+        request_id=arguments.get("request_id"), note=_text(arguments.get("note")),
+    ))
+
+
 HR_HANDLERS = {
+    REQUEST_REMOVAL: request_employee_removal,
+    APPROVE_REMOVAL: approve_employee_removal,
+    REJECT_REMOVAL: reject_employee_removal,
     ADD_HOLIDAY: add_company_holiday,
     CORRECT_HOLIDAY: correct_company_holiday,
     ADJUST_LEAVE_BALANCE: adjust_leave_balance,

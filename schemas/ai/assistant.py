@@ -177,6 +177,9 @@ class ConfirmedHrAction(BaseModel):
         "leave_balance_adjusted",
         "employee_created",
         "employee_updated",
+        "removal_requested",
+        "employee_removed",
+        "removal_rejected",
     ]
     summary: str
     details: dict[str, Optional[Union[str, int, float, bool]]]

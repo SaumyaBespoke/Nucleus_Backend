@@ -85,10 +85,14 @@ def test_tools_are_bound_by_role(db):
     everything = {
         "find_employee", "propose_create_employee", "propose_update_employee_details",
         "propose_add_holiday", "propose_correct_holiday", "propose_leave_balance_adjustment",
+        "propose_employee_removal", "list_removal_requests",
     }
     assert _names(hr, db) == everything
-    # Super Admin manages people; holidays and leave balances stay with HR (same as REST).
-    assert _names(super_admin, db) == {"find_employee", "propose_create_employee", "propose_update_employee_details"}
+    # Super Admin manages people and approves removals; holidays and leave balances stay with HR.
+    assert _names(super_admin, db) == {
+        "find_employee", "propose_create_employee", "propose_update_employee_details",
+        "propose_employee_removal", "list_removal_requests", "propose_approve_removal", "propose_reject_removal",
+    }
     assert _names(employee, db) == set()
     assert _names(payroll, db) == set()
 

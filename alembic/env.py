@@ -35,6 +35,7 @@ import models.previousEmployment  # noqa: F401
 import models.nominee  # noqa: F401
 import models.employeeDocument  # noqa: F401
 import models.profileChange  # noqa: F401
+import models.employee_removal  # noqa: F401
 
 
 config = context.config
