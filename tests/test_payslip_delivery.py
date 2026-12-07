@@ -102,9 +102,15 @@ def test_owner_can_list_view_and_download_with_no_admin_bypass(db, client, monke
                 )
         listed = client.get("/api/1.0/getPayslip", headers=_auth(owner))
         assert listed.status_code == 200, listed.text
-        assert listed.json()["payslips"] == [
-            {"payslip_code": str(row.payslip_code), "pay_period": "2098-02", "has_document": True}
-        ]
+        rows = listed.json()["payslips"]
+        view_url = rows[0].pop("view_url")
+        assert rows == [{"payslip_code": str(row.payslip_code), "pay_period": "2098-02", "has_document": True}]
+        # The View payslip link points straight at the file in Drive or S3.
+        assert ("drive.google.com/file/d/" in view_url) if provider == "google_drive" else (
+            "private-fixture" in view_url and "fixture/file.pdf" in view_url
+        )
+        link = client.get("/api/1.0/payslipViewLink", params=params, headers=_auth(owner))
+        assert link.status_code == 200 and link.json()["view_url"].startswith("https://")
         for path, disposition in [("viewPayslip", "inline"), ("downloadFile", "attachment")]:
             response = client.get(f"/api/1.0/{path}", params=params, headers=_auth(owner))
             assert response.status_code == 200, response.text
@@ -121,7 +127,7 @@ def test_owner_can_list_view_and_download_with_no_admin_bypass(db, client, monke
         for level in [EMPLOYEE, PAYROLL_ADMIN, ORGANIZATION_ADMIN]:
             other = _user(db, level)
             assert client.get("/api/1.0/getPayslip", headers=_auth(other)).json()["total"] == 0
-            for path in ["viewPayslip", "downloadFile"]:
+            for path in ["viewPayslip", "downloadFile", "payslipViewLink"]:
                 denied = client.get(f"/api/1.0/{path}", params=params, headers=_auth(other))
                 assert denied.status_code == 404, denied.text
         stubber.assert_no_pending_responses()

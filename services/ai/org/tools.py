@@ -91,9 +91,16 @@ def org_tools(current_user: dict, db) -> list:
             )
             return {
                 "year": selected,
+                "today": today.isoformat(),
                 "from": start.isoformat(),
+                # Status is worked out here, not by the model (it marked past holidays as upcoming).
                 "holidays": [
-                    {"date": h.holiday_date.isoformat(), "weekday": f"{h.holiday_date:%A}", "name": h.holiday_name}
+                    {
+                        "date": h.holiday_date.isoformat(),
+                        "weekday": f"{h.holiday_date:%A}",
+                        "name": h.holiday_name,
+                        "status": "Past" if h.holiday_date < today else ("Today" if h.holiday_date == today else "Upcoming"),
+                    }
                     for h in rows
                 ],
             }

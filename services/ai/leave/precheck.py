@@ -132,3 +132,35 @@ def _overlap_text(db, job_code, start_date, end_date) -> str:
     for day, status in rows:
         seen.setdefault(day, status)
     return ", ".join(f"{_fmt(d)} ({s})" for d, s in seen.items())
+
+
+def already_decided(db, leave_request_code, *, member_id=None, hr: bool = False) -> dict | None:
+    """Refuse a second decision before any Confirm card (QA: approving an already-approved request).
+
+    The decision service returns a non-pending request unchanged, so without this the
+    assistant showed a Confirm card that did nothing. Only the assigned approver (or HR,
+    for the HR tools) is told the status; anyone else gets no hint and the normal flow.
+    """
+    try:
+        from models.leave_request import nc_leave_request
+
+        request = db.get(nc_leave_request, leave_request_code)
+    except Exception:  # noqa: BLE001 - the confirm step re-checks everything
+        return None
+    if request is None or request.status == "pending":
+        return None
+    if not hr and str(request.assigned_approver_user_id) != str(member_id):
+        return None
+    when = getattr(request, "decided_at", None)
+    on = f" on {when.day} {when:%b %Y}" if when else ""
+    period = _fmt(request.start_date) + (
+        f" to {_fmt(request.end_date)}" if request.end_date and request.end_date != request.start_date else ""
+    )
+    return {
+        "error": (
+            f"This leave request ({period}) is already {request.status}{on}. A decision is made only once; "
+            "approving or rejecting it again changes nothing, so no change was prepared."
+        ),
+        "refused": True,
+        "status": request.status,
+    }

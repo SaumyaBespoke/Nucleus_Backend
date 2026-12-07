@@ -45,6 +45,54 @@ def _is_offer(sentence: str) -> bool:
 _FAKE_BUTTON = re.compile(r"\[\s*(download|view|open)\s+(the\s+)?payslip\s*\](\([^)]*\))?", re.IGNORECASE)
 
 
+_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
+_ID_HEADER = re.compile(r"\b(code|id|uuid)s?\b", re.IGNORECASE)
+_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _drop_id_columns(lines: list[str]) -> list[str]:
+    """In each Markdown table, remove columns whose header names a code or ID."""
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if _TABLE_ROW.match(lines[i]) and i + 1 < len(lines) and re.match(r"^\s*\|[\s:|-]+\|\s*$", lines[i + 1]):
+            block = [lines[i]]
+            j = i + 1
+            while j < len(lines) and _TABLE_ROW.match(lines[j]):
+                block.append(lines[j])
+                j += 1
+            header = _cells(block[0])
+            drop = {k for k, name in enumerate(header) if _ID_HEADER.search(name)}
+            if drop and len(drop) < len(header):
+                for row in block:
+                    cells = _cells(row)
+                    out.append("| " + " | ".join(c for k, c in enumerate(cells) if k not in drop) + " |")
+            else:
+                out.extend(block)
+            i = j
+            continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
+def strip_internal_ids(text: str) -> str:
+    """Users never see request codes or other internal IDs (QA: a reply showed a column of them)."""
+    if not _UUID.search(text):
+        return text
+    lines = _drop_id_columns(text.split("\n"))
+    kept = []
+    for line in lines:
+        if _UUID.search(line) and _ID_HEADER.search(_UUID.sub("", line)) and not _TABLE_ROW.match(line):
+            continue  # e.g. "- **Leave Request Code:** 7592f9ab-…"
+        kept.append(_UUID.sub("", line).rstrip())
+    return "\n".join(kept)
+
+
 def strip_fake_buttons(text: str) -> str:
     """Remove button-like payslip links the model wrote into its text."""
     cleaned = _FAKE_BUTTON.sub("", text)
@@ -57,6 +105,7 @@ def strip_closing_offer(text: str) -> str:
     if not isinstance(text, str) or not text.strip():
         return text
     text = strip_fake_buttons(text) or text
+    text = strip_internal_ids(text) or text
     paragraphs = re.split(r"\n\s*\n", text.strip())
     for _ in range(3):
         if len(paragraphs) == 0:

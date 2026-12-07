@@ -39,7 +39,7 @@ from services.leave.policy_sync_service import synchronize_master_leave_policy
 from services.leave.decision_service import list_approvals
 from services.leave.employment_service import read_own_employment
 from services.leave.identity import EmployeeNotFound, resolve_active_employee
-from services.ai.leave.precheck import precheck_leave_change
+from services.ai.leave.precheck import already_decided, precheck_leave_change
 from services.notifications import list_notifications
 from services.notifications.inbox import MODULE_LMS
 from services.ai.leave.policy_qa import (
@@ -111,6 +111,11 @@ class ProposeApprovalArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     leave_request_code: UUID
+    # Whose leave the user means. The tool refuses if the request belongs to someone else
+    # (QA 07-Dec: asked to approve Diya's leave, a card for Rohan's request was prepared).
+    employee_name: Optional[str] = Field(
+        default=None, max_length=120, description="The employee's name as the user said it. Always pass it."
+    )
     comment: Optional[str] = Field(default=None, max_length=500)
     reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -122,6 +127,9 @@ class ProposeRejectionArguments(BaseModel):
 
     leave_request_code: UUID
     reason: str = Field(min_length=1, max_length=500)
+    employee_name: Optional[str] = Field(
+        default=None, max_length=120, description="The employee's name as the user said it. Always pass it."
+    )
     comment: Optional[str] = Field(default=None, max_length=500)
 
 
@@ -551,6 +559,30 @@ def _leave_days_check(db, start_date: date, end_date: date, portion: str) -> dic
     }
 
 
+def _wrong_person(db, leave_request_code, employee_name) -> dict | None:
+    """Refuse when the named person is not the owner of this leave request."""
+    if not employee_name or not str(employee_name).strip():
+        return None
+    try:
+        from models.employeeDetails import nc_EmployeeDetails
+        from models.leave_request import nc_leave_request
+
+        request = db.get(nc_leave_request, leave_request_code)
+        owner = db.get(nc_EmployeeDetails, request.job_code) if request is not None else None
+    except Exception:  # noqa: BLE001 - the confirm step re-checks ownership of the decision
+        return None
+    if owner is None or _same_person(employee_name, owner):
+        return None
+    actual = owner.full_name or owner.first_name or "another employee"
+    return {
+        "error": (
+            f"That leave request belongs to {actual}, not {employee_name}. No change was prepared. "
+            f"Check {employee_name}'s requests and try again."
+        ),
+        "refused": True,
+    }
+
+
 def _same_person(spoken_name: str, employee) -> bool:
     """Whether the name the manager used refers to this employee (first, last or full name)."""
     spoken = " ".join(str(spoken_name or "").lower().split())
@@ -780,12 +812,19 @@ def leave_tools(current_user: dict, db) -> list:
     @tool("propose_leave_approval", args_schema=ProposeApprovalArguments)
     def propose_leave_approval(
         leave_request_code: UUID,
+        employee_name: Optional[str] = None,
         comment: Optional[str] = None,
         reason: Optional[str] = None,
     ) -> str:
         """Prepare approval of a request assigned to the signed-in member. This does not approve it."""
 
         def _propose():
+            wrong = _wrong_person(db, leave_request_code, employee_name)
+            if wrong:
+                return wrong
+            decided = already_decided(db, leave_request_code, member_id=member_id)
+            if decided:
+                return decided
             arguments = {
                 "leave_request_code": str(leave_request_code),
                 "decision": "approve",
@@ -808,11 +847,18 @@ def leave_tools(current_user: dict, db) -> list:
     def propose_leave_rejection(
         leave_request_code: UUID,
         reason: str,
+        employee_name: Optional[str] = None,
         comment: Optional[str] = None,
     ) -> str:
         """Prepare rejection of a request assigned to the signed-in member. This does not reject it."""
 
         def _propose():
+            wrong = _wrong_person(db, leave_request_code, employee_name)
+            if wrong:
+                return wrong
+            decided = already_decided(db, leave_request_code, member_id=member_id)
+            if decided:
+                return decided
             arguments = {
                 "leave_request_code": str(leave_request_code),
                 "decision": "reject",
@@ -958,12 +1004,19 @@ def leave_tools(current_user: dict, db) -> list:
         @tool("propose_hr_leave_approval", args_schema=ProposeApprovalArguments)
         def propose_hr_leave_approval(
             leave_request_code: UUID,
+            employee_name: Optional[str] = None,
             comment: Optional[str] = None,
             reason: Optional[str] = None,
         ) -> str:
             """Prepare approval of a leave request routed to HR. HR cannot approve manager-routed requests. An HR Admin may approve their own request only as a final fallback when they have no reporting manager and no other active HR Admin exists; a reason is mandatory for this exceptional self-approval. This only asks for confirmation; it does not approve the request."""
             def _propose():
                 security.require_roles(current_user, db, (security.HR_ADMIN,))
+                wrong = _wrong_person(db, leave_request_code, employee_name)
+                if wrong:
+                    return wrong
+                decided = already_decided(db, leave_request_code, hr=True)
+                if decided:
+                    return decided
                 arguments = {
                     "leave_request_code": str(leave_request_code),
                     "decision": "approve",
@@ -986,11 +1039,18 @@ def leave_tools(current_user: dict, db) -> list:
         def propose_hr_leave_rejection(
             leave_request_code: UUID,
             reason: str,
+            employee_name: Optional[str] = None,
             comment: Optional[str] = None,
         ) -> str:
             """Prepare rejection of a leave request routed to HR. HR cannot reject manager-routed requests or their own leave request. This only asks for confirmation; it does not reject the request."""
             def _propose():
                 security.require_roles(current_user, db, (security.HR_ADMIN,))
+                wrong = _wrong_person(db, leave_request_code, employee_name)
+                if wrong:
+                    return wrong
+                decided = already_decided(db, leave_request_code, hr=True)
+                if decided:
+                    return decided
                 arguments = {
                     "leave_request_code": str(leave_request_code),
                     "decision": "reject",

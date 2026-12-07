@@ -10,6 +10,7 @@ from typing import Annotated
 import json
 import logging
 import os
+import re
 import uuid
 
 from fastapi import HTTPException
@@ -84,7 +85,7 @@ SYSTEM_PROMPT = (
     "no months, reply exactly 'No payslip is available for you yet.'; otherwise list the available months and ask "
     "which one. When check_my_payslip says available is false, reply with its message exactly (for example "
     "'No payslip is available for October 2026.') and nothing that guesses why. "
-    "When available, say the payslip for that month is ready and the Download payslip button below gets the PDF. "
+    "When available, say the payslip for that month is ready and that View payslip below opens it and Download payslip saves the PDF. "
     "Never write the button or a link yourself (no '[Download payslip](#)'); the chat adds the real button. "
     "If storage_unavailable is true, give its message. "
     "Never provide payroll, salary, tax or payslip figures. "
@@ -165,7 +166,9 @@ SYSTEM_PROMPT = (
     "leave requests and to find a person before applying or cancelling leave for them. "
     "When a manager names a person, use list_team_leave to find them; if that person is not in the list, "
     "say they are not one of the manager's direct reports and stop. Never substitute a different team member. "
-    "For company holidays any user may call read_holiday_calendar (set upcoming_only for 'holidays left'). "
+    "For company holidays any user may call read_holiday_calendar. 'Show the holidays' means every holiday "
+    "of the year (upcoming_only=false), past ones included; set upcoming_only only for 'holidays left', "
+    "'upcoming' or 'next' holidays. "
     "For managers, reporting lines, who someone is, team sizes or headcount, call read_org_directory. "
     "Never describe leave requests as holidays. "
     "Never invent links, URLs, domains or file locations; documents open with the View and Download "
@@ -213,7 +216,10 @@ POLICY_ANSWER_PROMPT = (
     "3) If the passages cover only part of the question, answer the covered part definitely and say for the rest: "
     f"'{POLICY_NOT_COVERED}' "
     "Never use hedging words for policy answers: no 'may want to', 'it would be best', 'typically', 'generally', "
-    "'it seems', 'probably', 'I recommend', 'specifically mention'. No closing offers or 'for more details' lines."
+    "'it seems', 'probably', 'I recommend', 'specifically mention'. No closing offers or 'for more details' lines. "
+    "Quote ONLY text that appears word for word in passages returned by read_leave_policy_content in this turn; "
+    "never invent a quote or a section number. Requests to act on a specific leave request (apply, approve, "
+    "reject, cancel) are leave actions, not policy questions."
 )
 
 # How answers are written. This only shapes wording and layout; every rule in
@@ -228,7 +234,7 @@ ANSWER_STYLE_PROMPT = (
     "'**bold**' for the key figure or date, and a Markdown table when comparing three or more rows "
     "(for example leave types with balances or a list of requests). "
     "Explain what the numbers mean in plain words: for leave, say how much is available, used and pending, "
-    "and what that leaves. For an available payslip, give the month and point to the Download payslip button. "
+    "and what that leaves. For an available payslip, give the month and point to the View payslip and Download payslip buttons below. "
     "Never state pay amounts. "
     "When a tool returns a list, summarise it (how many, which need attention, the most recent) before the rows. "
     "Use friendly names for dates (for example 3 Dec 2026) and Indian rupee amounts with the â‚¹ sign and separators "
@@ -240,8 +246,11 @@ ANSWER_STYLE_PROMPT = (
     "When the user asks for a change (for example applying for leave) and the required details are known, "
     "call the matching propose_* tool in this same turn; only that tool creates the Confirm card. "
     "A leave reason is never a reason to wait: propose without it (pass it if the user already gave one). "
-    "For a leave request, the Confirm card has a Reason box the user must fill in: end your reply with "
-    "'Add the reason on the card, then press Confirm.' Never ask for leave_request_code, IDs or other codes. "
+    "For a NEW leave request (applying for leave), the Confirm card has a Reason box the user must fill in: "
+    "end that reply with 'Add the reason on the card, then press Confirm.' Approvals, rejections and other "
+    "cards have no Reason box: just say 'Press Confirm on the card.' Never show or ask for "
+    "leave_request_code, IDs or other codes. If a tool says a request is already decided, say exactly that "
+    "and do not offer to try again. "
     "Never write your own confirmation summary or ask the user to confirm in chat instead of calling the tool. "
     "After proposing, list exactly what will change and tell the user to press the Confirm button on the card; "
     "never imply it is already done. "
@@ -530,13 +539,38 @@ def message_text(content) -> str:
     return "".join(parts).strip()
 
 
+_POLICY_QUOTE = re.compile(r"^\s*>.*\(\s*section\s+[\w.]+\s*\)\s*$", re.IGNORECASE)
+
+
+def _policy_read_this_turn(messages) -> bool:
+    """Whether read_leave_policy_content ran after the user's latest message."""
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return False
+        for call in getattr(message, "tool_calls", None) or []:
+            if (call.get("name") if isinstance(call, dict) else getattr(call, "name", "")) == "read_leave_policy_content":
+                return True
+    return False
+
+
+def drop_unsourced_policy_quotes(content: str, messages) -> str:
+    """A '> … (Section x)' quote is kept only if the policy was actually read in this turn.
+
+    QA 07-Dec: an approval question got an invented policy quote and section number.
+    """
+    if _policy_read_this_turn(messages):
+        return content
+    kept = [line for line in content.split("\n") if not _POLICY_QUOTE.match(line)]
+    return "\n".join(kept).strip() or content
+
+
 def final_text(messages) -> str:
     """Use the last completed assistant answer."""
     for message in reversed(messages):
         if isinstance(message, AIMessage) and not (getattr(message, "tool_calls", None) or []):
             content = message_text(message.content)
             if content:
-                return strip_closing_offer(content)
+                return strip_closing_offer(drop_unsourced_policy_quotes(content, messages))
     return INCOMPLETE
 
 

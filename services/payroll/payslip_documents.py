@@ -30,6 +30,28 @@ def stored_ref_from_payslip(payslip) -> StoredPayslipDocument | None:
     return None
 
 
+DRIVE_VIEW_URL = "https://drive.google.com/file/d/{file_id}/view"
+
+
+def payslip_view_url(payslip) -> str | None:
+    """A direct link that opens this payslip's PDF in Google Drive or S3, or None.
+
+    S3: a short-lived pre-signed URL. Drive: the file's Drive viewer link (the
+    employee needs Drive access to that file). Call only after the owner check.
+    """
+    ref = stored_ref_from_payslip(payslip)
+    if ref is None:
+        return None
+    if ref.provider == PROVIDER_GOOGLE_DRIVE:
+        return DRIVE_VIEW_URL.format(file_id=ref.drive_file_id)
+    try:
+        from services.payroll.storage.s3 import S3PayslipDocumentStore
+
+        return S3PayslipDocumentStore().view_url(ref, filename=f"payslip-{payslip.pay_period}.pdf")
+    except PayslipDocumentStorageError:
+        return None
+
+
 def payslip_has_document(payslip) -> bool:
     """Report whether the row carries a valid cloud locator."""
     return stored_ref_from_payslip(payslip) is not None

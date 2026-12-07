@@ -215,6 +215,7 @@ def nucleus_chat(
                 payslip_code=payslip_grant.payslip_code,
                 pay_period=payslip_grant.pay_period,
                 has_document=payslip_grant.has_document,
+                view_url=payslip_grant.view_url,
             )
         updates = take_context_updates()
         if updates:

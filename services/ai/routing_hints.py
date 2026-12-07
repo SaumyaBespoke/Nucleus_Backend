@@ -181,7 +181,39 @@ PAYSLIP_HINT = (
     "for it (YYYY-MM); if not, call list_my_payslips first. If nothing is available, say so plainly."
 )
 PAYSLIP_LATEST_HINT = "Routing: call check_my_payslip with pay_period=latest."
-CALENDAR_QUESTION = re.compile(r"\b(calendar|holiday\s*list|holidays)\b", re.IGNORECASE)
+# QA 07-Dec: "Can I approve Diya's already approved leave?" was answered as a policy question
+# with an invented policy quote. Deciding a request is a leave action, not a policy question.
+LEAVE_DECISION_QUESTION = re.compile(
+    r"\b(approve|approving|approval|reject|rejecting|decline)\b.*\b(leave|request)s?\b"
+    r"|\b(leave|request)s?\b.*\b(approve|reject|decline)\b",
+    re.IGNORECASE,
+)
+LEAVE_DECISION_HINT = (
+    "Routing: this is about deciding a leave request assigned to the user, NOT a policy question: do not "
+    "call policy tools and never quote the policy. Find the request of THE PERSON THE USER NAMED: call "
+    "list_leave_approvals (pending by default); if that person has no matching pending request, call it again "
+    "with status='approved' and then status='rejected'. Never act on a different person's request. If the "
+    "request is not pending, say plainly that it is already <status> and that deciding it again changes nothing "
+    "(no card). If it is pending, call propose_leave_approval or propose_leave_rejection (HR-routed requests: "
+    "the HR versions) and ALWAYS pass employee_name as the user said it. If that person has no request assigned "
+    "to the user, say so."
+)
+CALENDAR_QUESTION = re.compile(r"\bcalendar\b", re.IGNORECASE)
+HOLIDAY_QUESTION = re.compile(r"\bholidays?\b|\bholiday\s*list\b", re.IGNORECASE)
+UPCOMING_WORDS = re.compile(r"\b(upcoming|next|left|remaining|coming|rest\s+of|after\s+today|still)\b", re.IGNORECASE)
+HOLIDAY_ACTION_WORDS = re.compile(r"\b(apply|cancel|add|correct|change|move|delete|remove)\b|\bleave\s+on\b", re.IGNORECASE)
+# "Show the holidays": every company holiday of the year, not only the ones still to come (QA 07-Dec).
+ALL_HOLIDAYS_HINT = (
+    "Routing: this asks for the company holidays. Call read_holiday_calendar with upcoming_only=false "
+    "(the whole year; use the year the user names, otherwise this year) and list EVERY holiday it returns "
+    "in ONE Markdown table: Date (like 25 Dec 2026), Day, Holiday, Status (copy each holiday's status from "
+    "the tool exactly). Do not drop past holidays and do not add leave requests."
+)
+UPCOMING_HOLIDAYS_HINT = (
+    "Routing: this asks for the holidays still to come. Call read_holiday_calendar with upcoming_only=true "
+    "and list them in ONE Markdown table: Date (like 25 Dec 2026), Day, Holiday. If none are left this year, "
+    "say so plainly."
+)
 CALENDAR_HINT = (
     "Routing: this asks for the company calendar, which is in scope. Call read_holiday_calendar and answer "
     "with ONE Markdown table of the upcoming company holidays (Date, Day, Holiday; dates like 25 Dec 2026) "
@@ -220,8 +252,12 @@ def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | Non
 
     if wants_photo_upload(text):
         return PHOTO_HINT
+    if LEAVE_DECISION_QUESTION.search(text):
+        return LEAVE_DECISION_HINT
     if PAYSLIP_OPEN_QUESTION.search(text) and OWN_PAYSLIP.search(text) and not about_another_person(text):
         return PAYSLIP_LATEST_HINT if PAYSLIP_LATEST.search(text) else PAYSLIP_HINT
+    if HOLIDAY_QUESTION.search(text) and not HOLIDAY_ACTION_WORDS.search(text):
+        return UPCOMING_HOLIDAYS_HINT if UPCOMING_WORDS.search(text) else ALL_HOLIDAYS_HINT
     if CALENDAR_QUESTION.search(text) and not re.search(r"\b(apply|cancel|add|correct|change)\b", text, re.IGNORECASE):
         # QA tracker #19: "show me the calendar" listed month names or was refused.
         return CALENDAR_HINT

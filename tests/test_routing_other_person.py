@@ -15,7 +15,6 @@ from services.ai.routing_hints import (
     "change Diya's phone to 9876543210",
     "change Diya’s phone",
     "update the address for Rohan",
-    "show the blood group of Diya Patel",
 ])
 def test_requests_about_someone_else_get_the_hr_route(message):
     assert about_another_person(message)
@@ -72,3 +71,10 @@ def test_own_balance_is_not_routed_to_the_team():
     from services.ai.routing_hints import TEAM_BALANCE_HINT
 
     assert self_service_routing_hint("what is my leave balance") != TEAM_BALANCE_HINT
+
+
+def test_reading_a_colleagues_basic_details_goes_to_the_colleague_lookup():
+    # QA #9: everyone may read a colleague's blood group, phone, email and emergency number.
+    from services.ai.routing_hints import COLLEAGUE_HINT
+
+    assert self_service_routing_hint("show the blood group of Diya Patel", hr_editor=False) == COLLEAGUE_HINT

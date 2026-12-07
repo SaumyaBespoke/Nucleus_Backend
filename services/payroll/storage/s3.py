@@ -37,6 +37,41 @@ class S3PayslipDocumentStore:
         except BotoCoreError as exc:
             raise PayslipDocumentStorageError("Payslip PDF storage is temporarily unavailable") from exc
 
+    def view_url(self, stored: StoredPayslipDocument, *, filename: str) -> str:
+        """A short-lived pre-signed link that opens the PDF in the browser.
+
+        Signed locally (no network call); valid for PAYSLIP_VIEW_URL_SECONDS
+        (default 900). Only ever issued after the owner check.
+        """
+        bucket = os.getenv("PAYSLIP_S3_BUCKET", "").strip()
+        if not bucket:
+            raise PayslipDocumentStorageConfigError("PAYSLIP_S3_BUCKET is required")
+        if not stored.s3_object_key:
+            raise PayslipDocumentStorageError("Payslip PDF is unavailable")
+        try:
+            import boto3
+            from botocore.exceptions import BotoCoreError, ClientError
+        except ImportError as exc:
+            raise PayslipDocumentStorageConfigError("S3 client is unavailable") from exc
+        try:
+            seconds = max(60, min(3600, int(os.getenv("PAYSLIP_VIEW_URL_SECONDS", "900"))))
+        except ValueError:
+            seconds = 900
+        try:
+            client = boto3.client("s3", region_name=os.getenv("PAYSLIP_S3_REGION") or None)
+            return client.generate_presigned_url(
+                "get_object",
+                Params={
+                    "Bucket": bucket,
+                    "Key": stored.s3_object_key,
+                    "ResponseContentType": "application/pdf",
+                    "ResponseContentDisposition": f'inline; filename="{filename}"',
+                },
+                ExpiresIn=seconds,
+            )
+        except (BotoCoreError, ClientError) as exc:
+            raise PayslipDocumentStorageError("Payslip PDF storage is temporarily unavailable") from exc
+
     def exists(self, stored: StoredPayslipDocument) -> bool:
         return self._request(stored, "head_object") is not None
 

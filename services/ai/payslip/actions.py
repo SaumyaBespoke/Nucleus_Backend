@@ -21,6 +21,7 @@ class PayslipAction:
     payslip_code: UUID
     pay_period: Optional[str]
     has_document: bool
+    view_url: Optional[str] = None
 
 
 def clear_payslip_action() -> None:

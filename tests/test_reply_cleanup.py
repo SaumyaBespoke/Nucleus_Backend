@@ -43,3 +43,20 @@ def test_never_empties_a_reply():
 def test_final_text_applies_the_cleanup():
     reply = AIMessage(content="You have 2 payslips. Let me know if you need anything else!")
     assert final_text([reply]) == "You have 2 payslips."
+
+
+def test_internal_ids_are_removed_from_replies():
+    from services.ai.reply_cleanup import strip_closing_offer
+
+    reply = (
+        "No, it is already approved.\n\n"
+        "| Leave Request Code | Start Date | Status |\n"
+        "|---|---|---|\n"
+        "| 7592f9ab-7451-471b-b371-7b68f869f426 | 9 Dec 2026 | Approved |\n\n"
+        "- **Leave Request Code:** 1d308363-7bb6-4545-aa0d-be47351d94b0\n"
+        "- **Status:** Approved"
+    )
+    cleaned = strip_closing_offer(reply)
+    assert "7592f9ab" not in cleaned and "1d308363" not in cleaned and "Code" not in cleaned
+    assert "| Start Date | Status |" in cleaned and "| 9 Dec 2026 | Approved |" in cleaned
+    assert "- **Status:** Approved" in cleaned

@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session, load_only
 
 from models.payroll.payslips import nc_payslip
-from services.payroll.payslip_documents import payslip_has_document
+from services.payroll.payslip_documents import payslip_has_document, payslip_view_url
 from services.payroll.payslip_versions import latest_payslip_version_filter
 from services.payroll.storage.types import PROVIDER_GOOGLE_DRIVE, PROVIDER_S3
 
@@ -76,6 +76,7 @@ def list_own_published_payslips(
                 "payslip_code": str(row.payslip_code),
                 "pay_period": row.pay_period,
                 "has_document": payslip_has_document(row),
+                "view_url": payslip_view_url(row),
             }
             for row in payslips
         ],

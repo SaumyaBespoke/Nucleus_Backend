@@ -75,3 +75,64 @@ def test_closing_offers_and_for_more_details_lines_are_removed():
     ) == "Please shorten your reason."
     fixed = "This is not covered in the HR policy document. Please contact HR Admin for this."
     assert strip_closing_offer(fixed) == fixed
+
+
+def test_a_second_decision_is_refused_for_the_approver_only():
+    import uuid
+    from datetime import date, datetime, timezone
+    from types import SimpleNamespace
+
+    from services.ai.leave.precheck import already_decided
+
+    approver = uuid.uuid4()
+    request = SimpleNamespace(
+        status="approved",
+        assigned_approver_user_id=approver,
+        decided_at=datetime(2026, 12, 2, tzinfo=timezone.utc),
+        start_date=date(2026, 12, 9),
+        end_date=date(2026, 12, 9),
+    )
+    db = SimpleNamespace(get=lambda _model, _code: request)
+    refused = already_decided(db, uuid.uuid4(), member_id=approver)
+    assert refused["refused"] is True and "already approved on 2 Dec 2026" in refused["error"]
+    assert already_decided(db, uuid.uuid4(), member_id=uuid.uuid4()) is None  # someone else: no hint
+    assert already_decided(db, uuid.uuid4(), hr=True)["status"] == "approved"
+    request.status = "pending"
+    assert already_decided(db, uuid.uuid4(), member_id=approver) is None
+
+
+def test_invented_policy_quotes_are_removed_unless_the_policy_was_read():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from services.ai.graph import drop_unsourced_policy_quotes
+    from services.ai.routing_hints import LEAVE_DECISION_HINT, self_service_routing_hint
+
+    reply = 'No.\n\n> "A manager cannot approve a leave request that has already been approved." (Section 4.3)'
+    no_read = [HumanMessage(content="Can I approve Diya's already approved leave?"), AIMessage(content=reply)]
+    assert "(Section 4.3)" not in drop_unsourced_policy_quotes(reply, no_read)
+    read = [
+        HumanMessage(content="Can I carry forward leave?"),
+        AIMessage(content="", tool_calls=[{"name": "read_leave_policy_content", "args": {}, "id": "1"}]),
+        AIMessage(content=reply),
+    ]
+    assert "(Section 4.3)" in drop_unsourced_policy_quotes(reply, read)
+    assert self_service_routing_hint("Can I approve Diya's already approved leave?") == LEAVE_DECISION_HINT
+
+
+def test_a_decision_on_someone_elses_request_is_refused():
+    import uuid
+    from types import SimpleNamespace
+
+    from services.ai.leave.tools import _wrong_person
+
+    owner = SimpleNamespace(full_name="Rohan Das", first_name="Rohan", last_name="Das")
+    request = SimpleNamespace(job_code=uuid.uuid4())
+
+    def get(model, key):
+        return request if model.__name__ == "nc_leave_request" else owner
+
+    db = SimpleNamespace(get=get)
+    refused = _wrong_person(db, uuid.uuid4(), "Diya Patel")
+    assert refused["refused"] is True and "belongs to Rohan Das, not Diya Patel" in refused["error"]
+    assert _wrong_person(db, uuid.uuid4(), "Rohan") is None
+    assert _wrong_person(db, uuid.uuid4(), None) is None

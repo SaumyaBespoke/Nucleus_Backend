@@ -10,7 +10,7 @@ from pydantic import StringConstraints
 import security
 from services.ai.payslip.actions import PayslipAction, record_payslip_action
 from services.payroll.own_payslips import list_own_published_payslips, resolve_own_published_payslip
-from services.payroll.payslip_documents import stored_ref_from_payslip
+from services.payroll.payslip_documents import payslip_view_url, stored_ref_from_payslip
 from services.payroll.storage import PayslipDocumentStorageError, get_payslip_document_store
 
 
@@ -69,7 +69,9 @@ def payslip_tools(current_user: dict, db) -> list:
                 "message": "The payslip file could not be reached right now. Please try again in a few minutes.",
             }
         if available:
-            record_payslip_action(PayslipAction("download_payslip", row.payslip_code, row.pay_period, True))
+            record_payslip_action(
+                PayslipAction("download_payslip", row.payslip_code, row.pay_period, True, payslip_view_url(row))
+            )
             return {"pay_period": row.pay_period, "month": month_name(row.pay_period), "available": True}
         return {"pay_period": row.pay_period, "available": False, "message": not_available(row.pay_period)}
 

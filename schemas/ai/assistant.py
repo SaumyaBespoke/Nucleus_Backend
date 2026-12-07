@@ -210,6 +210,8 @@ class PayslipActionResponse(BaseModel):
     payslip_code: UUID
     pay_period: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     has_document: bool = False
+    # Direct link to the PDF in Drive or S3 for the View payslip link.
+    view_url: Optional[str] = None
 
 
 class HrLeaveRequestItem(BaseModel):
