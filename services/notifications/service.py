@@ -75,7 +75,7 @@ def list_notifications(
     offset = max(0, int(offset))
     limit = min(100, max(1, int(limit)))
 
-    filters = [nc_notification.recipient_user_id == user_id]
+    filters = [nc_notification.recipient_user_id == user_id, nc_notification.cleared_at.is_(None)]
     if module:
         filters.append(nc_notification.module == module.strip())
     if unread_only:
@@ -90,6 +90,7 @@ def list_notifications(
         .where(
             nc_notification.recipient_user_id == user_id,
             nc_notification.read_at.is_(None),
+            nc_notification.cleared_at.is_(None),
         )
     ) or 0
     rows = session.scalars(
@@ -119,6 +120,7 @@ def unread_notification_count(session: Session, *, user_id: uuid.UUID) -> int:
         .where(
             nc_notification.recipient_user_id == user_id,
             nc_notification.read_at.is_(None),
+            nc_notification.cleared_at.is_(None),
         )
     )
     return int(count or 0)
@@ -160,8 +162,53 @@ def mark_all_notifications_read(session: Session, *, user_id: uuid.UUID) -> int:
         .where(
             nc_notification.recipient_user_id == user_id,
             nc_notification.read_at.is_(None),
+            nc_notification.cleared_at.is_(None),
         )
         .values(read_at=datetime.now(timezone.utc))
+    )
+    return int(result.rowcount or 0)
+
+
+def clear_notification(session: Session, *, user_id: uuid.UUID, notification_id: uuid.UUID) -> int:
+    """Clear one notification from this login's inbox. Returns 1 when cleared, 0 if already cleared."""
+
+    user_id = _uuid(user_id, "user_id")
+    notification_id = _uuid(notification_id, "notification_id")
+    owned = session.scalar(
+        select(func.count())
+        .select_from(nc_notification)
+        .where(
+            nc_notification.notification_id == notification_id,
+            nc_notification.recipient_user_id == user_id,
+        )
+    )
+    if not owned:
+        raise NotificationNotFound("notification does not exist")
+    now = datetime.now(timezone.utc)
+    result = session.connection().execute(
+        update(nc_notification)
+        .where(
+            nc_notification.notification_id == notification_id,
+            nc_notification.recipient_user_id == user_id,
+            nc_notification.cleared_at.is_(None),
+        )
+        .values(cleared_at=now, read_at=func.coalesce(nc_notification.read_at, now))
+    )
+    return int(result.rowcount or 0)
+
+
+def clear_all_notifications(session: Session, *, user_id: uuid.UUID, module: str | None = None) -> int:
+    """Clear every notification in this login's inbox (optionally one module). Returns the count."""
+
+    user_id = _uuid(user_id, "user_id")
+    filters = [nc_notification.recipient_user_id == user_id, nc_notification.cleared_at.is_(None)]
+    if module:
+        filters.append(nc_notification.module == module.strip())
+    now = datetime.now(timezone.utc)
+    result = session.connection().execute(
+        update(nc_notification)
+        .where(*filters)
+        .values(cleared_at=now, read_at=func.coalesce(nc_notification.read_at, now))
     )
     return int(result.rowcount or 0)
 

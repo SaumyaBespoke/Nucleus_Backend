@@ -42,3 +42,8 @@ class NotificationUnreadCountResponse(BaseModel):
 class MarkAllReadResponse(BaseModel):
     status: str = "success"
     updated_count: int = Field(ge=0)
+
+
+class ClearNotificationsResponse(BaseModel):
+    status: str = "success"
+    cleared_count: int = Field(ge=0)

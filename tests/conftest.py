@@ -147,6 +147,15 @@ def _ensure_employee_employment_columns(connection) -> None:
             """
         )
     )
+    # 20261207_28: recipients can clear notifications (skipped when the table is absent).
+    connection.execute(
+        text(
+            "DO $$ BEGIN "
+            "IF to_regclass('leave_ledger_it.nc_notification') IS NOT NULL THEN "
+            "ALTER TABLE leave_ledger_it.nc_notification ADD COLUMN IF NOT EXISTS cleared_at TIMESTAMPTZ; "
+            "END IF; END $$"
+        )
+    )
     connection.execute(
         text(
             "CREATE INDEX IF NOT EXISTS "

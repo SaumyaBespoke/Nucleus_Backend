@@ -9,12 +9,15 @@ import security
 from database import get_db
 from endpoints.leave_http import actor_id, invoke
 from schemas.notifications import (
+    ClearNotificationsResponse,
     MarkAllReadResponse,
     NotificationListResponse,
     NotificationResponse,
     NotificationUnreadCountResponse,
 )
 from services.notifications import (
+    clear_all_notifications,
+    clear_notification,
     list_notifications,
     mark_all_notifications_read,
     mark_notification_read,
@@ -94,3 +97,29 @@ def read_all_notifications(
     member_id = actor_id(current_user)
     updated = invoke(db, lambda: mark_all_notifications_read(db, user_id=member_id))
     return MarkAllReadResponse(updated_count=updated)
+
+
+@router.post("/notifications/clear-all", response_model=ClearNotificationsResponse)
+def clear_all(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+    module: str | None = Query(default=None, pattern=r"^(lms|payroll|employee_details)$"),
+):
+    """Clear every notification from the signed-in user's own inbox (optionally one module)."""
+    member_id = actor_id(current_user)
+    cleared = invoke(db, lambda: clear_all_notifications(db, user_id=member_id, module=module))
+    return ClearNotificationsResponse(cleared_count=cleared)
+
+
+@router.post("/notifications/{notification_id}/clear", response_model=ClearNotificationsResponse)
+def clear_one(
+    notification_id: uuid.UUID,
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Clear one notification from the signed-in user's own inbox."""
+    member_id = actor_id(current_user)
+    cleared = invoke(
+        db, lambda: clear_notification(db, user_id=member_id, notification_id=notification_id)
+    )
+    return ClearNotificationsResponse(cleared_count=cleared)

@@ -23,6 +23,8 @@ from services.notifications.service import (
     NotificationNotFound,
     NotificationPage,
     NotificationRecord,
+    clear_all_notifications,
+    clear_notification,
     list_notifications,
     mark_all_notifications_read,
     mark_notification_read,

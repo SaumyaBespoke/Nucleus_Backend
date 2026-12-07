@@ -459,6 +459,54 @@ def test_notifications_belong_to_the_authenticated_recipient(client, db):
     assert hidden.status_code == 404
 
 
+def test_recipient_can_clear_own_notifications_only(client, db):
+    owner = _user(db)
+    other = _user(db)
+    outbox = nc_leave_outbox(
+        event_type="leave_approved",
+        idempotency_key=f"notice-{next(_CODES)}",
+        payload={"source": "api"},
+        status="processed",
+    )
+    db.add(outbox)
+    db.flush()
+    rows = [
+        nc_notification(
+            recipient_user_id=owner.user_id,
+            notification_type="leave_approved",
+            title=f"Approved {i}",
+            body="Your leave was approved",
+        )
+        for i in range(3)
+    ]
+    theirs = nc_notification(
+        outbox_id=outbox.outbox_id,
+        recipient_user_id=other.user_id,
+        notification_type="leave_approved",
+        title="Approved",
+        body="Someone else's leave was approved",
+    )
+    db.add_all((*rows, theirs))
+    db.flush()
+    auth = _auth(owner.user_id)
+
+    one = client.post(f"/api/1.0/notifications/{rows[0].notification_id}/clear", headers=auth)
+    assert one.status_code == 200 and one.json()["cleared_count"] == 1
+    listed = client.get("/api/1.0/notifications", headers=auth).json()
+    assert str(rows[0].notification_id) not in {n["notification_id"] for n in listed["notifications"]}
+    assert listed["total"] == 2 and listed["unread_count"] == 2
+
+    assert client.post(f"/api/1.0/notifications/{theirs.notification_id}/clear", headers=auth).status_code == 404
+
+    everything = client.post("/api/1.0/notifications/clear-all", headers=auth)
+    assert everything.status_code == 200 and everything.json()["cleared_count"] == 2
+    empty = client.get("/api/1.0/notifications", headers=auth).json()
+    assert empty["notifications"] == [] and empty["unread_count"] == 0
+    assert client.get("/api/1.0/notifications/unread-count", headers=auth).json()["unread_count"] == 0
+    # The other recipient's inbox is untouched.
+    assert client.get("/api/1.0/notifications", headers=_auth(other.user_id)).json()["total"] == 1
+
+
 def test_invalid_request_fields_are_rejected_at_the_boundary(client, db):
     employee, _manager = _employee(db)
     response = client.post(

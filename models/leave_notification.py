@@ -178,6 +178,9 @@ class nc_notification(Base):
         "leave_cancellation_id", "nc_leave_cancellation.leave_cancellation_id"
     )
     read_at = Column(DateTime(timezone=True))
+    # Set when the recipient clears it from their inbox. The row is kept (history
+    # and de-duplication keys stay intact) but no longer listed or counted.
+    cleared_at = Column(DateTime(timezone=True))
     created_at = _created_at()
 
     outbox = relationship("nc_leave_outbox", back_populates="notifications")
