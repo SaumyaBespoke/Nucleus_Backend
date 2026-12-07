@@ -6,6 +6,10 @@
   page, which every role sees: name, role, work email, manager, team size
   and whether someone is on approved leave today. No salary, contact or
   identity details.
+* ``read_colleague_details``: for any colleague, exactly the five read-only
+  details everyone may see (QA #9): name, work email, phone, blood group and
+  emergency contact number. Nothing else (no address, birth date, family,
+  salary, leave, bank or ID data).
 """
 
 from __future__ import annotations
@@ -33,6 +37,31 @@ class HolidayArguments(BaseModel):
 
 class EmptyArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class ColleagueArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=2, max_length=100, description="The colleague's name as the user said it (first, last or full name).")
+
+
+COLLEAGUE_FIELDS = ("name", "email", "phone", "blood_group", "emergency_contact_number")
+
+
+def match_colleagues(people: list[dict], spoken: str, limit: int = 5) -> list[dict]:
+    """People whose name matches what the user said (full name, or every word of it), best first."""
+    words = [w for w in " ".join(str(spoken or "").lower().replace("'s", " ").split()).split() if len(w) > 1]
+    if not words:
+        return []
+    exact, partial = [], []
+    for person in people:
+        name = " ".join(str(person.get("name") or "").lower().split())
+        parts = set(name.split())
+        if name == " ".join(words):
+            exact.append(person)
+        elif all(w in parts or any(p.startswith(w) for p in parts) for w in words):
+            partial.append(person)
+    return (exact + partial)[:limit]
 
 
 def _flatten(nodes, manager=None):
@@ -107,4 +136,28 @@ def org_tools(current_user: dict, db) -> list:
 
         return tool_result(db, _read, ORG_UNAVAILABLE)
 
-    return [read_holiday_calendar, read_org_directory]
+    @tool("read_colleague_details", args_schema=ColleagueArguments)
+    def read_colleague_details(name: str) -> str:
+        """Look up a colleague's basic details: name, work email, phone, blood group and emergency
+        contact number. Read-only, available to every employee for any colleague. Use it for
+        questions like 'what is Diya's phone number', 'Rohan's blood group', 'contact details of X'.
+        No other personal data about colleagues is available."""
+
+        def _read():
+            viewer = security.get_request_user(current_user, db)
+            chart = org_chart(db, viewer)
+            people = [node for node, _manager in _flatten(chart["roots"])]
+            matches = match_colleagues(people, name)
+            if not matches:
+                return {"found": False, "searched_for": name}
+            return {
+                "found": True,
+                "colleagues": [
+                    {field: (node.get(field) or "Not added") for field in COLLEAGUE_FIELDS} for node in matches
+                ],
+                "note": "Only these five details are available about colleagues; they are read-only.",
+            }
+
+        return tool_result(db, _read, ORG_UNAVAILABLE)
+
+    return [read_holiday_calendar, read_org_directory, read_colleague_details]

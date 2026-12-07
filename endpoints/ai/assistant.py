@@ -70,7 +70,7 @@ from services.ai.employee.name_change_actions import (
     take_name_change_requests,
 )
 from services.ai.payslip.actions import clear_payslip_action, take_payslip_action
-from services.ai.employee.photo_action import clear_photo_action, take_photo_action
+from services.ai.employee.photo_action import clear_photo_action, take_photo_action, wants_photo_upload
 
 
 router = APIRouter()
@@ -270,7 +270,7 @@ def nucleus_chat(
             manager_leave_approvals=manager_leave_approvals,
             team_members=team_members,
             team_leave_balances=team_leave_balances,
-            profile_photo_upload=take_photo_action(),
+            profile_photo_upload=take_photo_action() or wants_photo_upload(body.message),
         )
     finally:
         clear_confirmation_context()

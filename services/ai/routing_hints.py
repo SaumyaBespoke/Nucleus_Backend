@@ -194,12 +194,35 @@ CALENDAR_HINT = (
 )
 
 
+PHOTO_HINT = (
+    "Routing: the user wants to add or change their own profile photo. Call offer_profile_photo_upload now "
+    "and tell them to press the Upload photo button below (JPG, PNG or WEBP)."
+)
+
+
+# QA #9: every employee may read a colleague's name, email, phone, blood group and
+# emergency contact number (read-only). Lookups go to read_colleague_details.
+COLLEAGUE_DETAIL_WORDS = re.compile(
+    r"\b(phone|mobile|number|contact|blood|email|e-mail|emergency|details|reach)", re.IGNORECASE
+)
+CHANGE_WORDS = re.compile(r"\b(change|update|edit|set|correct|fix|add|remove|delete|replace)", re.IGNORECASE)
+COLLEAGUE_HINT = (
+    "Routing: this asks for a colleague's basic details. Call read_colleague_details with the name "
+    "the user gave and share only name, email, phone, blood group and emergency contact number "
+    "(read-only). Do not refuse these five details, and never share anything else about a colleague."
+)
+
+
 def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | None:
     """Return a routing reminder for employee self-service requests, if any."""
 
     text = (message or "").strip()
     if not text:
         return None
+    from services.ai.employee.photo_action import wants_photo_upload
+
+    if wants_photo_upload(text):
+        return PHOTO_HINT
     if PAYSLIP_OPEN_QUESTION.search(text) and OWN_PAYSLIP.search(text) and not about_another_person(text):
         return PAYSLIP_LATEST_HINT if PAYSLIP_LATEST.search(text) else PAYSLIP_HINT
     if CALENDAR_QUESTION.search(text) and not re.search(r"\b(apply|cancel|add|correct|change)\b", text, re.IGNORECASE):
@@ -212,6 +235,12 @@ def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | Non
         # QA #20 (live): a repeated "who works under me" was answered from earlier messages
         # and dropped a team member. Always fetch the team fresh.
         return TEAM_HINT
+    if (
+        about_another_person(text)
+        and COLLEAGUE_DETAIL_WORDS.search(text)
+        and not CHANGE_WORDS.search(text)
+    ):
+        return COLLEAGUE_HINT
     if about_another_person(text) and any(pattern.search(text) for pattern, _ in _HINT_RULES):
         # QA #23 (live): "change her blood group" was routed to the own-profile tool.
         return OTHER_PERSON_HINT if hr_editor else OTHER_PERSON_NOT_ALLOWED_HINT

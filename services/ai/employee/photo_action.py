@@ -9,8 +9,26 @@ copied context), like the team and payslip actions.
 
 from __future__ import annotations
 
+import re
 from contextvars import ContextVar
 from typing import Optional
+
+# "change / update / upload / add my profile photo (picture, pic, avatar)".
+# The model sometimes answered from the tool description without calling it, so
+# the button never appeared; the endpoint also checks the message itself.
+_PHOTO_REQUEST = re.compile(
+    r"\b(change|update|upload|add|set|replace|new|put)s?\b.*\b(photo|picture|pic|avatar|dp|display\s*picture)s?\b"
+    r"|\b(photo|picture|pic|avatar)s?\b.*\b(change|update|upload|replace)\b",
+    re.IGNORECASE,
+)
+
+
+def wants_photo_upload(message: str) -> bool:
+    """Whether the user asks to add or change their own profile photo."""
+    text = message or ""
+    return bool(_PHOTO_REQUEST.search(text)) and not re.search(
+        r"\b(his|her|their)\b|'s\s+(photo|picture|pic)", text, re.IGNORECASE
+    )
 
 _box: ContextVar[Optional[dict]] = ContextVar("profile_photo_action", default=None)
 
