@@ -41,10 +41,22 @@ def _is_offer(sentence: str) -> bool:
     return bool(text) and len(text) <= _MAX_OFFER_LENGTH and bool(_OFFER.match(text))
 
 
+# The chat draws the real payslip buttons; a "[Download payslip](#)" the model writes is a dead link.
+_FAKE_BUTTON = re.compile(r"\[\s*(download|view|open)\s+(the\s+)?payslip\s*\](\([^)]*\))?", re.IGNORECASE)
+
+
+def strip_fake_buttons(text: str) -> str:
+    """Remove button-like payslip links the model wrote into its text."""
+    cleaned = _FAKE_BUTTON.sub("", text)
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
 def strip_closing_offer(text: str) -> str:
     """Remove trailing 'let me know / feel free to ask' sentences and paragraphs."""
     if not isinstance(text, str) or not text.strip():
         return text
+    text = strip_fake_buttons(text) or text
     paragraphs = re.split(r"\n\s*\n", text.strip())
     for _ in range(3):
         if len(paragraphs) == 0:

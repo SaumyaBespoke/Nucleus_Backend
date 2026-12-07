@@ -127,14 +127,22 @@ def test_owner_can_list_view_and_download_with_no_admin_bypass(db, client, monke
         stubber.assert_no_pending_responses()
 
     clear_payslip_action()
-    tool = payslip_tools({"member_id": owner.user_id}, db)[0]
+    tool = next(t for t in payslip_tools({"member_id": owner.user_id}, db) if t.name == "check_my_payslip")
     with Stubber(aws) as stubber:
         if provider == "s3":
             stubber.add_response("head_object", {}, {"Bucket": "private-fixture", "Key": "fixture/file.pdf"})
-        assert tool.invoke({"pay_period": "2098-02"}) == {"pay_period": "2098-02", "available": True}
+        assert tool.invoke({"pay_period": "2098-02"}) == {
+            "pay_period": "2098-02",
+            "month": "February 2098",
+            "available": True,
+        }
         stubber.assert_no_pending_responses()
     assert PayslipActionResponse(**vars(take_payslip_action())).payslip_code == row.payslip_code
-    assert tool.invoke({"pay_period": "2098-01"}) == {"pay_period": "2098-01", "available": False}
+    assert tool.invoke({"pay_period": "2098-01"}) == {
+        "pay_period": "2098-01",
+        "available": False,
+        "message": "No payslip is available for January 2098.",
+    }
     assert take_payslip_action() is None
 
 

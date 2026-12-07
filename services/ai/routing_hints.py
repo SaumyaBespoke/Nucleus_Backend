@@ -177,8 +177,8 @@ PAYSLIP_OPEN_QUESTION = re.compile(
 OWN_PAYSLIP = re.compile(r"\b(my|mine|i)\b", re.IGNORECASE)
 PAYSLIP_LATEST = re.compile(r"\b(latest|last|recent|most\s+recent|current)\b", re.IGNORECASE)
 PAYSLIP_HINT = (
-    "Routing: check the signed-in employee's own payslip with check_my_payslip "
-    "for the requested YYYY-MM. Ask for a month if needed."
+    "Routing: the signed-in employee wants their own payslip. If a month is named, call check_my_payslip "
+    "for it (YYYY-MM); if not, call list_my_payslips first. If nothing is available, say so plainly."
 )
 PAYSLIP_LATEST_HINT = "Routing: call check_my_payslip with pay_period=latest."
 CALENDAR_QUESTION = re.compile(r"\b(calendar|holiday\s*list|holidays)\b", re.IGNORECASE)
