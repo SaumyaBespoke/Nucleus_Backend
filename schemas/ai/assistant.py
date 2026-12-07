@@ -75,6 +75,9 @@ class ConsumeConfirmationRequest(BaseModel):
 
     token: str = Field(min_length=1, max_length=128)
     conversation_id: UUID
+    # The leave reason typed on the Confirm card. Required for leave requests
+    # confirmed from chat; ignored for every other action.
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class ConfirmedLeaveSession(BaseModel):

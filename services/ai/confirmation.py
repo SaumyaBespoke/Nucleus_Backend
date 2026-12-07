@@ -334,7 +334,26 @@ def schedule_after_commit(callback) -> None:
     pending.append(callback)
 
 
-def execute_confirmation(session, *, member_id: UUID, token: str, conversation_id: UUID) -> dict:
+# Leave requests confirmed from chat need a reason, typed on the Confirm card.
+LEAVE_REASON_REQUIRED = "Please add a reason for this leave before confirming."
+_REASON_ACTIONS = frozenset({"submit_leave_request", "submit_leave_for_report"})
+
+
+def _with_reason(tool_name: str, document: dict, reason: str | None) -> dict:
+    """Put the card's reason into a leave request; refuse a leave request without one."""
+    if tool_name not in _REASON_ACTIONS:
+        return document
+    text_value = " ".join(str(reason if reason is not None else document.get("reason") or "").split())
+    if not text_value:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=422, detail=LEAVE_REASON_REQUIRED)
+    return {**document, "reason": text_value}
+
+
+def execute_confirmation(
+    session, *, member_id: UUID, token: str, conversation_id: UUID, reason: str | None = None
+) -> dict:
     """Claim one confirmation and run its handler in the same transaction.
 
     The caller commits only through this function, after the handler returns.
@@ -390,6 +409,13 @@ def execute_confirmation(session, *, member_id: UUID, token: str, conversation_i
         if handler is None:
             session.rollback()
             raise ConfirmationInvalid()
+        try:
+            # Checked after the stored arguments were verified; a missing reason rolls
+            # the claim back so the user can add one and press Confirm again.
+            document = _with_reason(claimed["tool_name"], document, reason)
+        except Exception:
+            session.rollback()
+            raise
         try:
             raw_result = handler(session, member_id, document)
             # Validate the HTTP response shape before commit so a ResponseValidationError

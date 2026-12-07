@@ -303,6 +303,7 @@ def consume_confirmation(
             member_id=member_id,
             token=body.token,
             conversation_id=body.conversation_id,
+            reason=body.reason,
         )
     except Exception as exc:
         rollback_session(db)
