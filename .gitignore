@@ -27,3 +27,7 @@ uploads/
 # Generated payslip outputs
 payslips/output/
 testing/output/
+
+# Local environment files (secrets, DB URLs). Only the example is shared.
+.env.*
+!.env.example

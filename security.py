@@ -40,6 +40,19 @@ pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 bearer_scheme = HTTPBearer(auto_error=True)
 
+EMAIL_ONLY_LOGIN_ENV = "ALLOW_EMAIL_ONLY_LOGIN"
+
+
+def email_only_login_allowed() -> bool:
+    """Whether ``POST /user`` (sign-in with an email and no password) is enabled.
+
+    Off unless ``ALLOW_EMAIL_ONLY_LOGIN`` is true. Use it only for local
+    development and QA scripts; everyone else signs in with a password.
+    """
+    import os
+
+    return os.getenv(EMAIL_ONLY_LOGIN_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
 
 async def getUserDetails(
     credentials: HTTPAuthorizationCredentials = Security(bearer_scheme),

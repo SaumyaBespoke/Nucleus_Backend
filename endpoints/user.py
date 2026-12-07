@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import datetime
 
@@ -14,6 +15,7 @@ from security import (
     account_is_active,
     assign_access_level,
     create_jwt_token,
+    email_only_login_allowed,
     get_current_user,
     hash_password,
     require_roles,
@@ -22,83 +24,69 @@ from security import (
 
 router = APIRouter()
 
+_LOGIN_FAILED = "Invalid email or password"
+_LOGIN_LOGGER = logging.getLogger("nucleus.auth")
+
+
+def _login_response(user_record) -> dict:
+    """The sign-in payload the frontend stores: identity, access label and a JWT."""
+    return {
+        "status": "success",
+        "member_email": str(user_record.emailID),
+        "access": access_name(user_record.accessLevel),
+        "firstName": str(user_record.firstName),
+        "lastName": str(user_record.lastName),
+        "member_id": str(user_record.user_id),
+        "access_token": create_jwt_token(str(user_record.emailID), str(user_record.user_id)),
+    }
+
+
 @router.post("/user")
 def get_user(member: memberLogin, db: Session = Depends(get_db)):
+    """Sign in with an email only. DEVELOPMENT ONLY: disabled unless ALLOW_EMAIL_ONLY_LOGIN=true.
+
+    Anyone who knows an email could otherwise act as that person, so production
+    uses ``/userlogin`` (email and password). The answer never reveals whether
+    an email exists.
+    """
+    if not email_only_login_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail="Email-only sign-in is disabled. Sign in with your email and password.",
+        )
     try:
-        # member is a Pydantic model, use attribute access (member.member_email) not dictionary access
         user_record = db.query(nc_user).filter(nc_user.emailID == member.member_email).first()
-        
-        if not user_record:
-            raise HTTPException(
-                status_code=404,
-                detail=f"User with email {member.member_email} not found"
-            )
-        if not account_is_active(user_record):
-            raise HTTPException(status_code=401, detail="account is not active")
-        
-        access = access_name(user_record.accessLevel)
-
-        # creating token for further use.
-        jwtToken = create_jwt_token(str(member.member_email),str(user_record.user_id))
-
-        # returning member_id, org_id and accesstoken
-        return {
-                "status": "success",
-                "member_email": str(user_record.emailID),
-                "access": access,
-                "firstName": str(user_record.firstName),
-                "lastName": str(user_record.lastName),
-                "member_id": str(user_record.user_id),
-                "access_token": jwtToken
-            }
-    
-
+        if not user_record or not account_is_active(user_record):
+            raise HTTPException(status_code=401, detail=_LOGIN_FAILED)
+        return _login_response(user_record)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        _LOGIN_LOGGER.exception("email-only sign-in failed")
+        raise HTTPException(status_code=500, detail="Sign-in is temporarily unavailable.")
 
 
-
-
-
-# Working
 # --------------------------------------User Login with Password------------------------------------------
 @router.post("/userlogin")
 def getUserDetails(member: LoginWithPassword, db: Session = Depends(get_db)):
+    """Sign in with an email and password. A wrong email and a wrong password get the same answer."""
     try:
-        # fetching data from database using sqlAlchemy
         memberDetails = db.query(nc_user).filter(nc_user.emailID == member.member_email).first()
-        # verifying password 
-        if not memberDetails or not verify_password(str(member.member_password), str(memberDetails.password)):
-                raise HTTPException(status_code=401, detail="Invalid email or password")
+        if (
+            not memberDetails
+            or not memberDetails.password
+            or not verify_password(str(member.member_password), str(memberDetails.password))
+        ):
+            raise HTTPException(status_code=401, detail=_LOGIN_FAILED)
+        # Only after a correct password: telling the owner their account is inactive leaks nothing.
         if not account_is_active(memberDetails):
             raise HTTPException(status_code=401, detail="account is not active")
-
-        access = access_name(memberDetails.accessLevel)
-
-        # creating token for further use.
-        jwtToken = create_jwt_token(str(memberDetails.emailID),str(memberDetails.user_id))
-
-        # returning member_id, org_id and accesstoken
-        return {
-                "status": "success",
-                "member_email": str(memberDetails.emailID),
-                "access": access,
-                "firstName": str(memberDetails.firstName),
-                "lastName": str(memberDetails.lastName),
-                "member_id": str(memberDetails.user_id),
-                "access_token": jwtToken
-            }
-
+        return _login_response(memberDetails)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-
-
+    except Exception:
+        _LOGIN_LOGGER.exception("password sign-in failed")
+        raise HTTPException(status_code=500, detail="Sign-in is temporarily unavailable.")
 
 
 # Working.  

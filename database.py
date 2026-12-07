@@ -18,7 +18,14 @@ if not DATABASE_URL:
     )
 
 # JWT Configuration
-JWT_SECRET = os.getenv("JWT_SECRET", "NucleusSoftware")
+# There is no default: a missing secret would let anyone forge tokens with a
+# known string. The application refuses to start instead.
+JWT_SECRET = (os.getenv("JWT_SECRET") or "").strip()
+if not JWT_SECRET:
+    raise RuntimeError(
+        "JWT_SECRET is not configured. "
+        "Set a long random value in the environment or .env file."
+    )
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_EXP_MINUTES = os.getenv("JWT_EXP_MINUTES", "30")
 
