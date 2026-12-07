@@ -157,18 +157,6 @@ class ConfirmedEmploymentUpdate(BaseModel):
     reporting_manager_user_id: Optional[UUID]
 
 
-class ConfirmedPayrollPublication(BaseModel):
-    """Payroll run state stored by a consumed publication."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    payroll_run_code: UUID
-    pay_period: str
-    lifecycle_status: str
-    published_payslip_count: int
-    published_at: datetime
-
-
 class ConfirmedHrAction(BaseModel):
     """An HR Admin / Super Admin action applied from chat (QA #22, #23, #24, #27)."""
 
@@ -194,7 +182,6 @@ CONFIRMATION_RESULT_MODELS = (
     ConfirmedLeaveCancellation,
     ConfirmedLeaveDecision,
     ConfirmedEmploymentUpdate,
-    ConfirmedPayrollPublication,
     *PROFILE_CONFIRMATION_MODELS,
 )
 

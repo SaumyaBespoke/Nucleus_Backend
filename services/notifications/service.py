@@ -75,7 +75,11 @@ def list_notifications(
     offset = max(0, int(offset))
     limit = min(100, max(1, int(limit)))
 
-    filters = [nc_notification.recipient_user_id == user_id, nc_notification.cleared_at.is_(None)]
+    filters = [
+        nc_notification.recipient_user_id == user_id,
+        nc_notification.module != "payroll",
+        nc_notification.cleared_at.is_(None),
+    ]
     if module:
         filters.append(nc_notification.module == module.strip())
     if unread_only:
@@ -89,6 +93,7 @@ def list_notifications(
         .select_from(nc_notification)
         .where(
             nc_notification.recipient_user_id == user_id,
+            nc_notification.module != "payroll",
             nc_notification.read_at.is_(None),
             nc_notification.cleared_at.is_(None),
         )
@@ -119,6 +124,7 @@ def unread_notification_count(session: Session, *, user_id: uuid.UUID) -> int:
         .select_from(nc_notification)
         .where(
             nc_notification.recipient_user_id == user_id,
+            nc_notification.module != "payroll",
             nc_notification.read_at.is_(None),
             nc_notification.cleared_at.is_(None),
         )
@@ -139,16 +145,21 @@ def mark_notification_read(
             .where(
                 nc_notification.notification_id == notification_id,
                 nc_notification.recipient_user_id == user_id,
+                nc_notification.module != "payroll",
                 nc_notification.read_at.is_(None),
             )
             .values(read_at=datetime.now(timezone.utc))
         )
         row = session.scalars(
             select(nc_notification)
-            .where(nc_notification.notification_id == notification_id)
+            .where(
+                nc_notification.notification_id == notification_id,
+                nc_notification.recipient_user_id == user_id,
+                nc_notification.module != "payroll",
+            )
             .execution_options(populate_existing=True)
         ).one_or_none()
-        if row is None or row.recipient_user_id != user_id:
+        if row is None:
             raise NotificationNotFound("notification does not exist")
         return _record(row)
 
@@ -161,6 +172,7 @@ def mark_all_notifications_read(session: Session, *, user_id: uuid.UUID) -> int:
         update(nc_notification)
         .where(
             nc_notification.recipient_user_id == user_id,
+            nc_notification.module != "payroll",
             nc_notification.read_at.is_(None),
             nc_notification.cleared_at.is_(None),
         )
@@ -180,6 +192,7 @@ def clear_notification(session: Session, *, user_id: uuid.UUID, notification_id:
         .where(
             nc_notification.notification_id == notification_id,
             nc_notification.recipient_user_id == user_id,
+            nc_notification.module != "payroll",
         )
     )
     if not owned:
@@ -190,6 +203,7 @@ def clear_notification(session: Session, *, user_id: uuid.UUID, notification_id:
         .where(
             nc_notification.notification_id == notification_id,
             nc_notification.recipient_user_id == user_id,
+            nc_notification.module != "payroll",
             nc_notification.cleared_at.is_(None),
         )
         .values(cleared_at=now, read_at=func.coalesce(nc_notification.read_at, now))
@@ -201,7 +215,11 @@ def clear_all_notifications(session: Session, *, user_id: uuid.UUID, module: str
     """Clear every notification in this login's inbox (optionally one module). Returns the count."""
 
     user_id = _uuid(user_id, "user_id")
-    filters = [nc_notification.recipient_user_id == user_id, nc_notification.cleared_at.is_(None)]
+    filters = [
+        nc_notification.recipient_user_id == user_id,
+        nc_notification.module != "payroll",
+        nc_notification.cleared_at.is_(None),
+    ]
     if module:
         filters.append(nc_notification.module == module.strip())
     now = datetime.now(timezone.utc)

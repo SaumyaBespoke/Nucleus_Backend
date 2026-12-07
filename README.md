@@ -69,8 +69,7 @@ The application and the development database read these values from `.env` (see 
 - Compose DB: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT`
 - Unified AI: `AI_MODEL_PROVIDER` plus the selected provider key/model
 - Optional HR policy Drive: `GOOGLE_DRIVE_POLICY_FOLDER_ID`, `GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE`
-- Modular payslips: `PAYSLIP_STORAGE_PROVIDER` (`local` or `google_drive`), `PAYSLIP_STORAGE_ROOT`, and optional `PAYSLIP_GOOGLE_DRIVE_FOLDER_ID` / `PAYSLIP_GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE` (separate from policy Drive settings). Historical Drive payslips remain readable when the default provider is `local` only if the payslip Drive credentials stay configured. Apply Alembic revision `20261121_22` together with the matching ORM columns before enabling Drive. Replacement drafts attach a new PDF and retain the superseded payslip PDF for audit. Admin reports: `listPayslipsMissingDocuments` and `listPayslipsUnreadableDocuments` (report-only; do not bulk-delete Drive objects).
-- Optional payroll email: `PAYROLL_EMAIL_ENABLED` plus SMTP settings
+- Payslip delivery reads private Google Drive or S3 PDFs. See [Employee payslip delivery](#employee-payslip-delivery) for configuration.
 
 There is one unified AI assistant (`/api/1.0/ai/*`). There is no standalone Payslip AI.
 
@@ -129,3 +128,38 @@ Leave tests use `TEST_DATABASE_URL` and refuse to run unless that URL names `nuc
 ```
 
 `tests/leave/test_migration.py` creates and drops the disposable database `nucleus_phase13_migration`. Run it only when that disposable database is acceptable. It does not open `nucleus`.
+
+## Employee payslip delivery
+
+The external payslip process uploads the final PDF to private storage before
+registering it in PostgreSQL. The app only serves registered Drive or S3 PDFs to their owner. Legacy local records are retained in PostgreSQL and excluded from employee and assistant retrieval.
+
+| `nc_payslip` column | Registration value |
+| --- | --- |
+| `payslip_code` | A new UUID |
+| `job_code` | The recipient's `nc_user.user_id` |
+| `pay_period` | The month as `YYYY-MM` |
+| `lifecycle_status` | `published` once the file is ready |
+| `version` | Start at 1 and increase for each replacement |
+| `payslip_storage_provider` | `google_drive` or `s3` |
+| `payslip_drive_file_id` | Drive file ID for Drive rows |
+| `payslip_s3_object_key` | Object key in the configured bucket for S3 rows |
+
+Leave the unused locator columns, including `payslip_file_path`, null. Each row only needs document delivery metadata.
+Serialize registrations per employee and month. Use a new immutable file for a
+replacement. To revoke access for a month, withdraw all published versions for
+that employee and month in one transaction, so older versions cannot reappear.
+
+Give the backend service account read access to the Drive PDFs. For S3, set
+`PAYSLIP_S3_BUCKET` and optionally `PAYSLIP_S3_REGION`, and give the backend AWS
+identity `s3:GetObject` on the payslip objects. The S3 reader accepts PDFs up to
+20 MiB. Apply the latest Alembic migration before starting this version.
+
+### Retiring the legacy payroll schema
+
+Revision `20261207_30` deletes legacy payroll financial records. Before applying
+it, confirm the retention decision, take a verified pre-cleanup backup, and
+check that external consumers use the registration contract above. Existing
+payslip owners, file locators and shared application tables are preserved.
+Legacy Payroll Admin accounts become Employee accounts. Any independent team
+management permissions continue to come from reporting relationships.

@@ -33,16 +33,7 @@ from endpoints import (
     workspace,
 )
 from endpoints.ai import assistant as nucleus_assistant
-from endpoints.payroll import orchestration as payroll_orchestration
-from endpoints.payroll import (
-    admin_payslip_queue,
-    compensation as payroll_compensation,
-    employee_payslips,
-    notifications as payroll_notifications,
-    payslips as payroll_payslips,
-    runs as payroll_run,
-    tax as payroll_tax,
-)
+from endpoints.payroll import employee_payslips
 from error_handling import register_exception_handlers
 
 
@@ -74,6 +65,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept"],
+    expose_headers=["Content-Disposition"],
 )
 
 
@@ -90,14 +82,7 @@ app.include_router(referral.router, prefix="/api/1.0", tags=["referrals"])
 app.include_router(job_posting.router, prefix="/api/1.0", tags=["jobPosting"])
 app.include_router(user.router, prefix="/api/1.0", tags=["users"])
 app.include_router(bankDetails.router, prefix="/api/1.0", tags=["bankDetails"])
-app.include_router(payroll_compensation.router, prefix="/api/1.0", tags=["payrollCompensation"])
-app.include_router(payroll_tax.router, prefix="/api/1.0", tags=["payrollTax"])
-app.include_router(payroll_notifications.router, prefix="/api/1.0", tags=["payrollNotifications"])
-app.include_router(payroll_run.router, prefix="/api/1.0", tags=["payrollRuns"])
-app.include_router(payroll_payslips.router, prefix="/api/1.0", tags=["payslip"])
-app.include_router(admin_payslip_queue.router, prefix="/api/1.0", tags=["payslip"])
 app.include_router(employee_payslips.router, prefix="/api/1.0", tags=["payslip"])
-app.include_router(payroll_orchestration.router, prefix="/api/1.0", tags=["orchestration"])
 app.include_router(nucleus_assistant.router, prefix="/api/1.0", tags=["nucleusAi"])
 app.include_router(client.router, prefix="/api/1.0", tags=["clients"])
 app.include_router(project.router, prefix="/api/1.0", tags=["projects"])

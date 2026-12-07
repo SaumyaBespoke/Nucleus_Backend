@@ -27,7 +27,6 @@ from models.user import nc_user
 ROLE_LABELS = {
     security.ORGANIZATION_ADMIN: "Super Admin",
     security.HR_ADMIN: "HR Admin",
-    security.PAYROLL_ADMIN: "Payroll Admin",
     security.RECRUITER: "Recruiter",
     security.EMPLOYEE: "Employee",
 }
@@ -35,7 +34,6 @@ ROLE_LABELS = {
 ROLE_ORDER = (
     security.ORGANIZATION_ADMIN,
     security.HR_ADMIN,
-    security.PAYROLL_ADMIN,
     security.RECRUITER,
     security.EMPLOYEE,
 )
@@ -44,7 +42,7 @@ MIN_PASSWORD_LENGTH = 8
 
 
 def role_label(access_level: int) -> str:
-    return ROLE_LABELS.get(access_level, "Unsupported")
+    return ROLE_LABELS.get(security.effective_access_level(access_level), "Unsupported")
 
 
 def role_catalog() -> list[dict]:
@@ -213,7 +211,7 @@ def user_view(user) -> dict:
         "email": user.emailID,
         "first_name": user.firstName,
         "last_name": user.lastName,
-        "access_level": user.accessLevel,
+        "access_level": security.effective_access_level(user.accessLevel),
         "access": security.access_name(user.accessLevel),
         "role": role_label(user.accessLevel),
         "created_at": user.created_at,

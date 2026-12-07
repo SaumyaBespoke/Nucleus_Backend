@@ -40,5 +40,4 @@ google-auth==2.62.2
 
 # Modular payslip PDF rendering.
 # requests stays unpinned: google-api-core already requires requests>=2.33.
-jinja2==3.1.6
-playwright==1.58.0
+boto3>=1.34,<2

@@ -46,7 +46,6 @@ from services.ai.employee.self_service_mutations import (
     UPDATE_OWN_CONTACT,
 )
 from services.ai.leave.mutations import HANDLERS, SUBMIT_LEAVE_REQUEST
-from services.ai.payroll.mutations import PUBLISH_PAYROLL_RUN
 
 
 def _job() -> str:
@@ -235,7 +234,7 @@ def test_profile_confirmation_payloads_validate(payload, model_cls):
     assert model_cls.model_validate(validated)
 
 
-def test_leave_and_payroll_confirmation_shapes_still_validate():
+def test_leave_confirmation_shapes_still_validate():
     leave = {
         "leave_request_code": uuid.uuid4(),
         "job_code": uuid.uuid4(),
@@ -258,15 +257,6 @@ def test_leave_and_payroll_confirmation_shapes_still_validate():
             }
         ],
     }
-    payroll = {
-        "payroll_run_code": uuid.uuid4(),
-        "pay_period": "2026-04",
-        "lifecycle_status": "published",
-        "published_payslip_count": 3,
-        "published_at": datetime(2026, 4, 30, tzinfo=timezone.utc),
-    }
-    validate_confirmation_result(leave)
-    validate_confirmation_result(payroll)
 
 
 def test_invalid_profile_confirmation_payload_raises():
@@ -488,4 +478,4 @@ def test_leave_confirmation_still_commits_with_pre_validation(monkeypatch):
     assert session.committed is True
     assert result["type_code"] == "EL"
     assert SUBMIT_LEAVE_REQUEST in HANDLERS
-    assert PUBLISH_PAYROLL_RUN in HANDLERS
+    assert "publish_payroll_run" not in HANDLERS

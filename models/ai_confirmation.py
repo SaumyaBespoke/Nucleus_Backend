@@ -7,6 +7,7 @@ only while the confirmation is pending.
 import uuid
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -62,6 +63,7 @@ class nc_ai_message(Base):
     )
     role = Column(String(16), nullable=False)
     body = Column(Text, nullable=False)
+    delivery_era = Column(Boolean, nullable=False, server_default=text("false"))
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()"))
 
 

@@ -101,9 +101,6 @@ from services.ai.memory import (
     sanitize_context,
     take_context_updates,
 )
-from services.ai.payroll.mutations import PUBLISH_PAYROLL_RUN
-from services.ai.payroll.tools import payroll_tools
-from services.payroll.workflow import publish_payroll_run
 
 
 def _stub_conversation_memory(monkeypatch, *, history=None, context=None, store=None):
@@ -203,12 +200,12 @@ def test_role_filter_keeps_payroll_admin_and_employee_tools_apart():
     employee_names = {tool.name for tool in available_tools(principal(employee), Database(employee))}
     admin_names = {tool.name for tool in available_tools(principal(admin), Database(admin))}
 
-    assert "list_published_payslips" in employee_names
-    assert "get_my_payslip_details" in employee_names
+    assert "check_my_payslip" in employee_names
+    assert "get_my_payslip_details" not in employee_names
     assert "list_payroll_runs" not in employee_names
-    assert "list_payroll_runs" in admin_names
-    assert "list_published_payslips" in admin_names
-    assert "get_my_payslip_details" in admin_names
+    assert "list_payroll_runs" not in admin_names
+    assert "check_my_payslip" in admin_names
+    assert "get_my_payslip_details" not in admin_names
     assert "list_leave_balances" in employee_names
     assert "view_employee_profile" in admin_names
     assert "read_profile_completeness" in employee_names
@@ -221,12 +218,16 @@ def test_role_filter_keeps_payroll_admin_and_employee_tools_apart():
 
 
 def test_one_turn_returns_leave_and_payslip_results_to_the_model(monkeypatch):
+    monkeypatch.setattr(
+        "services.ai.payslip.availability.get_payslip_document_store",
+        lambda **kwargs: SimpleNamespace(exists=lambda ref: True),
+    )
     record = user(security.EMPLOYEE)
     current = principal(record)
     model = ScriptedModel([
         AIMessage(content="", tool_calls=[
             tool_call("list_leave_balances", "leave"),
-            tool_call("list_published_payslips", "payslip"),
+            tool_call("check_my_payslip", "payslip", {"pay_period": "2026-04"}),
         ]),
         AIMessage(content="Leave balance 12 and payslip 2026-04."),
     ])
@@ -240,13 +241,11 @@ def test_one_turn_returns_leave_and_payslip_results_to_the_model(monkeypatch):
         lambda db, **kwargs: (_balance_mapping("12"),),
     )
     monkeypatch.setattr(
-        "services.ai.payroll.tools.list_own_published_payslips",
-        lambda db, member_id, **kwargs: {
-            "total": 1,
-            "offset": 0,
-            "limit": 20,
-            "payslips": [_published_payslip()],
-        },
+        "services.ai.payslip.availability.resolve_own_published_payslip",
+        lambda *args, **kwargs: SimpleNamespace(
+            payslip_code=uuid.uuid4(), pay_period="2026-04", payslip_drive_file_id="fixture",
+            payslip_storage_provider="google_drive", payslip_s3_object_key=None,
+        ),
     )
 
     answer = run_assistant("Show my leave balance and payslip", [], current, Database(record))
@@ -257,7 +256,7 @@ def test_one_turn_returns_leave_and_payslip_results_to_the_model(monkeypatch):
     assert "12" in rendered
     assert "2026-04" in rendered
     assert "list_leave_balances" in model.bound
-    assert "list_published_payslips" in model.bound
+    assert "check_my_payslip" in model.bound
 
 
 def test_end_to_end_profile_and_leave_balance_are_combined(monkeypatch):
@@ -371,97 +370,6 @@ def test_end_to_end_leave_status_and_reporting_manager_are_combined(monkeypatch)
     assert member_id == uuid.UUID(record.user_id)
 
 
-def test_end_to_end_payslip_and_payroll_publication_status_for_admin(monkeypatch):
-    admin = user(security.PAYROLL_ADMIN, status=1)
-    run_code = uuid.uuid4()
-    model = ScriptedModel([
-        AIMessage(content="", tool_calls=[
-            tool_call(
-                "list_admin_payslip_queue",
-                "queue",
-                {"payroll_run_code": str(run_code), "lifecycle_status": "published"},
-            ),
-            tool_call(
-                "list_payroll_run_summary",
-                "summary",
-                {"payroll_run_code": str(run_code)},
-            ),
-        ]),
-        AIMessage(content="One April payslip is published and the run is partially published."),
-    ])
-    monkeypatch.setattr("services.ai.graph.build_chat_model", lambda: model)
-    monkeypatch.setattr(
-        "services.ai.payroll.tools.getAdminPayslips",
-        lambda **kwargs: SimpleNamespace(
-            payroll_run_code=str(run_code),
-            pay_period="2026-04",
-            total=1,
-            offset=0,
-            limit=20,
-            draft_count=0,
-            reviewed_count=1,
-            rejected_count=0,
-            published_count=1,
-            payslips=[SimpleNamespace(
-                payslip_code="payslip-1",
-                employee_user_id=str(uuid.uuid4()),
-                employee_first_name="Ada",
-                employee_last_name="Lovelace",
-                pay_period="2026-04",
-                payslip_name="April",
-                lifecycle_status="published",
-                version=1,
-                created_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                reviewed_at=datetime(2026, 4, 20, tzinfo=timezone.utc),
-                rejected_at=None,
-                rejection_reason=None,
-                published_at=datetime(2026, 4, 30, tzinfo=timezone.utc),
-                pan="ABCDE1234F",
-                bank_account="123456789012",
-            )],
-        ),
-    )
-    monkeypatch.setattr(
-        "services.ai.payroll.tools.getPayrollRunSummary",
-        lambda **kwargs: SimpleNamespace(
-            payroll_run_code=str(run_code),
-            pay_period="2026-04",
-            lifecycle_status="partially_published",
-            total_payslips=2,
-            draft_count=0,
-            reviewed_count=1,
-            rejected_count=0,
-            published_count=1,
-            financial_published_payslip_count=1,
-            gross_earnings=Decimal("1000.00"),
-            total_deductions=Decimal("100.00"),
-            net_pay=Decimal("900.00"),
-        ),
-    )
-
-    answer = run_assistant(
-        "Show published payslips for this run and whether the payroll run is published",
-        [],
-        principal(admin),
-        Database(admin),
-    )
-
-    assert "partially published" in answer
-    assert "list_payroll_run_summary" in model.bound
-    assert "list_admin_payslip_queue" in model.bound
-    assert "list_published_payslips" in model.bound
-    assert "get_my_payslip_details" in model.bound
-    tool_results = "\n".join(
-        str(message.content)
-        for message in model.calls[1]
-        if not isinstance(message, SystemMessage)
-    )
-    assert "2026-04" in tool_results
-    assert "partially_published" in tool_results
-    assert "ABCDE1234F" not in tool_results
-    assert "123456789012" not in tool_results
-
-
 def test_end_to_end_follow_up_revalidates_leave_and_distinguishes_empty_from_error(monkeypatch):
     record = user(security.EMPLOYEE)
     conversation_id = uuid.uuid4()
@@ -555,7 +463,7 @@ def test_end_to_end_cross_module_authorization_stays_separated(monkeypatch):
     assert {
         "view_employee_profile",
         "list_leave_balances",
-        "list_published_payslips",
+        "check_my_payslip",
         "propose_leave_request",
     } <= employee_names
     assert {
@@ -567,10 +475,9 @@ def test_end_to_end_cross_module_authorization_stays_separated(monkeypatch):
     }.isdisjoint(employee_names)
 
     assert "view_employee_profile" in org_names
-    assert "list_published_payslips" in org_names
-    assert "get_my_payslip_details" in org_names
-    # QA #29: Super Admin runs the payslip workflow, so it has the payroll run tools.
-    assert {"list_payroll_runs", "propose_payroll_run_publication"} <= org_names
+    assert "check_my_payslip" in org_names
+    assert "get_my_payslip_details" not in org_names
+    assert {"list_payroll_runs", "propose_payroll_run_publication"}.isdisjoint(org_names)
     assert {
         "list_hr_leave_balances",
         "propose_joining_date",
@@ -589,14 +496,14 @@ def test_end_to_end_cross_module_authorization_stays_separated(monkeypatch):
         "list_payroll_runs",
         "propose_payroll_run_publication",
     }.isdisjoint(hr_names)
-    assert "list_published_payslips" in hr_names
-    assert "get_my_payslip_details" in hr_names
+    assert "check_my_payslip" in hr_names
+    assert "get_my_payslip_details" not in hr_names
 
     assert {
         "list_payroll_runs",
         "list_payroll_run_summary",
         "propose_payroll_run_publication",
-    } <= payroll_names
+    }.isdisjoint(payroll_names)
     assert {
         "list_company_holidays",
         "list_hr_leave_balances",
@@ -624,7 +531,6 @@ def test_end_to_end_cross_module_authorization_stays_separated(monkeypatch):
         return {}
 
     monkeypatch.setattr("services.ai.graph.build_chat_model", lambda: model)
-    monkeypatch.setattr("services.ai.payroll.tools.getPayrollRuns", track)
     monkeypatch.setattr("services.ai.leave.tools.balance_report", track)
     monkeypatch.setattr("services.ai.employee.mutations.set_joining_date", track)
 
@@ -1020,8 +926,6 @@ def test_context_keeps_only_allowlisted_follow_up_references():
         "module": "leave",
         "task": "cancel leave",
         "leave_request_code": str(leave_id),
-        "payroll_run_code": str(run_id),
-        "payslip_code": str(payslip_id),
         "employee_code": 42,
         "date_from": "2026-01-01",
         "date_to": "2026-01-31",
@@ -1032,11 +936,11 @@ def test_context_keeps_only_allowlisted_follow_up_references():
     assert "token" not in cleaned
     merged = merge_context(
         {"leave_request_code": str(leave_id), "module": "leave"},
-        {"payroll_run_code": str(run_id)},
+        {"pay_period": "2026-04"},
     )
-    assert merged["module"] == "payroll"
+    assert merged["module"] == "payslip"
     assert merged["leave_request_code"] == str(leave_id)
-    assert merged["payroll_run_code"] == str(run_id)
+    assert "payroll_run_code" not in merged
     harvested = harvest_context({
         "preview": {
             "action": "cancel_own_leave_request",
@@ -1296,7 +1200,7 @@ def test_proposal_creates_a_pending_row_without_submitting_or_revealing_the_toke
     assert memory["messages"][0]["role"] == "user"
     assert memory["messages"][1]["role"] == "assistant"
     assert memory["context"]["module"] == "leave"
-    assert "I need leave" in visible
+    assert "I need leave" not in visible
 
 
 def test_proposal_storage_failure_returns_no_token_and_no_mutation(monkeypatch):
@@ -2350,372 +2254,6 @@ def test_concurrent_joining_date_confirmation_executes_once():
     assert sorted(outcomes) == ["invalid", "ok"]
     assert calls == ["updated"]
     assert store.rows[hashlib.sha256(token.encode()).digest()]["status"] == "consumed"
-
-
-def test_payroll_publication_is_proposed_only_by_an_active_admin(monkeypatch):
-    admin = user(security.PAYROLL_ADMIN, status=1)
-    names = {item.name for item in payroll_tools(principal(admin), Database(admin))}
-    assert "propose_payroll_run_publication" in names
-    assert "list_payroll_runs" in names
-    for level in (
-        security.EMPLOYEE,
-        security.RECRUITER,
-        security.HR_ADMIN,
-    ):
-        record = user(level, status=1)
-        role_names = {item.name for item in payroll_tools(principal(record), Database(record))}
-        assert "propose_payroll_run_publication" not in role_names
-        assert "view_payslip_intent" in role_names
-    # QA #29: an active Super Admin may propose publication too.
-    super_admin = user(security.ORGANIZATION_ADMIN, status=1)
-    super_names = {item.name for item in payroll_tools(principal(super_admin), Database(super_admin))}
-    assert "propose_payroll_run_publication" in super_names
-    inactive = user(security.PAYROLL_ADMIN, status=0)
-    inactive_names = {item.name for item in payroll_tools(principal(inactive), Database(inactive))}
-    assert "propose_payroll_run_publication" not in inactive_names
-
-    run_code = uuid.uuid4()
-    payroll_run = SimpleNamespace(
-        payroll_run_code=run_code,
-        pay_period="2026-04",
-        lifecycle_status="preparing",
-    )
-    calls = []
-
-    def apply(*args, **kwargs):
-        calls.append("published")
-        raise AssertionError("payroll was published during proposal")
-
-    def generated(*args, **kwargs):
-        calls.append("pdf")
-        raise AssertionError("a payslip file was written during proposal")
-
-    proposals = []
-
-    def factory():
-        session = _ProposalSession()
-        proposals.append(session)
-        return session
-
-    monkeypatch.setattr("services.ai.payroll.mutations.apply_payroll_run_publication", apply)
-    monkeypatch.setattr("services.payroll.workflow.apply_payroll_run_publication", apply)
-    monkeypatch.setattr("services.payroll.pdf_generation.generate_payslip_pdf", generated)
-    monkeypatch.setattr("services.ai.confirmation.SessionLocal", factory)
-    tools = {
-        item.name: item
-        for item in payroll_tools(
-            principal(admin),
-            _PayrollProposalDatabase(admin, payroll_run),
-        )
-    }
-    conversation_id = uuid.uuid4()
-    try:
-        bind_conversation(conversation_id)
-        rendered = tools["propose_payroll_run_publication"].invoke({
-            "payroll_run_code": str(run_code),
-        })
-        token = take_confirmation().token
-    finally:
-        clear_confirmation_context()
-
-    preview = json.loads(rendered)["preview"]
-    assert calls == []
-    assert proposals[0].committed is True
-    assert proposals[0].params["tool_name"] == PUBLISH_PAYROLL_RUN
-    assert proposals[0].params["member_id"] == uuid.UUID(str(admin.user_id))
-    assert preview == {
-        "action": PUBLISH_PAYROLL_RUN,
-        "payroll_run_code": str(run_code),
-        "pay_period": "2026-04",
-        "lifecycle_status": "preparing",
-        "reviewed_payslip_count": 1,
-    }
-    assert token not in rendered
-    assert "payslip_file_path" not in rendered
-    with pytest.raises(ValidationError):
-        tools["propose_payroll_run_publication"].args_schema.model_validate({
-            "payroll_run_code": str(run_code),
-            "actor_user_id": str(uuid.uuid4()),
-        })
-
-
-def test_payroll_admin_confirmation_publishes_after_commit_only():
-    member_id = uuid.uuid4()
-    other_id = uuid.uuid4()
-    conversation_id = uuid.uuid4()
-    run_code = uuid.uuid4()
-    token = "publish-token"
-    payroll_run = SimpleNamespace(
-        payroll_run_code=run_code,
-        pay_period="2026-04",
-        lifecycle_status="preparing",
-    )
-    admin = SimpleNamespace(
-        user_id=member_id,
-        accessLevel=security.PAYROLL_ADMIN,
-        deleted=False,
-        status=1,
-    )
-    document = {"payroll_run_code": str(run_code), "actor_user_id": str(other_id)}
-    store = _confirmation_store(
-        member_id, conversation_id, token, document, tool_name=PUBLISH_PAYROLL_RUN,
-    )
-    session = _PayrollClaimSession(store, datetime.now(timezone.utc), admin, payroll_run)
-    seen = []
-    deliveries = []
-    files = []
-
-    def apply(db, *, payroll_run, payroll_admin):
-        seen.append(payroll_admin.user_id)
-        payroll_run.lifecycle_status = "published"
-        db.domain_rows.append("published")
-        return [object()], ["notification-code"], datetime(2026, 5, 4, tzinfo=timezone.utc)
-
-    def deliver(codes):
-        deliveries.append((list(codes), session.committed))
-        files.append("email")
-
-    def generated(*args, **kwargs):
-        files.append("pdf")
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr("services.ai.payroll.mutations.apply_payroll_run_publication", apply)
-    monkeypatch.setattr("services.payroll.notifications.deliver_notification_emails", deliver)
-    monkeypatch.setattr("services.payroll.pdf_generation.generate_payslip_pdf", generated)
-    monkeypatch.setattr("services.payroll.pdf_generation.delete_generated_payslip", generated)
-    try:
-        result = execute_confirmation(
-            session, member_id=member_id, token=token, conversation_id=conversation_id,
-        )
-    finally:
-        monkeypatch.undo()
-
-    assert seen == [member_id]
-    assert result["payroll_run_code"] == run_code
-    assert result["lifecycle_status"] == "published"
-    assert result["published_payslip_count"] == 1
-    assert session.committed is True
-    assert deliveries == [(["notification-code"], True)]
-    assert files == ["email"]
-    assert store.rows[hashlib.sha256(token.encode()).digest()]["status"] == "consumed"
-
-
-def test_payroll_publication_failure_rolls_back_before_email():
-    member_id = uuid.uuid4()
-    conversation_id = uuid.uuid4()
-    run_code = uuid.uuid4()
-    payroll_run = SimpleNamespace(
-        payroll_run_code=run_code,
-        pay_period="2026-04",
-        lifecycle_status="preparing",
-    )
-    admin = SimpleNamespace(
-        user_id=member_id,
-        accessLevel=security.PAYROLL_ADMIN,
-        deleted=False,
-        status=1,
-    )
-    document = {"payroll_run_code": str(run_code)}
-    token = "publish-denied"
-    store = _confirmation_store(
-        member_id, conversation_id, token, document, tool_name=PUBLISH_PAYROLL_RUN,
-    )
-    session = _PayrollClaimSession(store, datetime.now(timezone.utc), admin, payroll_run)
-    deliveries = []
-
-    def deny(current_user, db):
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    def deliver(codes):
-        deliveries.append(codes)
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr("services.ai.payroll.mutations.require_payslip_workflow_operator", deny)
-    monkeypatch.setattr("services.payroll.notifications.deliver_notification_emails", deliver)
-    try:
-        with pytest.raises(HTTPException) as denied:
-            execute_confirmation(
-                session, member_id=member_id, token=token, conversation_id=conversation_id,
-            )
-    finally:
-        monkeypatch.undo()
-
-    assert denied.value.status_code == 403
-    assert denied.value.detail == "Access denied"
-    assert session.committed is False
-    assert session.rolled_back is True
-    assert deliveries == []
-    assert store.rows[hashlib.sha256(token.encode()).digest()]["status"] == "pending"
-
-    session = _PayrollClaimSession(
-        store, datetime.now(timezone.utc), admin, payroll_run,
-    )
-
-    def ineligible(db, *, payroll_run, payroll_admin):
-        session.domain_rows.append("unpublished")
-        raise HTTPException(status_code=409, detail="No reviewed payslips are available for publication")
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr("services.ai.payroll.mutations.apply_payroll_run_publication", ineligible)
-    monkeypatch.setattr("services.payroll.notifications.deliver_notification_emails", deliver)
-    try:
-        with pytest.raises(HTTPException) as ineligible_error:
-            execute_confirmation(
-                session, member_id=member_id, token=token, conversation_id=conversation_id,
-            )
-    finally:
-        monkeypatch.undo()
-
-    assert ineligible_error.value.status_code == 409
-    assert session.domain_rows == []
-    assert deliveries == []
-    assert store.rows[hashlib.sha256(token.encode()).digest()]["status"] == "pending"
-
-    row = store.rows[hashlib.sha256(token.encode()).digest()]
-    row["argument_hash"] = b"\x22" * 32
-    calls = []
-
-    def apply(*args, **kwargs):
-        calls.append("published")
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr("services.ai.payroll.mutations.apply_payroll_run_publication", apply)
-    try:
-        with pytest.raises(ConfirmationInvalid):
-            execute_confirmation(
-                _PayrollClaimSession(store, datetime.now(timezone.utc), admin, payroll_run),
-                member_id=member_id,
-                token=token,
-                conversation_id=conversation_id,
-            )
-    finally:
-        monkeypatch.undo()
-    assert calls == []
-    assert store.rows[hashlib.sha256(token.encode()).digest()]["status"] == "pending"
-
-
-def test_concurrent_payroll_publication_executes_once():
-    member_id = uuid.uuid4()
-    conversation_id = uuid.uuid4()
-    run_code = uuid.uuid4()
-    token = "publish-race"
-    payroll_run = SimpleNamespace(
-        payroll_run_code=run_code,
-        pay_period="2026-04",
-        lifecycle_status="preparing",
-    )
-    admin = SimpleNamespace(
-        user_id=member_id,
-        accessLevel=security.PAYROLL_ADMIN,
-        deleted=False,
-        status=1,
-    )
-    store = _confirmation_store(
-        member_id,
-        conversation_id,
-        token,
-        {"payroll_run_code": str(run_code)},
-        tool_name=PUBLISH_PAYROLL_RUN,
-    )
-    barrier = threading.Barrier(2)
-    outcomes = []
-    calls = []
-
-    def apply(db, *, payroll_run, payroll_admin):
-        calls.append("published")
-        payroll_run.lifecycle_status = "published"
-        return [object()], [], datetime(2026, 5, 4, tzinfo=timezone.utc)
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr("services.ai.payroll.mutations.apply_payroll_run_publication", apply)
-
-    def worker():
-        session = _PayrollClaimSession(store, datetime.now(timezone.utc), admin, payroll_run)
-        barrier.wait()
-        try:
-            execute_confirmation(
-                session, member_id=member_id, token=token, conversation_id=conversation_id,
-            )
-            outcomes.append("ok")
-        except ConfirmationInvalid:
-            outcomes.append("invalid")
-
-    threads = [threading.Thread(target=worker) for _ in range(2)]
-    try:
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-    finally:
-        monkeypatch.undo()
-
-    assert sorted(outcomes) == ["invalid", "ok"]
-    assert calls == ["published"]
-    assert store.rows[hashlib.sha256(token.encode()).digest()]["status"] == "consumed"
-
-
-def test_payroll_http_publication_still_commits_for_the_existing_route():
-    calls = []
-
-    class Session:
-        def commit(self):
-            calls.append("commit")
-
-        def rollback(self):
-            calls.append("rollback")
-
-        def refresh(self, row):
-            calls.append("refresh")
-
-    def apply(db, *, payroll_run, payroll_admin):
-        calls.append("apply")
-        return ["slip"], ["notice"], datetime(2026, 5, 4, tzinfo=timezone.utc)
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr("services.payroll.workflow.apply_payroll_run_publication", apply)
-    try:
-        publish_payroll_run(Session(), payroll_run=SimpleNamespace(), payroll_admin=SimpleNamespace())
-        assert calls == ["apply", "commit", "refresh"]
-        calls.clear()
-
-        def fail(db, *, payroll_run, payroll_admin):
-            calls.append("apply")
-            raise SQLAlchemyError("payroll write failed")
-
-        monkeypatch.setattr("services.payroll.workflow.apply_payroll_run_publication", fail)
-        with pytest.raises(SQLAlchemyError):
-            publish_payroll_run(Session(), payroll_run=SimpleNamespace(), payroll_admin=SimpleNamespace())
-        assert calls == ["apply", "rollback"]
-    finally:
-        monkeypatch.undo()
-
-
-def test_published_payslip_tool_is_available_for_own_reads_across_roles(monkeypatch):
-    employee = user(security.EMPLOYEE)
-    hr = user(security.HR_ADMIN)
-    monkeypatch.setattr(
-        "services.ai.payroll.tools.list_own_published_payslips",
-        lambda db, member_id, **kwargs: {
-            "total": 0,
-            "offset": 0,
-            "limit": 20,
-            "payslips": [],
-        },
-    )
-    employee_tools_map = {
-        tool.name: tool for tool in payroll_tools(principal(employee), Database(employee))
-    }
-    hr_tools_map = {tool.name: tool for tool in payroll_tools(principal(hr), Database(hr))}
-
-    rendered = employee_tools_map["list_published_payslips"].invoke({})
-    hr_rendered = hr_tools_map["list_published_payslips"].invoke({})
-
-    assert "list_payroll_runs" not in employee_tools_map
-    assert "list_payroll_runs" not in hr_tools_map
-    assert "get_my_payslip_details" in employee_tools_map
-    assert "get_my_payslip_details" in hr_tools_map
-    assert "payslips" in rendered
-    assert "payslips" in hr_rendered
 
 
 def test_final_text_reads_string_and_block_content():
@@ -3826,272 +3364,6 @@ PAYROLL_ADMIN_REPORTS = (
 )
 
 
-def test_payroll_admin_reports_are_registered_only_for_an_active_admin():
-    admin = user(security.PAYROLL_ADMIN, status=1)
-    names = {item.name for item in payroll_tools(principal(admin), Database(admin))}
-    assert set(PAYROLL_ADMIN_REPORTS) <= names
-
-    for level in (
-        security.EMPLOYEE,
-        security.RECRUITER,
-        security.HR_ADMIN,
-    ):
-        record = user(level, status=1)
-        role_names = {item.name for item in payroll_tools(principal(record), Database(record))}
-        assert set(PAYROLL_ADMIN_REPORTS).isdisjoint(role_names)
-    # QA #29: Super Admin gets the same payroll run reports.
-    super_admin = user(security.ORGANIZATION_ADMIN, status=1)
-    assert set(PAYROLL_ADMIN_REPORTS) <= {
-        item.name for item in payroll_tools(principal(super_admin), Database(super_admin))
-    }
-
-    inactive = user(security.PAYROLL_ADMIN, status=0)
-    inactive_names = {item.name for item in payroll_tools(principal(inactive), Database(inactive))}
-    assert set(PAYROLL_ADMIN_REPORTS).isdisjoint(inactive_names)
-
-    deleted = user(security.PAYROLL_ADMIN, status=1)
-    deleted.deleted = True
-    with pytest.raises(HTTPException) as denied:
-        payroll_tools(principal(deleted), Database(deleted))
-    assert denied.value.status_code == 401
-
-
-def test_payroll_admin_reports_use_the_authenticated_admin_and_approved_fields(monkeypatch):
-    record = user(security.PAYROLL_ADMIN, status=1)
-    current = principal(record)
-    other_id = uuid.uuid4()
-    run_code = uuid.uuid4()
-    payroll_run = SimpleNamespace(
-        payroll_run_code=run_code,
-        pay_period="2026-04",
-        lifecycle_status="preparing",
-    )
-    calls = []
-
-    def summary(*, payroll_run_code, current_user, db):
-        calls.append(("summary", payroll_run_code, current_user))
-        return SimpleNamespace(
-            payroll_run_code=str(payroll_run_code),
-            pay_period="2026-04",
-            lifecycle_status="preparing",
-            total_payslips=2,
-            draft_count=1,
-            reviewed_count=1,
-            rejected_count=0,
-            published_count=0,
-            financial_published_payslip_count=0,
-            gross_earnings=Decimal("1000.00"),
-            total_deductions=Decimal("100.00"),
-            net_pay=Decimal("900.00"),
-            pdf_url="https://files.example/payslip.pdf",
-            pan="ABCDE1234F",
-            uan="100000000000",
-            aadhaar="999988887777",
-            bank_account="123456789012",
-            employee_snapshot={"account": "secret"},
-        )
-
-    def completeness(db, *, payroll_run, missing_basis, offset, limit):
-        calls.append(("completeness", payroll_run.payroll_run_code, missing_basis, offset, limit))
-        return {
-            "expected_employee_count": 120,
-            "linked_payslip_count": 0,
-            "published_payslip_count": 0,
-            "missing_employee_count": 120,
-            "missing_employees": [_missing_payroll_employee(index) for index in range(120)],
-        }
-
-    def queue(*, current_user, db, payroll_run_code, lifecycle_status, include_history, offset, limit):
-        calls.append((
-            "queue",
-            payroll_run_code,
-            current_user,
-            lifecycle_status,
-            include_history,
-            offset,
-            limit,
-        ))
-        return SimpleNamespace(
-            payroll_run_code=str(payroll_run_code),
-            pay_period="2026-04",
-            total=40,
-            offset=offset,
-            limit=limit,
-            draft_count=40,
-            reviewed_count=0,
-            rejected_count=0,
-            published_count=0,
-            pdf_path="payslips/secret.pdf",
-            payslips=[_queue_payslip(index) for index in range(40)],
-        )
-
-    def load_run(db, payroll_run_code):
-        calls.append(("run", payroll_run_code))
-        return payroll_run
-
-    monkeypatch.setattr("services.ai.payroll.tools.getPayrollRunSummary", summary)
-    monkeypatch.setattr("services.ai.payroll.tools._payroll_run", load_run)
-    monkeypatch.setattr("services.ai.payroll.tools.payroll_run_completeness", completeness)
-    monkeypatch.setattr("services.ai.payroll.tools.getAdminPayslips", queue)
-    tools = {item.name: item for item in payroll_tools(current, Database(record))}
-
-    with pytest.raises(ValidationError):
-        tools["list_payroll_run_summary"].args_schema.model_validate({
-            "payroll_run_code": str(run_code),
-            "member_id": str(other_id),
-            "access_level": 4,
-        })
-    with pytest.raises(ValidationError):
-        tools["list_payroll_run_completeness"].args_schema.model_validate({
-            "payroll_run_code": str(run_code),
-            "missing_basis": "everyone",
-            "limit": 101,
-        })
-    with pytest.raises(ValidationError):
-        tools["list_admin_payslip_queue"].args_schema.model_validate({
-            "payroll_run_code": str(run_code),
-            "lifecycle_status": "paid",
-            "actor_user_id": str(other_id),
-        })
-
-    summary_result = json.loads(tools["list_payroll_run_summary"].invoke({
-        "payroll_run_code": str(run_code),
-    }))
-    completeness_result = json.loads(tools["list_payroll_run_completeness"].invoke({
-        "payroll_run_code": str(run_code),
-        "missing_basis": "published",
-        "offset": 10,
-        "limit": 100,
-    }))
-    queue_result = json.loads(tools["list_admin_payslip_queue"].invoke({
-        "payroll_run_code": str(run_code),
-        "lifecycle_status": "draft",
-        "include_history": False,
-        "offset": 0,
-        "limit": 20,
-    }))
-
-    assert calls == [
-        ("summary", run_code, current),
-        ("run", run_code),
-        ("completeness", run_code, "published", 10, 100),
-        ("queue", run_code, current, "draft", False, 0, 20),
-    ]
-    assert set(summary_result) == {
-        "payroll_run_code",
-        "pay_period",
-        "lifecycle_status",
-        "total_payslips",
-        "draft_count",
-        "reviewed_count",
-        "rejected_count",
-        "published_count",
-        "financial_published_payslip_count",
-        "gross_earnings",
-        "total_deductions",
-        "net_pay",
-    }
-    assert len(completeness_result["missing_employees"]) == 100
-    assert set(completeness_result["missing_employees"][0]) == {
-        "employee_user_id",
-        "first_name",
-        "last_name",
-    }
-    assert completeness_result["offset"] == 10
-    assert completeness_result["limit"] == 100
-    assert len(queue_result["payslips"]) == 20
-    assert set(queue_result["payslips"][0]) == {
-        "payslip_code",
-        "employee_user_id",
-        "employee_first_name",
-        "employee_last_name",
-        "pay_period",
-        "payslip_name",
-        "lifecycle_status",
-        "version",
-        "created_at",
-        "reviewed_at",
-        "rejected_at",
-        "rejection_reason",
-        "published_at",
-    }
-    rendered = json.dumps({
-        "summary": summary_result,
-        "completeness": completeness_result,
-        "queue": queue_result,
-    })
-    assert "payslip.pdf" not in rendered
-    assert "secret.pdf" not in rendered
-    assert "ABCDE1234F" not in rendered
-    assert "100000000000" not in rendered
-    assert "999988887777" not in rendered
-    assert "123456789012" not in rendered
-    assert "employee_snapshot" not in rendered
-    assert str(other_id) not in rendered
-
-
-def test_payroll_admin_report_execution_denies_other_roles_and_rolls_back(monkeypatch):
-    record = user(security.PAYROLL_ADMIN, status=1)
-    db = RecoveringDatabase(record)
-    run_code = str(uuid.uuid4())
-    calls = {"count": 0}
-
-    def forbidden(*args, **kwargs):
-        calls["count"] += 1
-        raise AssertionError("the payroll service was called")
-
-    monkeypatch.setattr("services.ai.payroll.tools.getPayrollRunSummary", forbidden)
-    monkeypatch.setattr("services.ai.payroll.tools.payroll_run_completeness", forbidden)
-    monkeypatch.setattr("services.ai.payroll.tools.getAdminPayslips", forbidden)
-    tools = {item.name: item for item in payroll_tools(principal(record), db)}
-
-    for level in (
-        security.EMPLOYEE,
-        security.RECRUITER,
-        security.HR_ADMIN,
-    ):
-        record.accessLevel = level
-        summary = json.loads(tools["list_payroll_run_summary"].invoke({"payroll_run_code": run_code}))
-        completeness = json.loads(tools["list_payroll_run_completeness"].invoke({"payroll_run_code": run_code}))
-        queue = json.loads(tools["list_admin_payslip_queue"].invoke({"payroll_run_code": run_code}))
-        assert summary == completeness == queue == {"error": "Access denied"}
-
-    record.accessLevel = security.PAYROLL_ADMIN
-    record.status = 0
-    inactive = json.loads(tools["list_payroll_run_summary"].invoke({"payroll_run_code": run_code}))
-    assert inactive == {"error": "Inactive account cannot run the payslip workflow"}
-
-    record.status = 1
-    record.deleted = True
-    deleted = tools["list_payroll_run_summary"].invoke({"payroll_run_code": run_code})
-    record.deleted = False
-
-    def fail_summary(*, payroll_run_code, current_user, db):
-        raise SQLAlchemyError("SELECT secret_pan FROM nc_payslip")
-
-    monkeypatch.setattr("services.ai.payroll.tools.getPayrollRunSummary", fail_summary)
-    rollbacks_before_failure = db.rollbacks
-    failed = tools["list_payroll_run_summary"].invoke({"payroll_run_code": run_code})
-    names = {item.name for item in payroll_tools(principal(record), db)}
-
-    assert calls["count"] == 0
-    assert "could not be read" in deleted
-    assert "account is not active" not in deleted
-    assert "could not be read" in failed
-    assert "secret_pan" not in failed
-    assert "SELECT" not in failed
-    assert db.rollbacks == rollbacks_before_failure + 1
-    assert {
-        "createPayrollRun",
-        "calculatePayrollRun",
-        "publishPayrollRun",
-        "downloadAdminPayslip",
-        "reviewPayslip",
-        "rejectPayslip",
-        "createCompensationVersion",
-    }.isdisjoint(names)
-
-
 def _missing_payroll_employee(index):
     return SimpleNamespace(
         user_id=uuid.UUID(int=index + 1),
@@ -4126,6 +3398,10 @@ def _queue_payslip(index):
 
 
 def test_database_error_rolls_back_before_the_next_tool(monkeypatch):
+    monkeypatch.setattr(
+        "services.ai.payslip.availability.get_payslip_document_store",
+        lambda **kwargs: SimpleNamespace(exists=lambda ref: True),
+    )
     record = user(security.EMPLOYEE)
     db = RecoveringDatabase(record)
     calls = {"balances": 0, "payslips": 0}
@@ -4136,24 +3412,22 @@ def test_database_error_rolls_back_before_the_next_tool(monkeypatch):
 
     def payslips(*args, **kwargs):
         calls["payslips"] += 1
-        return {
-            "total": 1,
-            "offset": 0,
-            "limit": 20,
-            "payslips": [_published_payslip()],
-        }
+        return SimpleNamespace(
+            payslip_code=uuid.uuid4(), pay_period="2026-04", payslip_drive_file_id="fixture",
+            payslip_storage_provider="google_drive", payslip_s3_object_key=None,
+        )
 
     model = ScriptedModel([
         AIMessage(content="", tool_calls=[
             tool_call("list_leave_balances", "leave"),
-            tool_call("list_published_payslips", "payslip"),
+            tool_call("check_my_payslip", "payslip", {"pay_period": "2026-04"}),
         ]),
         AIMessage(content="Payslip 2026-04 is available."),
     ])
     monkeypatch.setattr("services.ai.graph.build_chat_model", lambda: model)
     monkeypatch.setattr("services.ai.leave.tools.resolve_active_employee", lambda db, member_id: SimpleNamespace(job_code=uuid.uuid4()))
     monkeypatch.setattr("services.ai.leave.tools.list_balances", balances)
-    monkeypatch.setattr("services.ai.payroll.tools.list_own_published_payslips", payslips)
+    monkeypatch.setattr("services.ai.payslip.availability.resolve_own_published_payslip", payslips)
 
     answer = run_assistant("Show leave and payslip", [], principal(record), db)
 
@@ -4196,6 +3470,10 @@ def test_duplicate_tool_calls_run_once_and_keep_unique_ids(monkeypatch):
 
 
 def test_missing_and_duplicate_tool_call_ids_are_paired(monkeypatch):
+    monkeypatch.setattr(
+        "services.ai.payslip.availability.get_payslip_document_store",
+        lambda **kwargs: SimpleNamespace(exists=lambda ref: True),
+    )
     record = user(security.EMPLOYEE)
     model = ScriptedModel([
         AIMessage(
@@ -4203,7 +3481,7 @@ def test_missing_and_duplicate_tool_call_ids_are_paired(monkeypatch):
             additional_kwargs={"tool_calls": [{"id": "same"}]},
             tool_calls=[
                 {"name": "list_leave_balances", "args": {}, "id": "same", "type": "tool_call"},
-                {"name": "list_published_payslips", "args": {}, "id": "same", "type": "tool_call"},
+                {"name": "check_my_payslip", "args": {"pay_period": "latest"}, "id": "same", "type": "tool_call"},
                 {"name": "read_employment_facts", "args": {}, "id": "  ", "type": "tool_call"},
             ],
         ),
@@ -4214,8 +3492,11 @@ def test_missing_and_duplicate_tool_call_ids_are_paired(monkeypatch):
     monkeypatch.setattr("services.ai.leave.tools.list_balances", lambda *args, **kwargs: (_balance_mapping("1"),))
     monkeypatch.setattr("services.ai.leave.tools.read_own_employment", lambda *args, **kwargs: _employment_mapping())
     monkeypatch.setattr(
-        "services.ai.payroll.tools.list_own_published_payslips",
-        lambda *args, **kwargs: {"total": 0, "offset": 0, "limit": 20, "payslips": []},
+        "services.ai.payslip.availability.resolve_own_published_payslip",
+        lambda *args, **kwargs: SimpleNamespace(
+            payslip_code=uuid.uuid4(), pay_period="2026-04", payslip_drive_file_id="fixture",
+            payslip_storage_provider="google_drive", payslip_s3_object_key=None,
+        ),
     )
 
     answer = run_assistant("Read three things", [], principal(record), Database(record))
@@ -4484,150 +3765,6 @@ def test_missing_leave_mapping_fields_fail_closed(monkeypatch):
     assert rendered == {"error": "The leave information could not be read."}
     assert "ABCDE1234F" not in json.dumps(rendered)
     assert "EL" not in json.dumps(rendered)
-
-
-def test_payroll_reads_project_allowlisted_fields_and_intent_errors_roll_back(monkeypatch):
-    record = user(security.PAYROLL_ADMIN, status=1)
-    db = RecoveringDatabase(record)
-
-    def payslips(*args, **kwargs):
-        return {
-            "status": "success",
-            "message": "Published payslips fetched successfully",
-            "total": 1,
-            "offset": 0,
-            "limit": 20,
-            "payslips": [{
-                "payslip_code": "payslip-1",
-                "pay_period": "2026-04",
-                "payslip_name": "April",
-                "version": 1,
-                "published_at": None,
-                "lifecycle_status": "published",
-                "gross_earnings": "1000.00",
-                "total_deductions": "100.00",
-                "net_pay": "900.00",
-                "has_document": False,
-                "pdf_path": "secret.pdf",
-                "pan": "ABCDE1234F",
-            }],
-        }
-
-    def tax(**kwargs):
-        return SimpleNamespace(
-            status="success",
-            message="Published annual tax computations fetched",
-            total=1,
-            offset=0,
-            limit=20,
-            computations=[SimpleNamespace(
-                tax_computation_code="tax-1",
-                employee_user_id=record.user_id,
-                tax_year="2026-27",
-                version=1,
-                projected_annual_income=Decimal("1.00"),
-                taxable_income=Decimal("1.00"),
-                projected_annual_tax=Decimal("1.00"),
-                tds_deducted_ytd=Decimal("1.00"),
-                remaining_tds=Decimal("0.00"),
-                recommended_monthly_tds=Decimal("0.00"),
-                lifecycle_status="published",
-                created_at=None,
-                published_at=None,
-                statement_file_path="tax/secret.pdf",
-                pan="ABCDE1234F",
-            )],
-        )
-
-    def notifications(**kwargs):
-        return {
-            "notifications": [{
-                "notification_code": "note-1",
-                "notification_type": "payslip_published",
-                "title": "Payslip",
-                "body": "April is published",
-                "resource_code": "payslip-1",
-                "delivery_status": "stored",
-                "email_delivery_status": "pending",
-                "email_sent_at": None,
-                "created_at": None,
-                "read_at": None,
-                "bank_account": "123456789012",
-            }],
-        }
-
-    def runs(**kwargs):
-        return SimpleNamespace(
-            total=1,
-            offset=0,
-            limit=20,
-            payroll_runs=[SimpleNamespace(
-                payroll_run_code="run-1",
-                pay_period="2026-04",
-                lifecycle_status="preparing",
-                created_at=None,
-                published_at=None,
-                gross_earnings="gross-earnings-must-stay-hidden",
-            )],
-        )
-
-    monkeypatch.setattr("services.ai.payroll.tools.list_own_published_payslips", payslips)
-    monkeypatch.setattr("services.ai.payroll.tools.get_my_annual_tax", tax)
-    monkeypatch.setattr("services.ai.payroll.tools.getNotifications", notifications)
-    monkeypatch.setattr("services.ai.payroll.tools.getPayrollRuns", runs)
-    tools = {item.name: item for item in payroll_tools(principal(record), db)}
-    published = json.loads(tools["list_published_payslips"].invoke({})) if "list_published_payslips" in tools else None
-    record.accessLevel = security.EMPLOYEE
-    employee_tools_for_record = {
-        item.name: item for item in payroll_tools(principal(record), db)
-    }
-    published = json.loads(employee_tools_for_record["list_published_payslips"].invoke({}))
-    annual = json.loads(employee_tools_for_record["list_my_annual_tax"].invoke({"tax_year": "2026-27"}))
-    notes = json.loads(employee_tools_for_record["list_payroll_notifications"].invoke({}))
-    record.accessLevel = security.PAYROLL_ADMIN
-    admin_tools = {item.name: item for item in payroll_tools(principal(record), db)}
-    run_list = json.loads(admin_tools["list_payroll_runs"].invoke({}))
-
-    def explode():
-        raise SQLAlchemyError("SELECT secret_file FROM nc_payslip")
-
-    monkeypatch.setattr(
-        "services.ai.payroll.tools.view_payslip",
-        SimpleNamespace(invoke=lambda payload: explode()),
-    )
-    before = db.rollbacks
-    failed = admin_tools["view_payslip_intent"].invoke({})
-    rendered = json.dumps({
-        "published": published,
-        "annual": annual,
-        "notes": notes,
-        "runs": run_list,
-        "failed": failed,
-    })
-
-    assert published["payslips"] == [{
-        "payslip_code": "payslip-1",
-        "pay_period": "2026-04",
-        "payslip_name": "April",
-        "version": 1,
-        "published_at": None,
-        "lifecycle_status": "published",
-        "has_document": False,
-    }]
-    # QA #3: pay figures never reach the assistant.
-    assert "1000.00" not in rendered and "900.00" not in rendered
-    assert "net_pay" not in json.dumps(published)
-    assert "statement_file_path" not in rendered
-    assert "secret.pdf" not in rendered
-    assert "ABCDE1234F" not in rendered
-    assert "123456789012" not in rendered
-    assert "gross-earnings-must-stay-hidden" not in rendered
-    assert notes["notifications"][0]["body"] == "April is published"
-    assert run_list["payroll_runs"][0]["pay_period"] == "2026-04"
-    assert "could not be read" in failed
-    assert "secret_file" not in failed
-    assert "SELECT" not in failed
-    assert db.rollbacks == before + 1
 
 
 def test_public_errors_are_limited_to_approved_sentences():
@@ -4964,109 +4101,7 @@ class _CountedQuery(Query):
         return self.total
 
 
-class _PayrollProposalDatabase(Database):
-    def __init__(self, record, payroll_run, reviewed=1):
-        super().__init__(record)
-        self.payroll_run = payroll_run
-        self.reviewed = reviewed
-
-    def query(self, model):
-        name = getattr(model, "__name__", "")
-        if name == "nc_payroll_run":
-            return _CountedQuery(self.payroll_run)
-        if name == "nc_payslip":
-            return _CountedQuery(None, self.reviewed)
-        return Query(self.user)
-
-    def rollback(self):
-        return None
-
-
-class _PayrollClaimSession(_ClaimSession):
-    def __init__(self, store, now, admin, payroll_run):
-        super().__init__(store, now)
-        self.admin = admin
-        self.payroll_run = payroll_run
-        self._model = None
-
-    def query(self, model):
-        self._model = model
-        return self
-
-    def filter(self, *args, **kwargs):
-        return self
-
-    def with_for_update(self):
-        return self
-
-    def first(self):
-        if getattr(self._model, "__name__", "") == "nc_payroll_run":
-            return self.payroll_run
-        return self.admin
-
-
 # --- QA #3 / #4: payslips in chat carry no figures and ask which month ------------
-
-
-def _two_published_months(*args, **kwargs):
-    rows = [dict(_published_payslip(), payslip_code=f"payslip-{m}", pay_period=f"2026-{m}") for m in ("10", "09")]
-    return {"total": 2, "offset": 0, "limit": 24, "payslips": rows}
-
-
-def test_payslip_chat_asks_which_month_when_several_exist(monkeypatch):
-    from services.ai.payroll.tools import period_choice
-    from services.ai.payslip.actions import clear_payslip_action, take_payslip_action
-
-    monkeypatch.setattr("services.ai.payroll.tools.list_own_published_payslips", _two_published_months)
-    member = uuid.uuid4()
-
-    choice = period_choice(None, member, pay_period=None, payslip_code=None, use_latest=False)
-    assert choice["needs_pay_period"] is True
-    assert choice["available_pay_periods"] == ["2026-10", "2026-09"]
-    # A named month, a code or an explicit "latest" never triggers the question.
-    assert period_choice(None, member, pay_period="2026-09", payslip_code=None, use_latest=False) is None
-    assert period_choice(None, member, pay_period=None, payslip_code=uuid.uuid4(), use_latest=False) is None
-    assert period_choice(None, member, pay_period=None, payslip_code=None, use_latest=True) is None
-
-    record = user(security.EMPLOYEE, status=1)
-    tools = {item.name: item for item in payroll_tools(principal(record), Database(record))}
-    clear_payslip_action()
-    asked = json.loads(tools["view_payslip_intent"].invoke({}))
-    assert asked["needs_pay_period"] is True and asked["intent"] == "view_payslip"
-    # No buttons until the user picks a month.
-    assert take_payslip_action() is None
-    detail = json.loads(tools["get_my_payslip_details"].invoke({}))
-    assert detail["needs_pay_period"] is True
-
-
-def test_payslip_chat_single_month_needs_no_question(monkeypatch):
-    from services.ai.payroll.tools import period_choice
-
-    monkeypatch.setattr(
-        "services.ai.payroll.tools.list_own_published_payslips",
-        lambda *a, **k: {"total": 1, "offset": 0, "limit": 24, "payslips": [_published_payslip()]},
-    )
-    assert period_choice(None, uuid.uuid4(), pay_period=None, payslip_code=None, use_latest=False) is None
-
-
-def test_payslip_detail_in_chat_has_no_pay_figures(monkeypatch):
-    def detail(*args, **kwargs):
-        return dict(
-            _published_payslip(),
-            earnings=[{"line_key": "basic", "label": "Basic", "amount": "700.00"}],
-            deductions=[{"line_key": "pf", "label": "PF", "amount": "84.00"}],
-        )
-
-    monkeypatch.setattr("services.ai.payroll.tools.own_published_payslip_detail", detail)
-    record = user(security.EMPLOYEE, status=1)
-    tools = {item.name: item for item in payroll_tools(principal(record), Database(record))}
-    rendered = tools["get_my_payslip_details"].invoke({"pay_period": "2026-04"})
-    shown = json.loads(rendered)
-
-    assert shown["pay_period"] == "2026-04"
-    assert "PDF" in shown["amounts"]
-    for hidden in ("1000.00", "100.00", "900.00", "700.00", "84.00", "net_pay", "earnings", "deductions"):
-        assert hidden not in rendered
 
 
 def test_payslip_action_survives_a_copied_tool_context():
@@ -5087,18 +4122,6 @@ def test_payslip_action_survives_a_copied_tool_context():
     contextvars.copy_context().run(record_payslip_action, action)
     assert take_payslip_action() == action
     assert take_payslip_action() is None
-
-
-def test_payslip_list_also_asks_which_month(monkeypatch):
-    # Live QA: after listing, the model must not pick a month itself.
-    monkeypatch.setattr("services.ai.payroll.tools.list_own_published_payslips", _two_published_months)
-    record = user(security.EMPLOYEE, status=1)
-    tools = {item.name: item for item in payroll_tools(principal(record), Database(record))}
-    listed = json.loads(tools["list_published_payslips"].invoke({}))
-    assert listed["needs_pay_period"] is True
-    assert listed["available_pay_periods"] == ["2026-10", "2026-09"]
-    one = json.loads(tools["list_published_payslips"].invoke({"pay_period": "2026-10"}))
-    assert "needs_pay_period" not in one
 
 
 def test_leave_status_is_accepted_however_it_is_written():

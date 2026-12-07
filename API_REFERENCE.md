@@ -240,25 +240,6 @@ This document provides text-based API documentation for the current backend impl
 
 ---
 
-## Compensation APIs
-
-Modular payroll compensation lives under `/api/1.0` (`endpoints/payroll/compensation.py`). Obsolete legacy routes (`/addCompensationDetails`, `/updateCompensationDetails`, `/getCompensationDetails`, `/getMemberCompensationDetails`, `/compensation`) are not registered.
-
-### `POST /createCompensationVersion`
-- **Auth:** Required (payroll admin)
-- **Request body:** compensation version payload (`employee_user_id`, effective dates, pay components)
-- **Response:** created compensation version
-
-### `GET /getActiveCompensation`
-- **Auth:** Required
-- **Response:** active compensation version for the caller (or managed employee when authorized)
-
-### `GET /getCompensationHistory`
-- **Auth:** Required
-- **Response:** compensation version history
-
----
-
 ## Job Posting APIs
 
 ### `GET /getJobPosting`
@@ -524,41 +505,15 @@ Modular payroll compensation lives under `/api/1.0` (`endpoints/payroll/compensa
 
 ## Payslip APIs
 
-### `POST /addPayslip`
-- **Auth:** Required
-- **Request body (JSON):**
-  - `job_code`
-  - `payslip_name`
-  - `payslip_status` (currently ignored and forced active in code)
-  - `payslip_month`
-  - `payslip_year`
-  - `payslip_file_path`
-  - `created_by` (present in schema; created_by is also set from token)
-- **Response (success):**
-  - `status`
-  - `message`
-  - `payslip_code`
+All routes use the signed-in employee's identity.
 
-### `GET /getPayslip`
-- **Auth:** Required
-- **Request body:** None
-- **Response (success):**
-  - `status`
-  - `message`
-  - `payslips`
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/1.0/getPayslip` | Lists the employee's current published Drive and S3 records. Supports optional `pay_period`, `offset`, and `limit`. |
+| `GET /api/1.0/viewPayslip?payslip_code=<uuid>` | Returns the employee's PDF with inline disposition. |
+| `GET /api/1.0/downloadFile?payslip_code=<uuid>` | Returns the employee's PDF as an attachment. |
 
-### `GET /downloadFile`
-- **Auth:** Required
-- **Query params:**
-  - `file_path` (absolute or project-relative path)
-- **Response:**
-  - file download stream (`application/octet-stream`)
-- **Possible errors:**
-  - `403` out-of-root path
-  - `404` file not found
-  - `400` invalid path
-
----
+A file request for an unavailable or differently owned record returns `404`. A storage outage returns `503`. The external payroll process uploads PDFs and registers them in PostgreSQL.
 
 ## Leave management
 

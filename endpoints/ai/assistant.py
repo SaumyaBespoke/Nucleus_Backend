@@ -76,16 +76,6 @@ from services.ai.employee.photo_action import clear_photo_action, take_photo_act
 router = APIRouter()
 
 
-def _client_history(history) -> list[dict]:
-    turns = []
-    for turn in list(history or []):
-        text = turn.text if hasattr(turn, "text") else turn["text"]
-        role = turn.role if hasattr(turn, "role") else turn["role"]
-        if role in {"user", "assistant"} and text:
-            turns.append({"role": role, "text": text})
-    return turns
-
-
 @router.post("/ai/conversations", response_model=CreateConversationResponse)
 def create_conversation(
     current_user: dict = Depends(security.get_current_user),
@@ -162,14 +152,6 @@ def nucleus_chat(
         raise HTTPException(status_code=404, detail=CONVERSATION_UNAVAILABLE) from exc
     except SQLAlchemyError as exc:
         raise HTTPException(status_code=503, detail="AI assistant is unavailable") from exc
-    # Prefer server-owned turns. Client history is only a bootstrap when the
-    # client has not yet been issued a conversation id.
-    if stored_history:
-        history = stored_history
-    elif body.conversation_id is None:
-        history = _client_history(body.history)
-    else:
-        history = []
     bind_conversation(conversation_id)
     bind_memory_context()
     bind_policy_cache(context)
@@ -183,7 +165,7 @@ def nucleus_chat(
     try:
         message = run_assistant(
             body.message,
-            history,
+            stored_history,
             current_user,
             db,
             context=context,
@@ -225,7 +207,6 @@ def nucleus_chat(
         if payslip_grant is not None:
             harvest_context(
                 {
-                    "payslip_code": str(payslip_grant.payslip_code),
                     "pay_period": payslip_grant.pay_period,
                 }
             )

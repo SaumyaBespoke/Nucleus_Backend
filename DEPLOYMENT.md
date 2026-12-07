@@ -108,7 +108,7 @@ Optional policy-document settings, both required before the Drive routes can rea
 
 ## Unified AI assistant
 
-The unified assistant stores conversations, messages, and single-use confirmation hashes in PostgreSQL (Alembic revisions `20261120_20` and `20261120_21`, included in `head`). There is no separate Payslip AI assistant; payroll/payslip actions go through `/api/1.0/ai/chat` and the modular Payroll APIs.
+The unified assistant stores conversations, messages, and single-use confirmation hashes in PostgreSQL (Alembic revisions `20261120_20` and `20261120_21`, included in `head`). The assistant checks the signed-in employee’s payslip availability through `/api/1.0/ai/chat`. The employee PDF endpoints fetch documents from private Drive or S3 storage.
 
 Before applying migrations on a shared database:
 
@@ -122,7 +122,7 @@ Required AI environment variables (values are secrets; keep them out of source c
 - `AI_MODEL_PROVIDER` (`openai` default, or `anthropic` / `google`)
 - Matching provider key and model name (`OPENAI_API_KEY` + `OPENAI_MODEL`, or Anthropic/Google equivalents)
 
-The API process must reach the same database that holds these AI tables. No separate confirmation worker is required; consume runs in the request transaction. Optional post-commit payroll email delivery is best-effort after a successful publish commit when `PAYROLL_EMAIL_ENABLED` and SMTP settings are configured.
+The API process must reach the same database that holds these AI tables. No separate confirmation worker is required; consume runs in the request transaction.
 
 ## Troubleshooting
 

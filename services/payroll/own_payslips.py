@@ -1,22 +1,20 @@
-"""Own published payslip reads for the authenticated member.
+"""Own published cloud payslip reads for the authenticated member.
 
 These helpers scope every query to ``member_id``. They do not grant access to
-another person's payslip. Role checks for admin queues stay elsewhere.
+another person's payslip.
 """
 
 from __future__ import annotations
 
-from decimal import Decimal
-from typing import Optional
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
-from models.payroll.payslip_lines import nc_payslip_line
 from models.payroll.payslips import nc_payslip
 from services.payroll.payslip_documents import payslip_has_document
 from services.payroll.payslip_versions import latest_payslip_version_filter
+from services.payroll.storage.types import PROVIDER_GOOGLE_DRIVE, PROVIDER_S3
 
 
 def _member_uuid(member_id) -> UUID:
@@ -28,9 +26,18 @@ def _member_uuid(member_id) -> UUID:
 
 def _own_published_query(db: Session, member_id, pay_period: str | None = None):
     member = _member_uuid(member_id)
-    query = db.query(nc_payslip).filter(
+    query = db.query(nc_payslip).options(load_only(
+        nc_payslip.payslip_code,
+        nc_payslip.pay_period,
+        nc_payslip.payslip_name,
+        nc_payslip.payslip_storage_provider,
+        nc_payslip.payslip_drive_file_id,
+        nc_payslip.payslip_file_path,
+        nc_payslip.payslip_s3_object_key,
+    )).filter(
         nc_payslip.job_code == member,
         nc_payslip.lifecycle_status == "published",
+        nc_payslip.payslip_storage_provider.in_((PROVIDER_GOOGLE_DRIVE, PROVIDER_S3)),
         nc_payslip.pay_period.isnot(None),
         latest_payslip_version_filter(published_only=True),
     )
@@ -64,7 +71,14 @@ def list_own_published_payslips(
         "total": total,
         "offset": offset,
         "limit": limit,
-        "payslips": [_summary(row) for row in payslips],
+        "payslips": [
+            {
+                "payslip_code": str(row.payslip_code),
+                "pay_period": row.pay_period,
+                "has_document": payslip_has_document(row),
+            }
+            for row in payslips
+        ],
     }
 
 
@@ -95,64 +109,3 @@ def resolve_own_published_payslip(
     if payslip is None:
         raise HTTPException(status_code=404, detail="Published payslip not found")
     return payslip
-
-
-def own_published_payslip_detail(
-    db: Session,
-    member_id,
-    *,
-    payslip_code: UUID | None = None,
-    pay_period: str | None = None,
-) -> dict:
-    """Return amounts and line items for one own published payslip."""
-    payslip = resolve_own_published_payslip(
-        db,
-        member_id,
-        payslip_code=payslip_code,
-        pay_period=pay_period,
-    )
-    lines = (
-        db.query(nc_payslip_line)
-        .filter(nc_payslip_line.payslip_code == payslip.payslip_code)
-        .order_by(nc_payslip_line.display_order.asc(), nc_payslip_line.line_key.asc())
-        .all()
-    )
-    detail = _summary(payslip)
-    detail["earnings"] = [
-        _line(row) for row in lines if row.line_type == "earning"
-    ]
-    detail["deductions"] = [
-        _line(row) for row in lines if row.line_type == "deduction"
-    ]
-    return detail
-
-
-def _money(value) -> Optional[str]:
-    if value is None:
-        return None
-    amount = value if isinstance(value, Decimal) else Decimal(str(value))
-    return format(amount, "f")
-
-
-def _summary(payslip: nc_payslip) -> dict:
-    return {
-        "payslip_code": str(payslip.payslip_code),
-        "pay_period": payslip.pay_period,
-        "payslip_name": payslip.payslip_name,
-        "version": payslip.version,
-        "published_at": payslip.published_at,
-        "lifecycle_status": payslip.lifecycle_status,
-        "gross_earnings": _money(payslip.gross_earnings),
-        "total_deductions": _money(payslip.total_deductions),
-        "net_pay": _money(payslip.net_pay),
-        "has_document": payslip_has_document(payslip),
-    }
-
-
-def _line(row: nc_payslip_line) -> dict:
-    return {
-        "line_key": row.line_key,
-        "display_label": row.display_label,
-        "amount": _money(row.amount),
-        "line_type": row.line_type,
-    }

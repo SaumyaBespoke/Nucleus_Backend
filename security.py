@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session
 from database import JWT_ALGORITHM, JWT_EXP_MINUTES, JWT_SECRET, get_db
 
 # Central access levels. Login labels for 1, 2, and 3 stay the existing
-# strings. 4 is Payroll Admin. 5 is HR Admin. Any other integer is
-# unsupported and is not an administrator.
+# strings. Legacy level 4 logs in as Employee until the cleanup migration.
+# Level 5 is HR Admin. Unknown levels are unsupported.
 EMPLOYEE = 1
 EMPLOYEE_ACCESS_LEVEL = EMPLOYEE
 RECRUITER = 2
@@ -24,7 +24,6 @@ ACCESS_ROLES = {
     EMPLOYEE: "user",
     RECRUITER: "recruiter",
     ORGANIZATION_ADMIN: "admin",
-    PAYROLL_ADMIN: "payroll_admin",
     HR_ADMIN: "hr_admin",
 }
 _HR_ADMIN_REQUIRED = "HR Admin access is required"
@@ -132,13 +131,17 @@ def get_request_user(current_user: dict, db):
     return user
 
 
+def effective_access_level(access_level: int) -> int:
+    return EMPLOYEE if access_level == PAYROLL_ADMIN else access_level
+
+
 def access_name(access_level: int) -> str:
     """Return the login label for a known access level.
 
     An unknown level is ``unsupported``. It is not reported as admin.
     """
 
-    return ACCESS_ROLES.get(access_level, "unsupported")
+    return ACCESS_ROLES.get(effective_access_level(access_level), "unsupported")
 
 
 def require_roles(current_user: dict, db, allowed_access_levels: tuple[int, ...]):
@@ -150,7 +153,7 @@ def require_roles(current_user: dict, db, allowed_access_levels: tuple[int, ...]
     Request bodies and query parameters are not consulted.
     """
     user = get_request_user(current_user, db)
-    if user.accessLevel not in allowed_access_levels:
+    if effective_access_level(user.accessLevel) not in allowed_access_levels:
         raise HTTPException(status_code=403, detail="Access denied")
     return user
 

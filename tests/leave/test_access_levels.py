@@ -84,10 +84,10 @@ def test_login_labels_match_the_central_map():
     assert access_name(RECRUITER) == "recruiter"
     assert access_name(ORGANIZATION_ADMIN) == "admin"
     assert access_name(HR_ADMIN) == "hr_admin"
-    assert access_name(PAYROLL_ADMIN) == "payroll_admin"
+    assert access_name(PAYROLL_ADMIN) == "user"
     assert access_name(0) == "unsupported"
     assert access_name(99) == "unsupported"
-    assert set(ACCESS_ROLES) == {1, 2, 3, 4, 5}
+    assert set(ACCESS_ROLES) == {1, 2, 3, 5}
 
 
 def test_login_returns_the_stored_label(client, db):
@@ -107,7 +107,7 @@ def test_login_returns_the_stored_label(client, db):
         labels.append(response.json()["access"])
         assert response.json()["member_id"] == str(user.user_id)
 
-    assert labels == ["user", "recruiter", "admin", "hr_admin", "payroll_admin", "unsupported"]
+    assert labels == ["user", "recruiter", "admin", "hr_admin", "user", "unsupported"]
 
 
 def test_require_roles_reads_the_database_not_the_request(db):
@@ -168,9 +168,7 @@ def test_only_organization_admin_can_assign_known_levels(client, db):
     assert unsupported.json()["message"] == "unsupported access level"
 
     created_payroll = _create(org_admin, PAYROLL_ADMIN)
-    assert created_payroll.status_code == 200, created_payroll.text
-    stored_payroll = db.query(nc_user).filter(nc_user.user_id == created_payroll.json()["member_id"]).one()
-    assert stored_payroll.accessLevel == PAYROLL_ADMIN
+    assert created_payroll.status_code == 422, created_payroll.text
 
     created = _create(org_admin, HR_ADMIN)
     assert created.status_code == 200, created.text
@@ -327,9 +325,7 @@ def test_organization_admin_can_change_another_users_access_level(client, db):
     assert unsupported.json()["message"] == "unsupported access level"
 
     payroll_admin = _update(admin, employee.user_id, PAYROLL_ADMIN)
-    assert payroll_admin.status_code == 200, payroll_admin.text
-    assert payroll_admin.json()["accessLevel"] == PAYROLL_ADMIN
-    assert payroll_admin.json()["access"] == "payroll_admin"
+    assert payroll_admin.status_code == 422, payroll_admin.text
     assert _update(admin, deleted_target.user_id, HR_ADMIN).status_code == 404
     assert _update(admin, missing, HR_ADMIN).status_code == 404
 

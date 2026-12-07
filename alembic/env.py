@@ -15,17 +15,11 @@ import models.familyDetails  # noqa: F401
 import models.identificationDetails  # noqa: F401
 import models.onlinePresence  # noqa: F401
 import models.bankDetails  # noqa: F401
-import models.compensationDetails  # noqa: F401
 import models.project  # noqa: F401
 import models.client  # noqa: F401
 import models.jobDetails  # noqa: F401
 import models.leaves  # noqa: F401
-import models.payroll.audit  # noqa: F401
-import models.payroll.notifications  # noqa: F401
-import models.payroll.payslip_lines  # noqa: F401
 import models.payroll.payslips  # noqa: F401
-import models.payroll.runs  # noqa: F401
-import models.payroll.tax  # noqa: F401
 import models.ai_confirmation  # noqa: F401
 
 # Employee Details module models

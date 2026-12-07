@@ -1,6 +1,6 @@
 """Request-scoped payslip view/download actions for the unified assistant.
 
-Intent tools resolve an owned published payslip and record a structured
+The availability tool resolves an owned published payslip and records a structured
 action the chat response can return to the client. This does not open a
 file; the authenticated document endpoints do that.
 """

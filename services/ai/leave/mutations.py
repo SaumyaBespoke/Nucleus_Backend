@@ -10,7 +10,6 @@ import uuid
 from utils.decimal_formatting import format_quantity
 
 from services.ai.employee.mutations import EMPLOYEE_HANDLERS
-from services.ai.payroll.mutations import PAYROLL_HANDLERS
 from services.leave.decision_service import DecisionConflict, decide
 from services.leave.request_service import cancel_request, submit_request
 from services.leave.team_service import apply_for_report, cancel_for_report
@@ -284,7 +283,6 @@ HANDLERS = {
 }
 
 HANDLERS.update(EMPLOYEE_HANDLERS)
-HANDLERS.update(PAYROLL_HANDLERS)
 
 from services.ai.hr.mutations import HR_HANDLERS  # noqa: E402
 

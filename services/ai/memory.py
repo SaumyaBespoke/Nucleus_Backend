@@ -24,14 +24,12 @@ MODEL_HISTORY_LIMIT = 12
 HISTORY_PAGE_LIMIT = 50
 MESSAGE_BODY_LIMIT = 4000
 
-CONTEXT_MODULES = frozenset({"employee", "leave", "payroll"})
+CONTEXT_MODULES = frozenset({"employee", "leave", "payslip"})
 CONTEXT_KEYS = frozenset({
     "module",
     "task",
     "leave_request_code",
-    "payroll_run_code",
     "employee_code",
-    "payslip_code",
     "date_from",
     "date_to",
     "pay_period",
@@ -65,9 +63,9 @@ WHERE conversation_id = :conversation_id
 
 APPEND_MESSAGE_SQL = """
 INSERT INTO nc_ai_message (
-    message_id, conversation_id, role, body, created_at
+    message_id, conversation_id, role, body, created_at, delivery_era
 ) VALUES (
-    :message_id, :conversation_id, :role, :body, clock_timestamp()
+    :message_id, :conversation_id, :role, :body, clock_timestamp(), true
 )
 """
 
@@ -77,6 +75,7 @@ FROM nc_ai_message AS message
 JOIN nc_ai_conversation AS conversation
   ON conversation.conversation_id = message.conversation_id
 WHERE message.conversation_id = :conversation_id
+  AND message.delivery_era
   AND conversation.member_id = :member_id
 """
 
@@ -86,6 +85,7 @@ FROM nc_ai_message AS message
 JOIN nc_ai_conversation AS conversation
   ON conversation.conversation_id = message.conversation_id
 WHERE message.conversation_id = :conversation_id
+  AND message.delivery_era
   AND conversation.member_id = :member_id
 ORDER BY message.created_at ASC, message.message_id ASC
 OFFSET :offset
@@ -100,6 +100,7 @@ FROM (
     JOIN nc_ai_conversation AS conversation
       ON conversation.conversation_id = message.conversation_id
     WHERE message.conversation_id = :conversation_id
+      AND message.delivery_era
       AND conversation.member_id = :member_id
     ORDER BY message.created_at DESC, message.message_id DESC
     LIMIT :limit
@@ -119,7 +120,7 @@ SELECT conversation.conversation_id,
        (
            SELECT message.body
            FROM nc_ai_message AS message
-           WHERE message.conversation_id = conversation.conversation_id
+           WHERE message.conversation_id = conversation.conversation_id AND message.delivery_era
              AND message.role = 'user'
            ORDER BY message.created_at ASC, message.message_id ASC
            LIMIT 1
@@ -127,13 +128,13 @@ SELECT conversation.conversation_id,
        (
            SELECT max(message.created_at)
            FROM nc_ai_message AS message
-           WHERE message.conversation_id = conversation.conversation_id
+           WHERE message.conversation_id = conversation.conversation_id AND message.delivery_era
        ) AS last_message_at
 FROM nc_ai_conversation AS conversation
 WHERE conversation.member_id = :member_id
   AND EXISTS (
       SELECT 1 FROM nc_ai_message AS message
-      WHERE message.conversation_id = conversation.conversation_id
+      WHERE message.conversation_id = conversation.conversation_id AND message.delivery_era
   )
 ORDER BY last_message_at DESC, conversation.conversation_id DESC
 LIMIT :limit
@@ -193,6 +194,8 @@ def sanitize_context(value) -> dict:
     """Keep only the allowlisted follow-up references."""
     if not isinstance(value, dict):
         return {}
+    if value.get("module") == "payroll":
+        return {}
     cleaned = {}
     for key, item in value.items():
         if key not in CONTEXT_KEYS:
@@ -207,7 +210,7 @@ def sanitize_context(value) -> dict:
                 if task and not _FORBIDDEN_TEXT.search(task):
                     cleaned[key] = task
             continue
-        if key in {"leave_request_code", "payroll_run_code", "payslip_code"}:
+        if key == "leave_request_code":
             text_value = str(item)
             if _UUID_RE.fullmatch(text_value):
                 cleaned[key] = text_value.lower()
@@ -256,8 +259,8 @@ def merge_context(existing, updates) -> dict:
     merged.update(change)
     if "leave_request_code" in change:
         merged["module"] = "leave"
-    elif "payroll_run_code" in change or "payslip_code" in change or "pay_period" in change:
-        merged["module"] = "payroll"
+    elif "pay_period" in change:
+        merged["module"] = "payslip"
     elif "employee_code" in change:
         merged["module"] = "employee"
     elif "policy_file_id" in change or "policy_document_name" in change:
@@ -274,8 +277,6 @@ def _module_for_action(action) -> str | None:
         return "leave"
     if action.startswith("set_employee_"):
         return "employee"
-    if action.startswith("publish_payroll"):
-        return "payroll"
     return None
 
 
@@ -289,7 +290,7 @@ def harvest_context(value) -> dict:
     if not isinstance(value, dict):
         return {}
     found = {}
-    for collection in ("rows", "payslips", "payroll_runs", "requests", "computations"):
+    for collection in ("rows", "requests"):
         rows = value.get(collection)
         if not isinstance(rows, list):
             continue
@@ -548,8 +549,8 @@ def context_prompt(context: dict) -> str | None:
     ]
     if cleaned.get("leave_request_code"):
         parts.append("For leave follow-ups, re-read that leave request before answering.")
-    if cleaned.get("payroll_run_code") or cleaned.get("payslip_code") or cleaned.get("pay_period"):
-        parts.append("For payroll follow-ups, re-read the current payroll or payslip records before answering.")
+    if cleaned.get("pay_period"):
+        parts.append("For a payslip follow-up, check current availability for the referenced month.")
     if cleaned.get("employee_code"):
         parts.append("For employee follow-ups, re-read the authorized employee profile before answering.")
     if cleaned.get("policy_file_id") or cleaned.get("policy_document_name"):

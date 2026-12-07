@@ -17,13 +17,11 @@ from services.people_admin import PROFILE_CREATOR_LEVELS
 EMPLOYEE = "employee"
 MANAGER = "manager"
 HR_ADMIN = "hr_admin"
-PAYROLL_ADMIN = "payroll_admin"
 SUPER_ADMIN = "super_admin"
 
 _ADMIN_PERSONA = {
     security.ORGANIZATION_ADMIN: SUPER_ADMIN,
     security.HR_ADMIN: HR_ADMIN,
-    security.PAYROLL_ADMIN: PAYROLL_ADMIN,
 }
 
 

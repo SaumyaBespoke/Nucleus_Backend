@@ -10,7 +10,6 @@ from sqlalchemy.exc import IntegrityError
 
 from services.notifications.inbox import (
     MODULE_EMPLOYEE_DETAILS,
-    MODULE_PAYROLL,
     create_in_app_notification,
 )
 from services.notifications.employee_events import (
@@ -92,7 +91,7 @@ def test_create_in_app_notification_inserts_row():
     row = create_in_app_notification(
         session,
         recipient_user_id=recipient,
-        module=MODULE_PAYROLL,
+        module=MODULE_EMPLOYEE_DETAILS,
         notification_type="payslip_published",
         title="New payslip available",
         body="Your payslip for 2026-10 is now available.",
@@ -101,7 +100,7 @@ def test_create_in_app_notification_inserts_row():
     )
     assert row is not None
     assert len(session.added) == 1
-    assert session.added[0].module == MODULE_PAYROLL
+    assert session.added[0].module == MODULE_EMPLOYEE_DETAILS
     assert "140000" not in session.added[0].body
 
 
@@ -110,7 +109,7 @@ def test_create_in_app_notification_dedupes_on_resource_key_unique():
     result = create_in_app_notification(
         session,
         recipient_user_id=uuid.uuid4(),
-        module=MODULE_PAYROLL,
+        module=MODULE_EMPLOYEE_DETAILS,
         notification_type="payslip_published",
         title="New payslip available",
         body="Your payslip for 2026-10 is now available.",
@@ -125,7 +124,7 @@ def test_create_in_app_notification_propagates_foreign_key_failure():
         create_in_app_notification(
             session,
             recipient_user_id=uuid.uuid4(),
-            module=MODULE_PAYROLL,
+            module=MODULE_EMPLOYEE_DETAILS,
             notification_type="payslip_published",
             title="New payslip available",
             body="Your payslip for 2026-10 is now available.",
@@ -140,7 +139,7 @@ def test_create_in_app_notification_propagates_check_constraint_failure():
         create_in_app_notification(
             session,
             recipient_user_id=uuid.uuid4(),
-            module=MODULE_PAYROLL,
+            module=MODULE_EMPLOYEE_DETAILS,
             notification_type="payslip_published",
             title="New payslip available",
             body="Your payslip for 2026-10 is now available.",
@@ -317,56 +316,3 @@ def test_leave_notification_tool_requests_lms_module_only(monkeypatch):
     assert seen["module"] == "lms"
     assert seen["user_id"] == member_id
     assert body[0]["title"] == "Leave approved"
-
-
-def test_annual_tax_destination_matches_frontend_deep_link():
-    from services.notifications.inbox import ANNUAL_TAX_DESTINATION
-
-    assert ANNUAL_TAX_DESTINATION == (
-        "/dashboard?open=time-payroll&view=annual-tax-statements"
-    )
-
-
-def test_annual_tax_publish_queues_unified_inbox_and_dedupes(monkeypatch):
-    from services.notifications.inbox import ANNUAL_TAX_DESTINATION, MODULE_PAYROLL
-    from services.payroll.notifications import queue_annual_tax_published_notification
-
-    employee_id = uuid.uuid4()
-    tax_code = uuid.uuid4()
-    computation = SimpleNamespace(
-        employee_user_id=employee_id,
-        tax_year="2026-27",
-        tax_computation_code=tax_code,
-    )
-    session = _FakeSession()
-    first = queue_annual_tax_published_notification(session, computation, created_by=uuid.uuid4())
-    assert first is not None
-    # Legacy payroll notification row + unified inbox row.
-    assert len(session.added) == 2
-    payroll_row, inbox_row = session.added
-    assert payroll_row.notification_type == "annual_tax_computation_published"
-    assert payroll_row.user_id == employee_id
-    assert inbox_row.module == MODULE_PAYROLL
-    assert inbox_row.recipient_user_id == employee_id
-    assert inbox_row.resource_key == f"annual_tax_computation_published:{tax_code}"
-    assert inbox_row.destination == ANNUAL_TAX_DESTINATION
-    assert "Form 16" not in inbox_row.body
-
-    # Retry with duplicate resource_key must not add a second inbox row.
-    # Legacy payroll row succeeds; unified inbox hits the dedupe unique index.
-    class _TaxSession(_FakeSession):
-        def add(self, row):
-            if getattr(row, "resource_key", None) and not self._failed:
-                self._failed = True
-                raise _dedupe_integrity_error()
-            self.added.append(row)
-
-    dedupe_session = _TaxSession()
-    queue_annual_tax_published_notification(dedupe_session, computation, created_by=uuid.uuid4())
-    inbox_rows = [row for row in dedupe_session.added if getattr(row, "resource_key", None)]
-    assert inbox_rows == []
-    assert any(
-        getattr(row, "notification_type", None) == "annual_tax_computation_published"
-        and not getattr(row, "resource_key", None)
-        for row in dedupe_session.added
-    )

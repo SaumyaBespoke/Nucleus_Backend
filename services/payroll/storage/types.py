@@ -6,9 +6,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 
-PROVIDER_LOCAL = "local"
 PROVIDER_GOOGLE_DRIVE = "google_drive"
-SUPPORTED_PROVIDERS = frozenset({PROVIDER_LOCAL, PROVIDER_GOOGLE_DRIVE})
+PROVIDER_S3 = "s3"
 
 
 class PayslipDocumentStorageError(Exception):
@@ -21,17 +20,16 @@ class PayslipDocumentStorageConfigError(PayslipDocumentStorageError):
 
 @dataclass(frozen=True)
 class StoredPayslipDocument:
-    """Locator recorded after a successful store. Used for rollback cleanup."""
+    """Private cloud locator attached to a payslip."""
 
     provider: str
-    local_path: Optional[str] = None
     drive_file_id: Optional[str] = None
+    s3_object_key: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class ResolvedPayslipDocument:
-    """Private PDF bytes or a local path ready for download."""
+    """Private PDF ready for download."""
 
     filename: str
-    path: Optional[str] = None
-    content: Optional[bytes] = None
+    content: bytes

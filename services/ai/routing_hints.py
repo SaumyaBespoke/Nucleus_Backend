@@ -168,22 +168,19 @@ def about_another_person(message: str) -> bool:
     return bool(_OTHER_PERSON.search(text)) and not _SELF.search(text)
 
 
-# QA: "Show my latest payslip" was answered from list_published_payslips, so the
-# chat never got a payslip action and no Download button appeared.
 PAYSLIP_OPEN_QUESTION = re.compile(
     r"\b(show|view|see|open|download|get|send|give)\b.*\b(pay\s*slip|payslip|salary\s*slip)s?\b"
-    r"|\b(pay\s*slip|payslip|salary\s*slip)s?\b.*\b(show|view|see|open|download)\b",
+    r"|\b(pay\s*slip|payslip|salary\s*slip)s?\b.*\b(show|view|see|open|download|available|ready)\b",
     re.IGNORECASE,
 )
 # Only the signed-in user's own payslip ("my payslip"); a named colleague is never routed here.
 OWN_PAYSLIP = re.compile(r"\b(my|mine|i)\b", re.IGNORECASE)
 PAYSLIP_LATEST = re.compile(r"\b(latest|last|recent|most\s+recent|current)\b", re.IGNORECASE)
 PAYSLIP_HINT = (
-    "Routing: this asks to see or download a payslip. Call view_payslip_intent (or download_payslip_intent "
-    "for a download) now; it is the only way the Download button appears. Do not answer from "
-    "list_published_payslips or earlier messages."
+    "Routing: check the signed-in employee's own payslip with check_my_payslip "
+    "for the requested YYYY-MM. Ask for a month if needed."
 )
-PAYSLIP_LATEST_HINT = PAYSLIP_HINT + " The user asked for the latest one: pass use_latest=true."
+PAYSLIP_LATEST_HINT = "Routing: call check_my_payslip with pay_period=latest."
 CALENDAR_QUESTION = re.compile(r"\b(calendar|holiday\s*list|holidays)\b", re.IGNORECASE)
 CALENDAR_HINT = (
     "Routing: this asks for the company calendar, which is in scope. Call read_holiday_calendar and answer "

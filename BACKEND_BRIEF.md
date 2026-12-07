@@ -10,7 +10,7 @@ Nucleus Backend is a FastAPI + SQLAlchemy service for HRMS workflows including:
 - employee profile management
 - contact and family details
 - referral and job posting workflows
-- compensation and payslip data
+- employee payslip delivery metadata
 - project/client/job role mapping
 - leave balance and leave request management
 
@@ -24,7 +24,6 @@ Primary API base path: `/api/1.0`
 - PostgreSQL
 - Pydantic schemas
 - JWT auth
-- Playwright + Jinja2 (for payslip rendering utility scripts)
 
 ## 3) High-Level Architecture
 
@@ -47,7 +46,6 @@ Primary API base path: `/api/1.0`
   - request/response data contracts
 - `endpoints/`
   - API route handlers grouped by domain
-- `payslips/`
   - HTML template + CSS + rendering script for PDF generation
 
 ## 4) Domain Modules (Endpoints)
@@ -123,16 +121,9 @@ Health check:
 - Existing implementation currently uses `Base.metadata.create_all(...)`.
 - For production evolution and rollback safety, migration tooling (Alembic) is recommended.
 
-## 9) Payslip Rendering Utility
+## 9) Employee Payslips
 
-Script: `payslips/render_payslip.py`
-
-Supports:
-
-- dummy mode (`--source dummy`)
-- API mode (`--source api`) using bearer token and payslip endpoint payload
-
-Outputs generated PDF/HTML files to `payslips/output/`.
+The backend serves the employee’s own PDF from a registered cloud storage reference. See the README for registration and storage settings.
 
 ## 10) Operational Observations
 
@@ -238,19 +229,9 @@ Benefits:
 - lower risk of exposing internal tracebacks
 - clearer incident debugging via request correlation
 
-### 12.7 Payslip Rendering Technical Flow
+### 12.7 Payslip Delivery
 
-`payslips/render_payslip.py` executes:
-
-1. Parse CLI flags (`--source`, `--period`, `--token`, etc.).
-2. Build template context:
-   - dummy generator or
-   - API payload transform
-3. Render Jinja2 HTML from `payslips/templates/payslip.html`.
-4. Convert to PDF via Playwright Chromium.
-5. Write artifacts under `payslips/output/`.
-
-Current implementation also supports embedded logo rendering and API-backed field mapping.
+An external payroll process registers finalized cloud PDFs in PostgreSQL. Nucleus checks employee ownership before serving a file from Google Drive or S3.
 
 ### 12.8 Configuration and Environment Model
 
@@ -260,7 +241,7 @@ Core env vars:
 - `JWT_SECRET`
 - `JWT_ALGORITHM` (optional)
 - `JWT_EXP_MINUTES` (optional)
-- for payslip API scripting: `PAYSLIP_BEARER_TOKEN` (optional helper)
+- for payslip delivery: dedicated Drive or S3 settings from `.env.example`
 
 Operational best practice:
 

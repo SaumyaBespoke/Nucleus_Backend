@@ -16,13 +16,10 @@ from sqlalchemy.orm import Session
 from models.leave_notification import nc_notification
 
 MODULE_LMS = "lms"
-MODULE_PAYROLL = "payroll"
 MODULE_EMPLOYEE_DETAILS = "employee_details"
-SUPPORTED_MODULES = frozenset({MODULE_LMS, MODULE_PAYROLL, MODULE_EMPLOYEE_DETAILS})
+SUPPORTED_MODULES = frozenset({MODULE_LMS, MODULE_EMPLOYEE_DETAILS})
 
 LMS_DESTINATION = "/dashboard?open=time-payroll&view=leaves"
-PAYSLIP_DESTINATION = "/dashboard?open=time-payroll&view=payslips"
-ANNUAL_TAX_DESTINATION = "/dashboard?open=time-payroll&view=annual-tax-statements"
 EMPLOYEE_PROFILE_DESTINATION = "/dashboard?open=profile"
 
 # Partial unique index created by alembic revision 20261121_23.

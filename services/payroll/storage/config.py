@@ -7,38 +7,10 @@ uses the dedicated ``PAYSLIP_GOOGLE_DRIVE_*`` variables below.
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from services.payroll.storage.types import PayslipDocumentStorageConfigError
 
-from services.payroll.storage.types import (
-    PROVIDER_GOOGLE_DRIVE,
-    PROVIDER_LOCAL,
-    PayslipDocumentStorageConfigError,
-    PayslipDocumentStorageError,
-    SUPPORTED_PROVIDERS,
-)
-
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-
-PROVIDER_ENV = "PAYSLIP_STORAGE_PROVIDER"
-LOCAL_ROOT_ENV = "PAYSLIP_STORAGE_ROOT"
 DRIVE_FOLDER_ENV = "PAYSLIP_GOOGLE_DRIVE_FOLDER_ID"
 DRIVE_CREDENTIALS_ENV = "PAYSLIP_GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE"
-
-
-def configured_provider() -> str:
-    """Return the configured storage provider. Default remains local."""
-    value = os.getenv(PROVIDER_ENV, PROVIDER_LOCAL).strip().lower() or PROVIDER_LOCAL
-    if value not in SUPPORTED_PROVIDERS:
-        raise PayslipDocumentStorageConfigError(
-            f"{PROVIDER_ENV} must be one of: {', '.join(sorted(SUPPORTED_PROVIDERS))}"
-        )
-    return value
-
-
-def local_storage_root() -> Path:
-    configured = Path(os.getenv(LOCAL_ROOT_ENV, "payslips/output"))
-    root = configured if configured.is_absolute() else PROJECT_ROOT / configured
-    return root.resolve()
 
 
 def drive_folder_id() -> str:

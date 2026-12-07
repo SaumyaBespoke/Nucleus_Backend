@@ -202,7 +202,7 @@ def test_only_super_admin_creates_super_admins(client, db, level):
     assert db.query(nc_user).filter(nc_user.emailID == f"x-{level}@example.com").first() is None
 
 
-@pytest.mark.parametrize("new_level", [ORGANIZATION_ADMIN, HR_ADMIN, PAYROLL_ADMIN, RECRUITER, EMPLOYEE])
+@pytest.mark.parametrize("new_level", [ORGANIZATION_ADMIN, HR_ADMIN, RECRUITER, EMPLOYEE])
 def test_super_admin_changes_any_users_role(client, db, new_level):
     admin = _user(db, ORGANIZATION_ADMIN)
     target = _user(db, EMPLOYEE if new_level != EMPLOYEE else HR_ADMIN)
@@ -263,7 +263,7 @@ def test_user_list_is_super_admin_only(client, db):
     assert response.status_code == 200
     payload = response.json()
     assert {role["label"] for role in payload["roles"]} == {
-        "Super Admin", "HR Admin", "Payroll Admin", "Recruiter", "Employee",
+        "Super Admin", "HR Admin", "Recruiter", "Employee",
     }
     listed = {row["member_id"] for row in payload["users"]}
     assert {str(admin.user_id), str(hr.user_id)} <= listed
