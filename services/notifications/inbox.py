@@ -1,8 +1,7 @@
 """Create centralized in-app notifications without a second store.
 
-LMS continues to materialize rows via the leave outbox worker. Payroll and
-employee_details call ``create_in_app_notification`` in the same database
-transaction as the business write. Duplicate ``resource_key`` values are
+LMS uses the leave outbox worker. Employee details use the service below.
+Payslip delivery adds inbox rows in the registration transaction. Duplicate ``resource_key`` values are
 ignored so retries do not create a second inbox row.
 """
 
@@ -17,7 +16,8 @@ from models.leave_notification import nc_notification
 
 MODULE_LMS = "lms"
 MODULE_EMPLOYEE_DETAILS = "employee_details"
-SUPPORTED_MODULES = frozenset({MODULE_LMS, MODULE_EMPLOYEE_DETAILS})
+MODULE_PAYSLIP = "payslip"
+SUPPORTED_MODULES = frozenset({MODULE_LMS, MODULE_EMPLOYEE_DETAILS, MODULE_PAYSLIP})
 
 LMS_DESTINATION = "/dashboard?open=time-payroll&view=leaves"
 EMPLOYEE_PROFILE_DESTINATION = "/dashboard?open=profile"

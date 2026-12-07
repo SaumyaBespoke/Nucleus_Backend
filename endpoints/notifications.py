@@ -33,7 +33,7 @@ def get_notifications(
     db: Session = Depends(get_db),
     module: str | None = Query(
         default=None,
-        pattern=r"^(lms|employee_details)$",
+        pattern=r"^(lms|employee_details|payslip)$",
     ),
     unread_only: bool = Query(default=False),
     offset: int = Query(default=0, ge=0),
@@ -103,7 +103,7 @@ def read_all_notifications(
 def clear_all(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db),
-    module: str | None = Query(default=None, pattern=r"^(lms|employee_details)$"),
+    module: str | None = Query(default=None, pattern=r"^(lms|employee_details|payslip)$"),
 ):
     """Clear every notification from the signed-in user's own inbox (optionally one module)."""
     member_id = actor_id(current_user)

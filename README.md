@@ -147,7 +147,9 @@ registering it in PostgreSQL. The app only serves registered Drive or S3 PDFs to
 
 Leave the unused locator columns, including `payslip_file_path`, null. Each row only needs document delivery metadata.
 Serialize registrations per employee and month. Use a new immutable file for a
-replacement. To revoke access for a month, withdraw all published versions for
+replacement and increment the version. PostgreSQL adds one private inbox
+notification when each cloud payslip or replacement becomes available. Replaying
+the same registration does not send another notification. To revoke access for a month, withdraw all published versions for
 that employee and month in one transaction, so older versions cannot reappear.
 
 Give the backend service account read access to the Drive PDFs. For S3, set

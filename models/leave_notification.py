@@ -38,7 +38,7 @@ _EVENT_TYPES = (
     "leave_approval_reminder",
 )
 _EVENT_SQL = ", ".join(f"'{name}'" for name in _EVENT_TYPES)
-_MODULES = ("lms", "payroll", "employee_details")
+_MODULES = ("lms", "payroll", "employee_details", "payslip")
 _MODULE_SQL = ", ".join(f"'{name}'" for name in _MODULES)
 
 
@@ -123,7 +123,7 @@ class nc_leave_outbox(Base):
 
 
 class nc_notification(Base):
-    """Centralized in-app notification row for LMS, payroll, and employee details."""
+    """Centralized in-app notification row for leave, employee details, and payslip delivery."""
 
     __tablename__ = "nc_notification"
     __table_args__ = (
