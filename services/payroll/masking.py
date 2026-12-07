@@ -2,8 +2,10 @@
 
 Payslip amounts are masked by default. Real figures are returned only:
 
-* to the employee who owns the payslip, in their own detail view and in the
-  PDF they download; and
+* in the PDF the owner downloads (every role);
+* in the owner's own detail view only when the owner is a Payroll Admin or
+  Super Admin. Employees, Managers and HR Admins never get figures on screen:
+  their detail view is masked too and they use Download; and
 * to an active Payroll Admin or Super Admin reviewing an unpublished payslip
   (draft, reviewed or rejected) in the approval queue.
 
@@ -43,3 +45,27 @@ def admin_may_view_amounts(payslip) -> bool:
     employee alone.
     """
     return getattr(payslip, "lifecycle_status", None) in UNPUBLISHED_REVIEW_STATES
+
+
+def may_view_own_amounts_on_screen(user) -> bool:
+    """Whether the payslip owner may see their own figures outside the PDF.
+
+    Only Payroll Admins and Super Admins. Everyone else downloads the PDF.
+    """
+    import security
+
+    return getattr(user, "accessLevel", None) in (
+        security.PAYROLL_ADMIN_ACCESS_LEVEL,
+        security.ORGANIZATION_ADMIN,
+    )
+
+
+def mask_payslip_detail(detail: dict) -> dict:
+    """Return a copy of a payslip detail with summary and line amounts masked."""
+    masked = mask_payslip_summary(detail)
+    for key in ("earnings", "deductions"):
+        if key in masked:
+            masked[key] = [
+                {**line, "amount": mask_amount(line.get("amount"))} for line in masked[key]
+            ]
+    return masked

@@ -168,6 +168,8 @@ class EmployeePayslipDetailResponse(BaseModel):
     total_deductions: Optional[str] = None
     net_pay: Optional[str] = None
     has_document: bool = False
+    # True for Employees, Managers and HR Admins: figures only in the PDF.
+    amounts_masked: bool = False
     earnings: List[EmployeePayslipLineItem] = Field(default_factory=list)
     deductions: List[EmployeePayslipLineItem] = Field(default_factory=list)
 

@@ -16,6 +16,8 @@ from sqlalchemy import text
 
 from database import get_db
 from main import app
+from models.contactinfo import nc_ContactDetails
+from models.emergencyContact import nc_EmergencyContact
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy import nc_company_holiday
@@ -37,7 +39,7 @@ PASSWORD = "Welcome#2026"
 def db(postgres_db):
     assert postgres_db.execute(text("SELECT current_database()")).scalar_one() == "nucleus_alembic_scratch"
     connection = postgres_db.connection()
-    for model in (nc_company_holiday, nc_leave_outbox, nc_notification):
+    for model in (nc_company_holiday, nc_leave_outbox, nc_notification, nc_ContactDetails, nc_EmergencyContact):
         model.__table__.create(connection, checkfirst=True)
     return postgres_db
 
@@ -334,6 +336,10 @@ def test_every_role_sees_the_same_org_chart(client, db):
     # Leave signals are present for everyone, not only managers.
     assert "on_leave_today" in find(worker_view, lead.user_id)
     assert find(worker_view, lead.user_id)["pending_approvals"] == 0
+    # QA #9: about a colleague, only name, email, phone, blood group and emergency number.
+    colleague = find(worker_view, lead.user_id)
+    assert {"name", "email", "phone", "blood_group", "emergency_contact_number"} <= set(colleague)
+    assert "date_of_joining" not in colleague
 
 
 def test_org_chart_shows_a_role_change_immediately(client, db):

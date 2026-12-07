@@ -39,6 +39,7 @@ from services.leave.policy_sync_service import synchronize_master_leave_policy
 from services.leave.decision_service import list_approvals
 from services.leave.employment_service import read_own_employment
 from services.leave.identity import EmployeeNotFound, resolve_active_employee
+from services.ai.leave.precheck import precheck_leave_change
 from services.notifications import list_notifications
 from services.notifications.inbox import MODULE_LMS
 from services.ai.leave.policy_qa import (
@@ -65,7 +66,12 @@ class ProposeLeaveArguments(BaseModel):
     end_date: date
     # A full day unless the user asks for a morning (first_half) or afternoon (second_half).
     portion: Literal["full", "first_half", "second_half"] = "full"
-    reason: Optional[str] = Field(default=None, max_length=500)
+    # No max_length here: an over-long reason must reach the leave service's
+    # check so the user is told the limit, instead of the model shortening it.
+    reason: Optional[str] = Field(
+        default=None,
+        description="The user's reason exactly as they wrote it. Never shorten, summarise or rewrite it.",
+    )
 
 
 class ProposeCancellationArguments(BaseModel):
@@ -699,6 +705,22 @@ def leave_tools(current_user: dict, db) -> list:
             days = _leave_days_check(db, start_date, end_date, portion)
             if days and "error" in days:
                 return days
+            from services.leave.request_service import submit_request
+
+            try:
+                job_code = resolve_active_employee(db, member_id).job_code
+            except Exception:  # noqa: BLE001 - only used to describe an overlap
+                job_code = None
+            refused = precheck_leave_change(
+                db,
+                lambda: submit_request(
+                    db, member_id=member_id, type_code=type_code, start_date=start_date,
+                    end_date=end_date, portion=portion, reason=reason,
+                ),
+                start_date=start_date, end_date=end_date, job_code=job_code,
+            )
+            if refused:
+                return refused
             arguments = {
                 "type_code": type_code,
                 "start_date": start_date.isoformat(),
@@ -727,6 +749,17 @@ def leave_tools(current_user: dict, db) -> list:
         """Prepare cancellation of the signed-in employee's own leave. This does not cancel it."""
 
         def _propose():
+            from services.leave.request_service import cancel_request
+
+            refused = precheck_leave_change(
+                db,
+                lambda: cancel_request(
+                    db, leave_request_code=leave_request_code, actor_user_id=member_id,
+                    session_ids=list(session_ids), reason=reason,
+                ),
+            )
+            if refused:
+                return refused
             arguments = {
                 "leave_request_code": str(leave_request_code),
                 "session_ids": [str(item) for item in session_ids],
@@ -1101,6 +1134,20 @@ def leave_tools(current_user: dict, db) -> list:
                 days = _leave_days_check(db, start_date, end_date, portion)
                 if days and "error" in days:
                     return days
+                from services.leave.team_service import apply_for_report
+
+                refused = precheck_leave_change(
+                    db,
+                    lambda: apply_for_report(
+                        db, manager_user_id=member_id, employee_user_id=employee_user_id,
+                        type_code=type_code, start_date=start_date, end_date=end_date,
+                        portion=portion, reason=reason,
+                    ),
+                    start_date=start_date, end_date=end_date, job_code=employee.job_code,
+                )
+                if refused:
+                    refused["error"] = refused["error"].replace("You already have", f"{employee.full_name or employee.first_name} already has")
+                    return refused
                 arguments = {
                     "employee_user_id": str(employee_user_id),
                     "type_code": type_code,
@@ -1135,6 +1182,17 @@ def leave_tools(current_user: dict, db) -> list:
             """Prepare cancellation of a direct report's leave. This does not cancel it."""
 
             def _propose():
+                from services.leave.team_service import cancel_for_report
+
+                refused = precheck_leave_change(
+                    db,
+                    lambda: cancel_for_report(
+                        db, manager_user_id=member_id, leave_request_code=leave_request_code,
+                        session_ids=list(session_ids), reason=reason,
+                    ),
+                )
+                if refused:
+                    return refused
                 arguments = {
                     "leave_request_code": str(leave_request_code),
                     "session_ids": [str(item) for item in session_ids],

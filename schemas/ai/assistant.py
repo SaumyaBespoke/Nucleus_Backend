@@ -380,6 +380,8 @@ class AssistantChatResponse(BaseModel):
     manager_leave_approvals: Optional[ManagerLeaveApprovalsResponse] = None
     team_members: Optional[TeamMembersResponse] = None
     team_leave_balances: Optional[TeamBalancesResponse] = None
+    # True when the chat should show an "Upload photo" button (QA #32).
+    profile_photo_upload: bool = False
 
 
 class CreateConversationResponse(BaseModel):

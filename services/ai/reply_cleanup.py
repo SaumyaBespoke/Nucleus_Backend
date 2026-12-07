@@ -16,7 +16,7 @@ import re
 # A sentence that is purely the assistant offering further help.
 _OFFER = re.compile(
     r"^\W*("
-    r"(please\s+)?(do\s+)?let me know\b"
+    r"(please\s+|just\s+)?(do\s+)?let me know\b"
     r"|feel free to\b"
     r"|(please\s+)?(don't|do not) hesitate\b"
     r"|is there anything else\b"
@@ -25,11 +25,14 @@ _OFFER = re.compile(
     r"|happy to help\b"
     r"|hope this helps\b"
     r"|next steps?\s*:"
-    r"|if (you|there)\b[^.!?]*\b(let me know|feel free|just ask|ask me|i can help|i'?m here|happy to help|i'?d be happy|i would be happy)\b"
+    r"|for (any )?(more|further|additional) (details|questions|queries|information|clarification|assistance)\b"
+    r"|if you (have|need) (any )?(further|more|other|additional) (questions|details|information|clarification|help|assistance)\b"
+    r"|if (you|there)\b[^.!?]*\b(let me know|feel free|just ask|ask me|i can help|i can assist|i'?m here|happy to help|i'?d be happy|i would be happy)\b"
     r")",
     re.IGNORECASE,
 )
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# A sentence ends at . ! or ?, optionally followed by a closing quote or bracket.
+_SENTENCE_END = re.compile(r"(?:(?<=[.!?])|(?<=[.!?][\"'”’)]))\s+")
 _MAX_OFFER_LENGTH = 240
 
 

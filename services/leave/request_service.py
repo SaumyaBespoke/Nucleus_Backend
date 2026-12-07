@@ -340,8 +340,8 @@ def cancel_request(
 
     Pending sessions release the original reservation. Approved sessions
     restore used quantity on those allocations. An approved request can be
-    cancelled by the employee only before ``start_date``. A pending request
-    is not date-gated. The header becomes ``cancelled`` only when every
+    cancelled by the employee only before ``start_date``; a pending request
+    until its last day (once every date has passed it goes through HR). The header becomes ``cancelled`` only when every
     session of the request is cancelled.
     """
 
@@ -617,6 +617,7 @@ def _outbox(
         "leave_request_code": str(request.leave_request_code),
         "job_code": str(employee.job_code),
         "user_id": str(employee.user_id),
+        "employee_name": _employee_name(employee),
         "type_code": request.type_code,
         "leave_year": request.leave_year,
         "start_date": request.start_date.isoformat(),
@@ -826,6 +827,12 @@ def _apply_cancellation(
     if actor_kind == "employee" and opening_status == "approved" and after_start:
         raise RequestForbidden(
             "an employee cannot cancel approved leave on or after the start date"
+        )
+    if actor_kind == "employee" and on > locked.end_date:
+        # QA TC-032: leave whose dates have all passed is history. Withdrawing
+        # it would silently rewrite the record, so it goes through HR instead.
+        raise RequestForbidden(
+            "an employee cannot cancel leave whose dates have already passed"
         )
     if actor_kind == "manager" and opening_status == "approved" and after_start:
         raise RequestForbidden(
@@ -1197,13 +1204,21 @@ def _cancellation_outbox(
     if employee is None:
         raise RequestError("employee does not exist")
     recipients, reviewers = _cancellation_recipients(session, request, employee)
+    cancelled_dates = [day.leave_date for day in _cancelled_request_days(session, days)] or [
+        request.start_date,
+        request.end_date,
+    ]
     payload = {
         "leave_request_code": str(request.leave_request_code),
         "leave_cancellation_id": str(cancellation.leave_cancellation_id),
         "job_code": str(request.job_code),
         "user_id": str(employee.user_id),
+        "employee_name": _employee_name(employee),
         "type_code": request.type_code,
         "leave_year": request.leave_year,
+        "start_date": min(cancelled_dates).isoformat(),
+        "end_date": max(cancelled_dates).isoformat(),
+        "quantity": format_quantity(sum((Decimal(str(day.quantity)) for day in days), Decimal("0"))),
         "status": request.status,
         "routed_to": request.routed_to,
         "assigned_approver_user_id": None
@@ -1229,6 +1244,24 @@ def _cancellation_outbox(
         )
     )
     session.flush()
+
+
+def _employee_name(employee: nc_EmployeeDetails) -> str:
+    """The name shown in leave notifications (so a manager sees who it is)."""
+    name = (employee.full_name or "").strip()
+    if not name:
+        name = " ".join(p for p in (employee.first_name, employee.last_name) if p).strip()
+    return name or "An employee"
+
+
+def _cancelled_request_days(session: Session, days) -> list[nc_leave_request_day]:
+    """The request-day rows behind the cancelled sessions."""
+    ids = [day.leave_request_day_id for day in days]
+    return list(
+        session.scalars(
+            select(nc_leave_request_day).where(nc_leave_request_day.leave_request_day_id.in_(ids))
+        )
+    )
 
 
 def _cancellation_recipients(

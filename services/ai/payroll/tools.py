@@ -150,7 +150,7 @@ def _record_list(result, collection: str, item_fields: tuple[str, ...]) -> dict:
 
 # Pay figures never reach the assistant (QA #3): no gross, deductions, net pay
 # or line amounts. The real figures stay in the payslip PDF, which the owner
-# opens with the View/Download buttons through the employee download route.
+# downloads with the Download button through the employee download route.
 _PAYSLIP_FIELDS = (
     "payslip_code",
     "pay_period",
@@ -163,7 +163,7 @@ _PAYSLIP_FIELDS = (
 _PAYSLIP_DETAIL_FIELDS = _PAYSLIP_FIELDS
 AMOUNTS_NOT_IN_CHAT = (
     "Pay figures are not shown in chat. They are in the payslip PDF, "
-    "which the user opens with the View or Download button."
+    "which the user gets with the Download payslip button."
 )
 _PERIOD_CHOICE_LIMIT = 24
 _TAX_FIELDS = (

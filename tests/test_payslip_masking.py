@@ -170,9 +170,27 @@ def test_owner_list_is_masked(client, db):
     assert _no_real_figures(response.json())
 
 
-def test_owner_detail_shows_real_figures(client, db):
+@pytest.mark.parametrize("level", [EMPLOYEE, HR_ADMIN, RECRUITER])
+def test_owner_detail_is_masked_for_employee_manager_and_hr(client, db, level):
     admin = _user(db, PAYROLL_ADMIN)
-    owner = _user(db, EMPLOYEE)
+    owner = _user(db, level)
+    payslip = _payslip(db, _run(db, admin), owner, "published")
+    response = client.get(
+        "/api/1.0/getPayslipDetail",
+        params={"payslip_code": str(payslip.payslip_code)},
+        headers=_auth(owner),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["net_pay"] == MASKED_AMOUNT
+    assert body["amounts_masked"] is True
+    assert _no_real_figures(body)
+
+
+@pytest.mark.parametrize("level", [PAYROLL_ADMIN, ORGANIZATION_ADMIN])
+def test_owner_detail_shows_real_figures_for_payroll_and_super_admin(client, db, level):
+    admin = _user(db, PAYROLL_ADMIN)
+    owner = _user(db, level)
     payslip = _payslip(db, _run(db, admin), owner, "published")
     response = client.get(
         "/api/1.0/getPayslipDetail",

@@ -1,9 +1,11 @@
 """One organisation chart, the same for every role.
 
-Every signed-in user sees the whole organisation with the same fields:
-name, role, work email, joining date, direct report count, whether the
-person is on approved leave today and how many leave approvals are waiting
-on them. Only ``is_viewer`` differs, to highlight the viewer's own card.
+Every signed-in user sees the whole organisation with the same fields.
+About a colleague, everyone sees only (read-only, QA tracker #9): name,
+work email, phone, blood group and primary emergency contact number, plus
+the chart facts (role, direct report count, on approved leave today and how
+many leave approvals are waiting on them). Only ``is_viewer`` differs, to
+highlight the viewer's own card.
 """
 
 from __future__ import annotations
@@ -12,6 +14,8 @@ from datetime import date
 
 from sqlalchemy import func, or_
 
+from models.contactinfo import nc_ContactDetails
+from models.emergencyContact import nc_EmergencyContact
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_request import nc_leave_request, nc_leave_request_day
 from models.user import nc_user
@@ -29,6 +33,30 @@ def _walk(node: dict):
     yield node
     for child in node["reports"]:
         yield from _walk(child)
+
+
+def _contact_numbers(db, job_codes: set) -> tuple[dict, dict]:
+    """Work phone and primary emergency contact number per employee (job_code)."""
+    if not job_codes:
+        return {}, {}
+    phones = {}
+    for job_code, mobile in (
+        db.query(nc_ContactDetails.job_code, nc_ContactDetails.mobile_number)
+        .filter(nc_ContactDetails.job_code.in_(job_codes), nc_ContactDetails.deleted.isnot(True))
+        .all()
+    ):
+        if mobile and job_code not in phones:
+            phones[job_code] = mobile.strip()
+    emergency = {}
+    for job_code, phone, is_primary in (
+        db.query(nc_EmergencyContact.job_code, nc_EmergencyContact.phone, nc_EmergencyContact.is_primary)
+        .filter(nc_EmergencyContact.job_code.in_(job_codes), nc_EmergencyContact.deleted.is_(False))
+        .order_by(nc_EmergencyContact.is_primary.desc())
+        .all()
+    ):
+        if phone and job_code not in emergency:
+            emergency[job_code] = phone.strip()
+    return phones, emergency
 
 
 def org_chart(db, viewer, today: date | None = None) -> dict:
@@ -69,6 +97,7 @@ def org_chart(db, viewer, today: date | None = None) -> dict:
         .all()
     }
     on_leave = {job_to_user[j] for j in on_leave_jobs if j in job_to_user}
+    phones, emergency = _contact_numbers(db, set(job_to_user))
 
     def build(user_id, seen: frozenset) -> dict:
         employee, user = people[user_id]
@@ -81,8 +110,10 @@ def org_chart(db, viewer, today: date | None = None) -> dict:
             "user_id": str(user_id),
             "name": _display_name(employee, user),
             "email": user.emailID,
+            "phone": phones.get(employee.job_code),
+            "blood_group": (employee.blood_group or "").strip() or None,
+            "emergency_contact_number": emergency.get(employee.job_code),
             "role": role,
-            "date_of_joining": employee.date_of_joining.isoformat() if employee.date_of_joining else None,
             "direct_reports": len(reports),
             "is_manager": bool(reports),
             "pending_approvals": int(pending.get(user_id, 0)),

@@ -22,7 +22,11 @@ from services.payroll.own_payslips import (
     own_published_payslip_detail,
     resolve_own_published_payslip,
 )
-from services.payroll.masking import mask_payslip_summary
+from services.payroll.masking import (
+    mask_payslip_detail,
+    mask_payslip_summary,
+    may_view_own_amounts_on_screen,
+)
 from services.payroll.payslip_documents import payslip_has_document, serve_payslip_pdf
 
 
@@ -39,8 +43,7 @@ def getPayslip(
 ):
     """Return the caller's latest published payslip(s), optionally for one month.
 
-    Amounts are masked. The owner sees real figures through
-    ``getPayslipDetail`` and the downloaded PDF.
+    Amounts are masked. Real figures are in the downloaded PDF.
     """
     user = security.get_request_user(current_user, db)
     result = list_own_published_payslips(
@@ -68,7 +71,11 @@ def getPayslipDetail(
     payslip_code: UUID | None = Query(default=None),
     pay_period: str | None = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
 ):
-    """Return amounts and line items for one of the caller's published payslips."""
+    """Return one of the caller's published payslips.
+
+    Amounts are masked for Employees, Managers and HR Admins (they download
+    the PDF instead); only a Payroll Admin or Super Admin owner gets figures.
+    """
     user = security.get_request_user(current_user, db)
     detail = own_published_payslip_detail(
         db,
@@ -76,6 +83,8 @@ def getPayslipDetail(
         payslip_code=payslip_code,
         pay_period=pay_period,
     )
+    if not may_view_own_amounts_on_screen(user):
+        detail = mask_payslip_detail(detail)
     return EmployeePayslipDetailResponse(
         status="success",
         message="Published payslip detail fetched successfully",

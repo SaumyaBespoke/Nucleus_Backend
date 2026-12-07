@@ -527,6 +527,10 @@ def _text(
         duration = f"{format_quantity(str(quantity).strip())} days"
 
     details = [leave_type]
+    # Managers and HR see who the leave belongs to (QA: name missing in notifications).
+    name = payload.get("employee_name")
+    if role != "employee" and isinstance(name, str) and name.strip():
+        details.insert(0, name.strip())
     if date_range:
         details.append(date_range)
     if duration:
@@ -546,7 +550,11 @@ def _text(
             title = "New leave request needs your approval"
             status_line = "Review leave request"
         elif role == "manager":
-            title = "New team leave request needs your approval"
+            title = (
+                f"{name.strip()} requested leave"
+                if isinstance(name, str) and name.strip()
+                else "New team leave request needs your approval"
+            )
             status_line = "Review leave request"
         else:
             title = "Leave request submitted"
@@ -570,11 +578,13 @@ def _text(
         status_line = "Decision: Rejected"
 
     elif event_type == "leave_cancelled":
-        title = (
-            "Your leave request was cancelled"
-            if role == "employee"
-            else "Leave request cancelled"
-        )
+        who = name.strip() if isinstance(name, str) and name.strip() else None
+        if role == "employee":
+            title = "Your leave request was cancelled"
+        elif who:
+            title = f"{who} cancelled leave" if payload.get("actor_kind") == "employee" else f"Leave cancelled for {who}"
+        else:
+            title = "Leave request cancelled"
         status_line = "Cancellation recorded"
 
     elif event_type == "leave_hr_override":

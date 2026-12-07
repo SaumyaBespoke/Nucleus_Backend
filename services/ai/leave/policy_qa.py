@@ -177,7 +177,9 @@ def _policy_guidance(*, structure_uncertain: bool, truncated: bool) -> str:
     parts = [
         "Answer only from these passages.",
         "Quote the document name and page or section when possible.",
-        "If the passages do not state the answer, say the document does not contain it.",
+        "Give a definite answer (Yes / No / the exact rule) and quote the section number.",
+        "If the passages do not state the answer, reply exactly: "
+        "'This is not covered in the HR policy document.' Do not guess or suggest alternatives.",
         "Do not invent leave entitlements, accrual, carry-forward, or eligibility rules.",
         "State a numeric leave entitlement only when the same passage clearly associates "
         "the leave type label with that number (for example in one Markdown table row).",

@@ -376,14 +376,15 @@ def test_employee_cancels_a_pending_request(db):
 
 
 def test_employee_pending_cancellation_on_or_after_start_records_the_date(db):
+    """Pending leave can still be withdrawn on its (last) day; the date is recorded."""
     employee, _manager, _reviewer_user, submitted = _office(db, manager=True)
     result = cancel_request(
         db,
         leave_request_code=submitted.leave_request_code,
         actor_user_id=employee.user_id,
         session_ids=_all_ids(submitted),
-        reason="pending after the start date",
-        as_of=AFTER,
+        reason="pending on the start date",
+        as_of=MONDAY,
     )
 
     assert result.status == "cancelled"
@@ -397,6 +398,22 @@ def test_employee_pending_cancellation_on_or_after_start_records_the_date(db):
     assert stored.actor_kind == "employee"
     assert stored.is_after_start is True
     assert _balance(db, employee.job_code).reserved_quantity == ZERO
+
+
+def test_employee_cannot_cancel_pending_leave_whose_dates_have_passed(db):
+    """QA TC-032: a past (historical) request is not silently withdrawn by the employee."""
+    employee, _manager, _reviewer_user, submitted = _office(db, manager=True)
+    before = _signature(db, employee.job_code)
+    with pytest.raises(RequestForbidden, match="dates have already passed"):
+        cancel_request(
+            db,
+            leave_request_code=submitted.leave_request_code,
+            actor_user_id=employee.user_id,
+            session_ids=_all_ids(submitted),
+            reason="pending after the leave date",
+            as_of=AFTER,
+        )
+    assert _signature(db, employee.job_code) == before
 
 
 def test_pending_cancellation_releases_the_reserved_quantity(db):

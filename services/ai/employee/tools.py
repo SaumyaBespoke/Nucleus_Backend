@@ -386,9 +386,23 @@ def employee_tools(current_user: dict, db) -> list:
 
         return tool_result(db, _propose, "The name-change request could not be prepared.")
 
+    @tool("offer_profile_photo_upload", args_schema=EmptyArguments)
+    def offer_profile_photo_upload() -> str:
+        """Show an Upload photo button so the signed-in user can add or change their own profile photo.
+
+        Call this whenever the user asks to add, upload, change or update their profile photo or picture.
+        You cannot receive images yourself; the button uploads a JPG, PNG or WEBP file (up to the size limit)
+        for the signed-in user only. Tell the user to press the Upload photo button below.
+        """
+        from services.ai.employee.photo_action import record_photo_action
+
+        record_photo_action()
+        return tool_result(db, lambda: {"upload_button_shown": True, "accepted_types": ["jpg", "png", "webp"]}, PROFILE_UNAVAILABLE)
+
     tools = [
         view_employee_profile,
         read_my_full_profile,
+        offer_profile_photo_upload,
         read_profile_completeness,
         read_job_role,
         propose_update_own_contact,

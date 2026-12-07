@@ -168,12 +168,43 @@ def about_another_person(message: str) -> bool:
     return bool(_OTHER_PERSON.search(text)) and not _SELF.search(text)
 
 
+# QA: "Show my latest payslip" was answered from list_published_payslips, so the
+# chat never got a payslip action and no Download button appeared.
+PAYSLIP_OPEN_QUESTION = re.compile(
+    r"\b(show|view|see|open|download|get|send|give)\b.*\b(pay\s*slip|payslip|salary\s*slip)s?\b"
+    r"|\b(pay\s*slip|payslip|salary\s*slip)s?\b.*\b(show|view|see|open|download)\b",
+    re.IGNORECASE,
+)
+# Only the signed-in user's own payslip ("my payslip"); a named colleague is never routed here.
+OWN_PAYSLIP = re.compile(r"\b(my|mine|i)\b", re.IGNORECASE)
+PAYSLIP_LATEST = re.compile(r"\b(latest|last|recent|most\s+recent|current)\b", re.IGNORECASE)
+PAYSLIP_HINT = (
+    "Routing: this asks to see or download a payslip. Call view_payslip_intent (or download_payslip_intent "
+    "for a download) now; it is the only way the Download button appears. Do not answer from "
+    "list_published_payslips or earlier messages."
+)
+PAYSLIP_LATEST_HINT = PAYSLIP_HINT + " The user asked for the latest one: pass use_latest=true."
+CALENDAR_QUESTION = re.compile(r"\b(calendar|holiday\s*list|holidays)\b", re.IGNORECASE)
+CALENDAR_HINT = (
+    "Routing: this asks for the company calendar, which is in scope. Call read_holiday_calendar and answer "
+    "with ONE Markdown table of the upcoming company holidays (Date, Day, Holiday; dates like 25 Dec 2026) "
+    "from today to the end of the year, plus the user's own upcoming approved or pending leave if they have any "
+    "(never rejected or cancelled requests). Never list month "
+    "names. End with one line: the full month view is on the Calendar page."
+)
+
+
 def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | None:
     """Return a routing reminder for employee self-service requests, if any."""
 
     text = (message or "").strip()
     if not text:
         return None
+    if PAYSLIP_OPEN_QUESTION.search(text) and OWN_PAYSLIP.search(text) and not about_another_person(text):
+        return PAYSLIP_LATEST_HINT if PAYSLIP_LATEST.search(text) else PAYSLIP_HINT
+    if CALENDAR_QUESTION.search(text) and not re.search(r"\b(apply|cancel|add|correct|change)\b", text, re.IGNORECASE):
+        # QA tracker #19: "show me the calendar" listed month names or was refused.
+        return CALENDAR_HINT
     if TEAM_BALANCE_QUESTION.search(text):
         # QA #26: one consistent balances table for the whole team, always fetched fresh.
         return TEAM_BALANCE_HINT

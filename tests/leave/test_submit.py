@@ -734,6 +734,7 @@ def test_manager_route_uses_the_identity_helper(db):
         "leave_request_code",
         "job_code",
         "user_id",
+        "employee_name",
         "type_code",
         "leave_year",
         "start_date",

@@ -122,7 +122,7 @@ def _seed_header(
     member_id,
     approver_id,
     status="pending",
-    leave_date="2026-11-23",
+    leave_date="2026-12-30",  # a future 2026 working day (was 23 Nov, now past)
 ):
     session = factory()
     try:
@@ -364,7 +364,7 @@ def test_postgres_employee_can_cancel_only_an_eligible_own_request(database):
             job_code=owned.job_code,
             member_id=owned.member_id,
             approver_id=approver_id,
-            leave_date="2026-11-25",
+            leave_date="2026-12-29",  # future: past leave cannot be withdrawn (QA TC-032)
         )
         _insert_confirmation(
             factory,
