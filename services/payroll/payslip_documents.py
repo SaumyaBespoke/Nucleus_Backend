@@ -30,20 +30,23 @@ def stored_ref_from_payslip(payslip) -> StoredPayslipDocument | None:
     return None
 
 
-DRIVE_VIEW_URL = "https://drive.google.com/file/d/{file_id}/view"
+# Drive files are private to the service account, so a Drive viewer link would show the
+# employee Google's request-access page. The app opens this authenticated backend route
+# instead, which streams the PDF inline after the same owner check as Download.
+BACKEND_VIEW_PATH = "/api/1.0/viewPayslip?payslip_code={payslip_code}"
 
 
 def payslip_view_url(payslip) -> str | None:
-    """A direct link that opens this payslip's PDF in Google Drive or S3, or None.
+    """Where this payslip's PDF can be viewed, or None.
 
-    S3: a short-lived pre-signed URL. Drive: the file's Drive viewer link (the
-    employee needs Drive access to that file). Call only after the owner check.
+    Drive: the authenticated backend view route (never a Drive URL). S3: a short-lived
+    pre-signed URL. Call only after the owner check.
     """
     ref = stored_ref_from_payslip(payslip)
     if ref is None:
         return None
     if ref.provider == PROVIDER_GOOGLE_DRIVE:
-        return DRIVE_VIEW_URL.format(file_id=ref.drive_file_id)
+        return BACKEND_VIEW_PATH.format(payslip_code=payslip.payslip_code)
     try:
         from services.payroll.storage.s3 import S3PayslipDocumentStore
 

@@ -105,12 +105,17 @@ def test_owner_can_list_view_and_download_with_no_admin_bypass(db, client, monke
         rows = listed.json()["payslips"]
         view_url = rows[0].pop("view_url")
         assert rows == [{"payslip_code": str(row.payslip_code), "pay_period": "2098-02", "has_document": True}]
-        # The View payslip link points straight at the file in Drive or S3.
-        assert ("drive.google.com/file/d/" in view_url) if provider == "google_drive" else (
+        # Drive: View goes through the authenticated backend route, never a Drive URL.
+        # S3: a short-lived pre-signed link.
+        backend_view = f"/api/1.0/viewPayslip?payslip_code={row.payslip_code}"
+        assert view_url == backend_view if provider == "google_drive" else (
             "private-fixture" in view_url and "fixture/file.pdf" in view_url
         )
         link = client.get("/api/1.0/payslipViewLink", params=params, headers=_auth(owner))
-        assert link.status_code == 200 and link.json()["view_url"].startswith("https://")
+        assert link.status_code == 200
+        assert link.json()["view_url"] == backend_view if provider == "google_drive" else (
+            link.json()["view_url"].startswith("https://")
+        )
         for path, disposition in [("viewPayslip", "inline"), ("downloadFile", "attachment")]:
             response = client.get(f"/api/1.0/{path}", params=params, headers=_auth(owner))
             assert response.status_code == 200, response.text

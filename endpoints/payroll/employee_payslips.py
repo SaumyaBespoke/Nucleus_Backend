@@ -16,7 +16,7 @@ class PayslipListItem(BaseModel):
     payslip_code: UUID
     pay_period: str
     has_document: bool
-    # Direct link to the PDF in Google Drive or S3 (S3 links expire after a few minutes).
+    # Drive: the authenticated /viewPayslip route. S3: a pre-signed link that expires in minutes.
     view_url: str | None = None
 
 
@@ -56,7 +56,7 @@ def payslip_view_link(
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
-    """A fresh direct link (Drive or S3) for one of the caller's own published payslips."""
+    """Where to view one of the caller's own published payslips (backend route for Drive, S3 link)."""
     user = security.get_request_user(current_user, db)
     payslip = resolve_own_published_payslip(db, user.user_id, payslip_code=payslip_code)
     url = payslip_view_url(payslip)

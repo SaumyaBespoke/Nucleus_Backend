@@ -1,9 +1,9 @@
-"""View payslip link: a direct Drive or S3 link, issued only for the owner's payslip (QA 07-Dec)."""
+"""View payslip link: the authenticated backend route for Drive, a short-lived link for S3."""
 
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
-from services.payroll.payslip_documents import DRIVE_VIEW_URL, payslip_view_url
+from services.payroll.payslip_documents import payslip_view_url
 from services.ai.routing_hints import ALL_HOLIDAYS_HINT, UPCOMING_HOLIDAYS_HINT, self_service_routing_hint
 
 
@@ -14,14 +14,17 @@ def _payslip(**kw):
         payslip_s3_object_key=None,
         payslip_file_path=None,
         pay_period="2026-11",
+        payslip_code="7b0c6f1e-0000-4000-8000-000000000001",
     )
     base.update(kw)
     return SimpleNamespace(**base)
 
 
-def test_drive_payslips_link_to_the_drive_viewer():
+def test_drive_payslips_view_through_the_authenticated_backend_route_not_drive():
     row = _payslip(payslip_storage_provider="google_drive", payslip_drive_file_id="abc123")
-    assert payslip_view_url(row) == DRIVE_VIEW_URL.format(file_id="abc123")
+    url = payslip_view_url(row)
+    assert url == "/api/1.0/viewPayslip?payslip_code=7b0c6f1e-0000-4000-8000-000000000001"
+    assert "drive.google.com" not in url and "abc123" not in url
 
 
 def test_s3_payslips_get_a_short_lived_presigned_link(monkeypatch):
