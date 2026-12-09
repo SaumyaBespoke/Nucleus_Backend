@@ -229,6 +229,26 @@ def _hr_updates_allowed(current_user: dict, db) -> bool:
     return True
 
 
+def _commit_name_change_decision(db, decide):
+    """Run one HR name-change decision from chat and commit it before success.
+
+    The approve and reject chat tools act immediately, so the tool is the
+    transaction owner for that decision, as the REST routes in
+    ``endpoints/self_service.py`` are for theirs. The service stages the
+    name, status, audit and notification rows without committing, and the
+    request session's ``get_db`` only closes, so without this commit the
+    decision is discarded. Other tools in the same turn stage no writes on
+    the request session (proposals use their own session, prechecks roll
+    back their savepoints), so this commit carries only the decision.
+
+    A failed decision or commit propagates to ``tool_result``, which rolls
+    the session back and reports the failure instead of success.
+    """
+    result = decide()
+    db.commit()
+    return result
+
+
 def _propose_employment(db, member_id, tool_name, arguments, preview, unavailable):
     def _propose():
         security.require_roles({"member_id": str(member_id)}, db, (security.HR_ADMIN,))
@@ -420,11 +440,14 @@ def employee_tools(current_user: dict, db) -> list:
         """Immediately approve a pending legal name-change request as HR Admin."""
 
         def _approve():
-            request = approve_name_change(
+            request = _commit_name_change_decision(
                 db,
-                current_user=current_user,
-                request_id=request_id,
-                decision_note=decision_note,
+                lambda: approve_name_change(
+                    db,
+                    current_user=current_user,
+                    request_id=request_id,
+                    decision_note=decision_note,
+                ),
             )
             return {
                 "message": "Name-change request approved.",
@@ -445,11 +468,14 @@ def employee_tools(current_user: dict, db) -> list:
         """Immediately reject a pending legal name-change request as HR Admin."""
 
         def _reject():
-            request = reject_name_change(
+            request = _commit_name_change_decision(
                 db,
-                current_user=current_user,
-                request_id=request_id,
-                decision_note=decision_note,
+                lambda: reject_name_change(
+                    db,
+                    current_user=current_user,
+                    request_id=request_id,
+                    decision_note=decision_note,
+                ),
             )
             return {
                 "message": "Name-change request rejected.",
