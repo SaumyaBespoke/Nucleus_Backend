@@ -8,7 +8,7 @@ the connection transaction back. ``DATABASE_URL`` is not used.
 
 import itertools
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -26,9 +26,17 @@ from security import create_jwt_token
 from services.leave.accrual_service import accrue_month
 
 _CODES = itertools.count(370000)
-YEAR = 2026
-MONDAY = date(2026, 11, 23)
-JOINED = date(2026, 1, 1)
+
+
+def _future_monday(days_ahead: int = 14) -> date:
+    """A Monday at least two weeks ahead, so requests are never refused as retroactive."""
+    start = date.today() + timedelta(days=days_ahead)
+    return start + timedelta(days=(7 - start.weekday()) % 7)
+
+
+MONDAY = _future_monday()
+YEAR = MONDAY.year  # balances are credited in the leave year of the requested day
+JOINED = date(YEAR, 1, 1)
 SEVEN = Decimal("7.0000")
 
 

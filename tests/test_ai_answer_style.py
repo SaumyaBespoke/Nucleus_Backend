@@ -2,7 +2,7 @@
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from services.ai.graph import ANSWER_STYLE_PROMPT, SYSTEM_PROMPT, conversation_messages
+from services.ai.graph import ANSWER_STYLE_PROMPT, SCOPE_PROMPT, SYSTEM_PROMPT, conversation_messages
 
 
 def test_every_turn_carries_the_rules_then_the_style_guide():
@@ -21,11 +21,14 @@ def test_style_guide_asks_for_structured_detailed_answers():
 def test_payslip_figures_are_never_shown_in_chat():
     # QA #3: the chat never states pay amounts; the PDF has them.
     assert "never state pay amounts" in ANSWER_STYLE_PROMPT.lower()
-    assert "Payslip figures are never shown in chat" in SYSTEM_PROMPT
+    assert "Never provide payroll, salary, tax or payslip figures." in SYSTEM_PROMPT
     assert "gross earnings, total deductions and net pay" not in ANSWER_STYLE_PROMPT
-    # QA #4 and #7: ask which month; payslips only for payslip questions.
-    assert "needs_pay_period" in SYSTEM_PROMPT
-    assert "never offer or mention payslips, for any other topic" in SYSTEM_PROMPT
+    # QA #4: with no month given, list the available months and ask which one
+    # (list_my_payslips replaced the earlier needs_pay_period flag).
+    assert "If no month is given, call list_my_payslips" in SYSTEM_PROMPT
+    assert "list the available months and ask which one" in SYSTEM_PROMPT
+    # QA #7: payslips are not offered for unrelated requests.
+    assert "never payslips" in SCOPE_PROMPT
 
 
 def test_style_guide_forbids_a_next_steps_section():

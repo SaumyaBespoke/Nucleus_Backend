@@ -11,13 +11,14 @@ import itertools
 import os
 import re
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from urllib.parse import urlparse, urlunparse
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
@@ -80,8 +81,16 @@ LEGACY_REQUEST = (
 )
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _CODES = itertools.count(380000)
-MONDAY = date(2026, 11, 23)
-YEAR = 2026
+
+
+def _future_monday(days_ahead: int = 14) -> date:
+    """A Monday at least two weeks ahead, so the proof request is never retroactive."""
+    start = date.today() + timedelta(days=days_ahead)
+    return start + timedelta(days=(7 - start.weekday()) % 7)
+
+
+MONDAY = _future_monday()
+YEAR = MONDAY.year  # balances are credited in the leave year of the requested day
 
 
 def _redact(value: str) -> str:
@@ -434,7 +443,7 @@ def _user(session, *, access_level: int = 1) -> nc_user:
 
 
 def _assert_api(engine: Engine) -> None:
-    future_leave_date = date(2026, 12, 1)
+    future_leave_date = MONDAY
     paths = {getattr(route, "path", "") for route in app.routes}
     assert "/api/1.0/leaves/balances" in paths
     assert "/api/1.0/leaves/requests" in paths
@@ -728,6 +737,15 @@ def _assert_api(engine: Engine) -> None:
         check.close()
 
 
+# The newest revision a downgrade can pass through (20261207_30 cannot be undone).
+LAST_REVERSIBLE = "20261207_29"
+
+
+def _head_revision() -> str:
+    """The single head of the migration chain (it moves as revisions are added)."""
+    return ScriptDirectory.from_config(Config(os.path.join(ROOT, "alembic.ini"))).get_current_head()
+
+
 def test_phase13_migration_proof_and_api():
     target_url = _target_url()
     state = _prepare_database(target_url)
@@ -735,20 +753,35 @@ def test_phase13_migration_proof_and_api():
     engine = _engine(target_url)
     try:
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "20261201_26"
+        assert _version(engine) == _head_revision()
         _assert_new_schema(engine)
         _assert_seed(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "20261201_26"
+        assert _version(engine) == _head_revision()
         _assert_seed(engine)
+
+        # 20261207_30 (payroll retirement) is irreversible by design: a downgrade
+        # through it is refused and the database stays at head.
+        with pytest.raises(pytest.fail.Exception, match="pre-cleanup backup"):
+            _migrate(engine, LAST_REVERSIBLE, downgrade=True)
+        assert _version(engine) == _head_revision()
+    finally:
+        engine.dispose()
+
+    # The leave-schema downgrade proof runs from the last reversible revision.
+    _prepare_database(target_url)
+    engine = _engine(target_url)
+    try:
+        _migrate(engine, LAST_REVERSIBLE, downgrade=False)
+        assert _version(engine) == LAST_REVERSIBLE
 
         _migrate(engine, "6653aefa3eac", downgrade=True)
         assert _version(engine) == "6653aefa3eac"
         _assert_legacy(engine)
 
         _migrate(engine, "head", downgrade=False)
-        assert _version(engine) == "20261201_26"
+        assert _version(engine) == _head_revision()
         _assert_new_schema(engine)
         _assert_seed(engine)
         _assert_api(engine)

@@ -194,6 +194,12 @@ class _OwnedRows:
                     text("DELETE FROM nc_ai_conversation WHERE member_id = :member_id"),
                     {"member_id": member_id},
                 )
+            # Updates applied from chat now notify the employee; those rows reference nc_user.
+            for member_id in (self.member_id, *self.extra_members):
+                session.execute(
+                    text("DELETE FROM nc_notification WHERE recipient_user_id = :member_id"),
+                    {"member_id": member_id},
+                )
             for member_id in self.extra_members:
                 session.execute(
                     text("DELETE FROM nc_user WHERE user_id = :user_id"),
@@ -335,7 +341,8 @@ def test_concurrent_consume_succeeds_once_and_replay_fails(database):
 
     def succeed(session, member_id, arguments):
         calls.append(member_id)
-        return {"accepted": True}
+        # Any shape execute_confirmation accepts; this test is about single use.
+        return {"hr_action": "employee_updated", "summary": "Race test result", "details": {}}
 
     original = HANDLERS[SUBMIT_LEAVE_REQUEST]
     HANDLERS[SUBMIT_LEAVE_REQUEST] = succeed

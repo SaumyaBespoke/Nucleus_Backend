@@ -60,14 +60,7 @@ from models.jobDetails import nc_job_role
 from models.user import nc_user
 from services.ai.errors import public_error
 from services.ai.leave.tools import NOTIFICATION_LIMIT, OWN_RESULT_LIMIT, REPORT_LIMIT, leave_tools
-from services.leave.policy_document_service import (
-    PolicyDocumentDetail,
-    PolicyDocumentError,
-    PolicyDocumentForbidden,
-    PolicyDocumentUnavailable,
-    PolicyFile,
-    PolicyPassage,
-)
+from services.leave.policy_document_service import PolicyPassage
 from services.ai.leave.policy_qa import (
     bind_policy_cache,
     clear_policy_cache,
@@ -2658,63 +2651,63 @@ def test_leave_notifications_are_owned_and_capped(monkeypatch):
     assert str(other_id) not in json.dumps(rendered)
 
 
-def _policy_file(
-    file_id="policy-file",
-    name="Earned Leave policy.pdf",
-    modified_at="2026-03-01T00:00:00Z",
-    mime_type="application/pdf",
-):
-    return PolicyFile(
-        file_id=file_id,
-        name=name,
-        mime_type=mime_type,
-        modified_at=modified_at,
-    )
+POLICY_SYNCED_AT = datetime(2026, 3, 1, tzinfo=timezone.utc)
 
 
-def _policy_detail(
+def _policy_record(
     *,
     file_id="policy-file",
     name="Earned Leave policy.pdf",
-    modified_at="2026-03-01T00:00:00Z",
+    synced_at=POLICY_SYNCED_AT,
     mime_type="application/pdf",
-    text="",
     passages=(),
+    structure_uncertain=False,
 ):
-    return PolicyDocumentDetail(
-        file_id=file_id,
-        name=name,
+    """The synchronized master policy row the assistant reads (nc_leave_policy_document)."""
+    rows = [{"text": p.text, "page": p.page, "section": p.section} for p in passages]
+    return SimpleNamespace(
+        drive_file_id=file_id,
+        document_name=name,
         mime_type=mime_type,
-        modified_at=modified_at,
-        text=text,
-        passages=tuple(passages),
+        drive_modified_at=synced_at,
+        synced_at=synced_at,
+        extracted_text="\n".join(row["text"] for row in rows),
+        passages=rows,
+        structure_uncertain=structure_uncertain,
+    )
+
+
+def _serve_policy(monkeypatch, record):
+    """Answer the assistant's policy reads from ``record``; returns a read counter."""
+    reads = {"count": 0}
+
+    def active(session):
+        reads["count"] += 1
+        return record() if callable(record) else record
+
+    monkeypatch.setattr("services.ai.leave.policy_qa._active_policy_record", active)
+    return reads
+
+
+def _allow_employee(monkeypatch):
+    monkeypatch.setattr(
+        "services.ai.leave.tools.resolve_active_employee",
+        lambda db, user_id: SimpleNamespace(job_code=uuid.uuid4()),
     )
 
 
 def test_policy_documents_return_metadata_for_an_authorized_user(monkeypatch):
     record = user(security.EMPLOYEE)
     member_id = uuid.UUID(record.user_id)
-    seen = []
-    downloads = {"count": 0}
 
     def allowed(db, user_id):
         assert user_id == member_id
         return SimpleNamespace(job_code=uuid.uuid4())
 
-    def listed(session, user_id, gateway=None):
-        seen.append((user_id, gateway))
-        return [_policy_file()]
-
-    def download(*args, **kwargs):
-        downloads["count"] += 1
-        raise AssertionError("policy text was requested")
-
     monkeypatch.setattr("services.ai.leave.tools.resolve_active_employee", allowed)
-    monkeypatch.setattr("services.ai.leave.policy_qa.list_policy_documents", listed)
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.read_policy_document_detail",
-        download,
-    )
+    reads = _serve_policy(monkeypatch, _policy_record(
+        passages=(PolicyPassage(text="SECRET clause text that must not be listed", page=1),),
+    ))
     tools = {item.name: item for item in leave_tools(principal(record), Database(record))}
     tool = tools["list_leave_policy_documents"]
 
@@ -2724,17 +2717,18 @@ def test_policy_documents_return_metadata_for_an_authorized_user(monkeypatch):
     assert "read_leave_policy_content" in tools
     assert "open_leave_policy_document" in tools
     assert "read_policy_document" not in tools
-    assert seen == [(member_id, None)]
-    assert downloads["count"] == 0
+    assert reads["count"] == 1
     assert rendered == [{
         "file_id": "policy-file",
         "name": "Earned Leave policy.pdf",
         "mime_type": "application/pdf",
-        "modified_at": "2026-03-01T00:00:00Z",
+        "modified_at": "2026-03-01T00:00:00+00:00",
+        "synced_at": "2026-03-01T00:00:00+00:00",
     }]
+    # Metadata only: no extracted text, and caller-supplied ids are ignored.
     assert "SECRET" not in json.dumps(rendered)
-    assert "raw-bytes" not in json.dumps(rendered)
     assert "attacker-folder" not in json.dumps(rendered)
+    assert "other-file" not in json.dumps(rendered)
     assert tool.args_schema.model_json_schema()["additionalProperties"] is False
 
 
@@ -2764,25 +2758,24 @@ def test_policy_documents_are_hidden_from_unauthorized_users(monkeypatch):
     assert "open_leave_policy_document" in hr_names
 
 
-def test_policy_execution_rechecks_authorization_and_failures_roll_back(monkeypatch):
+def test_policy_read_failures_roll_back_and_reveal_nothing(monkeypatch):
+    # Access is decided when the tools are built for the turn (see
+    # test_policy_documents_are_hidden_from_unauthorized_users); this covers a
+    # failing read during the turn.
     record = user(security.EMPLOYEE)
     db = RecoveringDatabase(record)
-
-    monkeypatch.setattr(
-        "services.ai.leave.tools.resolve_active_employee",
-        lambda database, user_id: SimpleNamespace(job_code=uuid.uuid4()),
-    )
+    _allow_employee(monkeypatch)
     tool = {
         item.name: item for item in leave_tools(principal(record), db)
     }["list_leave_policy_documents"]
 
-    def forbidden(session, user_id, gateway=None):
-        raise PolicyDocumentForbidden("an active employee or HR Admin is required")
+    def failing_read(session):
+        raise SQLAlchemyError("SELECT secret_policy FROM nc_leave_policy_document")
 
     def fail_notifications(session, *, user_id):
         raise SQLAlchemyError("SELECT secret_notification FROM nc_notification")
 
-    monkeypatch.setattr("services.ai.leave.policy_qa.list_policy_documents", forbidden)
+    monkeypatch.setattr("services.ai.leave.policy_qa._active_policy_record", failing_read)
     monkeypatch.setattr("services.ai.leave.tools.list_notifications", fail_notifications)
     denied = tool.invoke({})
     assert db.rollbacks == 1
@@ -2792,7 +2785,8 @@ def test_policy_execution_rechecks_authorization_and_failures_roll_back(monkeypa
     failed = notification_tool.invoke({})
     names = {item.name for item in available_tools(principal(record), db)}
 
-    assert denied == '{"error": "an active employee or HR Admin is required"}'
+    assert json.loads(denied) == {"error": "The policy document could not be read."}
+    assert "secret_policy" not in denied and "SELECT" not in denied
     assert "could not be read" in failed
     assert "secret_notification" not in failed
     assert "SELECT" not in failed
@@ -2808,44 +2802,12 @@ def test_policy_execution_rechecks_authorization_and_failures_roll_back(monkeypa
 
 def test_policy_content_answers_from_extracted_passages_with_references(monkeypatch):
     record = user(security.EMPLOYEE)
-    member_id = uuid.UUID(record.user_id)
-    downloads = {"count": 0}
-
-    def allowed(db, user_id):
-        return SimpleNamespace(job_code=uuid.uuid4())
-
-    def listed(session, user_id, gateway=None):
-        return [_policy_file()]
-
-    def detail(session, user_id, file_id, gateway=None):
-        downloads["count"] += 1
-        assert user_id == member_id
-        assert file_id == "policy-file"
-        return _policy_detail(
-            text=(
-                "Eligibility requires six months of continuous service. "
-                "Employees receive 18 earned leave days annually. "
-                "Unused earned leave may be carried forward up to 30 days."
-            ),
-            passages=(
-                PolicyPassage(
-                    text="Eligibility requires six months of continuous service.",
-                    page=1,
-                ),
-                PolicyPassage(
-                    text="Employees receive 18 earned leave days annually.",
-                    page=2,
-                ),
-                PolicyPassage(
-                    text="Unused earned leave may be carried forward up to 30 days.",
-                    page=3,
-                ),
-            ),
-        )
-
-    monkeypatch.setattr("services.ai.leave.tools.resolve_active_employee", allowed)
-    monkeypatch.setattr("services.ai.leave.policy_qa.list_policy_documents", listed)
-    monkeypatch.setattr("services.ai.leave.policy_qa.read_policy_document_detail", detail)
+    _allow_employee(monkeypatch)
+    reads = _serve_policy(monkeypatch, _policy_record(passages=(
+        PolicyPassage(text="Eligibility requires six months of continuous service.", page=1),
+        PolicyPassage(text="Employees receive 18 earned leave days annually.", page=2),
+        PolicyPassage(text="Unused earned leave may be carried forward up to 30 days.", page=3),
+    )))
     bind_memory_context()
     bind_policy_cache()
     try:
@@ -2859,7 +2821,7 @@ def test_policy_content_answers_from_extracted_passages_with_references(monkeypa
         clear_memory_context()
         clear_policy_cache()
 
-    assert downloads["count"] == 1
+    assert reads["count"] >= 1
     assert content["name"] == "Earned Leave policy.pdf"
     assert content["file_id"] == "policy-file"
     assert content["truncated"] is False
@@ -2867,7 +2829,7 @@ def test_policy_content_answers_from_extracted_passages_with_references(monkeypa
         passage.get("page") == 2 and "18 earned leave" in passage["text"]
         for passage in content["passages"]
     )
-    assert "invent" in content["guidance"].casefold() or "do not invent" in content["guidance"].casefold()
+    assert "do not invent" in content["guidance"].casefold()
     assert opened["file_id"] == "policy-file"
     assert opened["view_path"] == "/api/1.0/leaves/policy-documents/policy-file/file"
     assert opened["download_path"] == "/api/1.0/leaves/policy-documents/policy-file/download"
@@ -2881,22 +2843,10 @@ def test_policy_content_answers_from_extracted_passages_with_references(monkeypa
 
 def test_policy_content_says_when_answer_is_absent(monkeypatch):
     record = user(security.EMPLOYEE)
-
-    monkeypatch.setattr(
-        "services.ai.leave.tools.resolve_active_employee",
-        lambda db, user_id: SimpleNamespace(job_code=uuid.uuid4()),
-    )
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.list_policy_documents",
-        lambda session, user_id, gateway=None: [_policy_file()],
-    )
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.read_policy_document_detail",
-        lambda session, user_id, file_id, gateway=None: _policy_detail(
-            text="Office hours are 9am to 6pm on weekdays.",
-            passages=(PolicyPassage(text="Office hours are 9am to 6pm on weekdays.", page=1),),
-        ),
-    )
+    _allow_employee(monkeypatch)
+    _serve_policy(monkeypatch, _policy_record(
+        passages=(PolicyPassage(text="Office hours are 9am to 6pm on weekdays.", page=1),),
+    ))
     bind_policy_cache()
     try:
         tools = {item.name: item for item in leave_tools(principal(record), Database(record))}
@@ -2907,140 +2857,85 @@ def test_policy_content_says_when_answer_is_absent(monkeypatch):
         clear_policy_cache()
 
     assert content["passages"]
-    assert "does not contain" in content["guidance"]
+    assert "This is not covered in the HR policy document." in content["guidance"]
     assert all("sabbatical" not in passage["text"].casefold() for passage in content["passages"])
 
 
-def test_policy_follow_up_reuses_conversation_file_id(monkeypatch):
+def test_policy_follow_up_always_reads_the_current_master(monkeypatch):
+    # There is one master policy: a file id remembered from an earlier version, or
+    # one the model guesses, never blocks the answer.
     record = user(security.EMPLOYEE)
-    downloads = {"count": 0}
-
-    monkeypatch.setattr(
-        "services.ai.leave.tools.resolve_active_employee",
-        lambda db, user_id: SimpleNamespace(job_code=uuid.uuid4()),
-    )
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.list_policy_documents",
-        lambda session, user_id, gateway=None: [
-            _policy_file(file_id="handbook", name="Employee Handbook.pdf"),
-            _policy_file(file_id="leave-policy", name="Leave Policy.pdf"),
-        ],
-    )
-
-    def detail(session, user_id, file_id, gateway=None):
-        downloads["count"] += 1
-        assert file_id == "leave-policy"
-        return _policy_detail(
-            file_id="leave-policy",
-            name="Leave Policy.pdf",
-            text="Carry forward is capped at 30 days.",
-            passages=(PolicyPassage(text="Carry forward is capped at 30 days.", page=4),),
-        )
-
-    monkeypatch.setattr("services.ai.leave.policy_qa.read_policy_document_detail", detail)
-    bind_policy_cache({"policy_file_id": "leave-policy", "policy_document_name": "Leave Policy.pdf"})
+    _allow_employee(monkeypatch)
+    _serve_policy(monkeypatch, _policy_record(
+        file_id="leave-policy",
+        name="Leave Policy.pdf",
+        passages=(PolicyPassage(text="Carry forward is capped at 30 days.", page=4),),
+    ))
+    bind_policy_cache({"policy_file_id": "older-version", "policy_document_name": "Old Policy.pdf"})
     try:
         tools = {item.name: item for item in leave_tools(principal(record), Database(record))}
-        content = json.loads(tools["read_leave_policy_content"].invoke({
+        remembered = json.loads(tools["read_leave_policy_content"].invoke({
+            "question": "Can unused leave be carried forward?",
+        }))
+        guessed = json.loads(tools["read_leave_policy_content"].invoke({
+            "file_id": "guessed-file",
             "question": "Can unused leave be carried forward?",
         }))
     finally:
         clear_policy_cache()
 
-    assert downloads["count"] == 1
-    assert content["file_id"] == "leave-policy"
-    assert content["passages"][0]["page"] == 4
+    for content in (remembered, guessed):
+        assert content["file_id"] == "leave-policy"
+        assert content["passages"][0]["page"] == 4
 
 
-def test_policy_request_cache_invalidates_when_drive_version_changes(monkeypatch):
+def test_policy_request_cache_invalidates_when_the_policy_is_resynchronized(monkeypatch):
     member_id = uuid.uuid4()
-    versions = {
-        "policy-file": _policy_file(modified_at="2026-01-01T00:00:00Z"),
-    }
-    payloads = {
-        "2026-01-01T00:00:00Z": _policy_detail(
-            modified_at="2026-01-01T00:00:00Z",
-            text="Old entitlement text",
-            passages=(PolicyPassage(text="Old entitlement text", page=1),),
-        ),
-        "2026-06-01T00:00:00Z": _policy_detail(
-            modified_at="2026-06-01T00:00:00Z",
-            text="Updated entitlement text",
-            passages=(PolicyPassage(text="Updated entitlement text", page=1),),
-        ),
-    }
-    downloads = []
-
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.list_policy_documents",
-        lambda session, user_id, gateway=None: [versions["policy-file"]],
-    )
-
-    def detail(session, user_id, file_id, gateway=None):
-        modified = versions[file_id].modified_at
-        downloads.append(modified)
-        return payloads[modified]
-
-    monkeypatch.setattr("services.ai.leave.policy_qa.read_policy_document_detail", detail)
+    current = {"record": _policy_record(
+        synced_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        passages=(PolicyPassage(text="Old entitlement text", page=1),),
+    )}
+    _serve_policy(monkeypatch, lambda: current["record"])
     bind_policy_cache()
     try:
         first = load_policy_detail(None, member_id, "policy-file")
         again = load_policy_detail(None, member_id, "policy-file")
-        versions["policy-file"] = _policy_file(modified_at="2026-06-01T00:00:00Z")
+        current["record"] = _policy_record(
+            synced_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
+            passages=(PolicyPassage(text="Updated entitlement text", page=1),),
+        )
         updated = load_policy_detail(None, member_id, "policy-file")
     finally:
         clear_policy_cache()
 
     assert first.text == "Old entitlement text"
-    assert again.text == "Old entitlement text"
+    assert again is first  # served from the request cache
     assert updated.text == "Updated entitlement text"
-    assert downloads == ["2026-01-01T00:00:00Z", "2026-06-01T00:00:00Z"]
+    assert updated.modified_at == "2026-06-01T00:00:00+00:00"
 
 
-def test_policy_missing_extraction_and_unauthorized_failures(monkeypatch):
+def test_policy_missing_or_unreadable_failures(monkeypatch):
     record = user(security.EMPLOYEE)
-    monkeypatch.setattr(
-        "services.ai.leave.tools.resolve_active_employee",
-        lambda db, user_id: SimpleNamespace(job_code=uuid.uuid4()),
-    )
-
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.list_policy_documents",
-        lambda session, user_id, gateway=None: [],
-    )
+    _allow_employee(monkeypatch)
     tools = {item.name: item for item in leave_tools(principal(record), Database(record))}
+
+    # No synchronized or published policy yet.
+    _serve_policy(monkeypatch, None)
     missing = json.loads(tools["read_leave_policy_content"].invoke({"question": "What is leave?"}))
-    assert missing == {"error": "policy document does not exist"}
+    assert missing == {"error": "The policy document could not be read."}
+    assert json.loads(tools["list_leave_policy_documents"].invoke({})) == []
+    opened = json.loads(tools["open_leave_policy_document"].invoke({}))
+    assert opened == {"error": "The policy document could not be read."}
 
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.list_policy_documents",
-        lambda session, user_id, gateway=None: [_policy_file()],
-    )
+    # The policy store fails: a generic message, no internal detail.
+    def broken(session):
+        raise SQLAlchemyError("SELECT extracted_text FROM nc_leave_policy_document -- secret")
 
-    def broken(session, user_id, file_id, gateway=None):
-        raise PolicyDocumentError("the PDF could not be read")
-
-    monkeypatch.setattr("services.ai.leave.policy_qa.read_policy_document_detail", broken)
+    monkeypatch.setattr("services.ai.leave.policy_qa._active_policy_record", broken)
     failed = json.loads(tools["read_leave_policy_content"].invoke({"question": "What is leave?"}))
     assert failed == {"error": "The policy document could not be read."}
-
-    def drive_down(session, user_id, file_id, gateway=None):
-        raise PolicyDocumentUnavailable("Google Drive request failed")
-
-    monkeypatch.setattr("services.ai.leave.policy_qa.read_policy_document_detail", drive_down)
-    drive_failed = json.loads(tools["read_leave_policy_content"].invoke({"question": "What is leave?"}))
-    assert drive_failed == {"error": "The policy document could not be read."}
-    assert "Google Drive" not in json.dumps(drive_failed)
-    assert "secret" not in json.dumps(drive_failed).casefold()
-
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.list_policy_documents",
-        lambda session, user_id, gateway=None: (_ for _ in ()).throw(
-            PolicyDocumentForbidden("an active employee or HR Admin is required")
-        ),
-    )
-    denied = json.loads(tools["open_leave_policy_document"].invoke({}))
-    assert denied == {"error": "an active employee or HR Admin is required"}
+    assert "secret" not in json.dumps(failed).casefold()
+    assert "SELECT" not in json.dumps(failed)
 
 
 def test_policy_question_turn_uses_extracted_content(monkeypatch):
@@ -3063,20 +2958,10 @@ def test_policy_question_turn_uses_extracted_content(monkeypatch):
         ),
     ])
 
-    monkeypatch.setattr("services.ai.leave.tools.resolve_active_employee", lambda db, user_id: SimpleNamespace(job_code=uuid.uuid4()))
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.list_policy_documents",
-        lambda session, user_id, gateway=None: [_policy_file()],
-    )
-    monkeypatch.setattr(
-        "services.ai.leave.policy_qa.read_policy_document_detail",
-        lambda session, user_id, file_id, gateway=None: _policy_detail(
-            text="Employees receive 18 earned leave days annually.",
-            passages=(
-                PolicyPassage(text="Employees receive 18 earned leave days annually.", page=2),
-            ),
-        ),
-    )
+    _allow_employee(monkeypatch)
+    _serve_policy(monkeypatch, _policy_record(
+        passages=(PolicyPassage(text="Employees receive 18 earned leave days annually.", page=2),),
+    ))
     monkeypatch.setattr(model_module, "build_chat_model", lambda: model)
     monkeypatch.setattr("services.ai.graph.build_chat_model", lambda: model)
 
@@ -3207,6 +3092,7 @@ def test_hr_leave_reports_use_the_authenticated_admin_and_approved_fields(monkey
     assert str(uuid.UUID(int=REPORT_LIMIT + 1)) not in json.dumps(balance_report_result)
     assert set(balance_report_result["rows"][0]) == {
         "job_code",
+        "employee_name",
         "type_code",
         "display_name",
         "leave_year",
@@ -3319,6 +3205,7 @@ def test_hr_leave_report_execution_denies_other_roles_and_rolls_back(monkeypatch
 def _balance_row(index):
     return SimpleNamespace(
         job_code=uuid.UUID(int=index + 1),
+        employee_name=f"Report Employee {index}",  # the HR balance report names each employee
         leave_balance_id=uuid.uuid4(),
         type_code="EL",
         display_name="Earned Leave",

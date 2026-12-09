@@ -9,6 +9,8 @@ import uuid
 from urllib.parse import urlparse
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
@@ -50,10 +52,13 @@ def database():
             "PostgreSQL connection is not nucleus_payroll_validation.",
             pytrace=False,
         )
-    if revision != "20261120_21":
+    head = ScriptDirectory.from_config(
+        Config(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "alembic.ini"))
+    ).get_current_head()
+    if revision != head:
         engine.dispose()
         pytest.fail(
-            "nucleus_payroll_validation must be at Alembic revision 20261120_21.",
+            f"nucleus_payroll_validation must be migrated to head ({head}); it is at {revision}.",
             pytrace=False,
         )
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)

@@ -374,7 +374,8 @@ def test_check_constraints_cover_the_approved_predicates():
     assert "supersedes_holiday_id IS NULL AND correction_reason IS NULL" in holiday
     outbox = _check_sql("nc_leave_outbox")
     assert "email_status IS NULL OR email_status IN" in outbox
-    assert "module IN ('lms', 'payroll', 'employee_details')" in _check_sql(
+    # 20261207_31 added the 'payslip' module for payslip-available notifications.
+    assert "module IN ('lms', 'payroll', 'employee_details', 'payslip')" in _check_sql(
         "nc_notification"
     )
 

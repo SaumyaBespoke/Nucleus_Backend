@@ -129,6 +129,14 @@ Leave tests use `TEST_DATABASE_URL` and refuse to run unless that URL names `nuc
 
 `tests/leave/test_migration.py` creates and drops the disposable database `nucleus_phase13_migration`. Run it only when that disposable database is acceptable. It does not open `nucleus`.
 
+The assistant's PostgreSQL tests (`tests/test_ai_*_postgres.py`: single-use confirmations, conversation memory, leave and employment mutations) use `PAYROLL_VALIDATION_DATABASE_URL` and refuse to run unless that URL names `nucleus_payroll_validation`, migrated to `head`. Without it they report setup errors instead of running. Create that database once, then:
+
+```powershell
+$env:DATABASE_URL = "<url of nucleus_payroll_validation>"; .\.venv\Scripts\python.exe -m alembic upgrade head; Remove-Item Env:DATABASE_URL
+$env:PAYROLL_VALIDATION_DATABASE_URL = "<url of nucleus_payroll_validation>"
+.\.venv\Scripts\python.exe -m pytest tests/test_ai_confirmation_postgres.py tests/test_ai_conversation_memory_postgres.py tests/test_ai_employee_mutation_postgres.py tests/test_ai_leave_mutation_postgres.py tests/test_ai_recent_conversations_postgres.py -q
+```
+
 ## Employee payslip delivery
 
 The external payslip process uploads the final PDF to private storage before
