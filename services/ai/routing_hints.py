@@ -9,6 +9,7 @@ own editable profile data.
 from __future__ import annotations
 
 import re
+from datetime import date
 
 # Ordered: first match wins for overlapping phrases (e.g. "blood group" before "group").
 _HINT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -207,13 +208,34 @@ ALL_HOLIDAYS_HINT = (
     "Routing: this asks for the company holidays. Call read_holiday_calendar with upcoming_only=false "
     "(the whole year; use the year the user names, otherwise this year) and list EVERY holiday it returns "
     "in ONE Markdown table: Date (like 25 Dec 2026), Day, Holiday, Status (copy each holiday's status from "
-    "the tool exactly). Do not drop past holidays and do not add leave requests."
+    "the tool exactly). Do not drop past holidays and do not add leave requests. If it returns no holidays, "
+    "say no company holidays are currently configured for that year; never name a holiday it did not return."
 )
 UPCOMING_HOLIDAYS_HINT = (
     "Routing: this asks for the holidays still to come. Call read_holiday_calendar with upcoming_only=true "
     "and list them in ONE Markdown table: Date (like 25 Dec 2026), Day, Holiday. If none are left this year, "
-    "say so plainly."
+    "say so plainly. Never name a holiday the tool did not return."
 )
+NEXT_HOLIDAY_QUESTION = re.compile(r"\bnext\s+(?:company\s+|public\s+|office\s+)?holiday\b(?!s)", re.IGNORECASE)
+NEXT_HOLIDAY_HINT = (
+    "Routing: this asks for the next company holiday. Call read_holiday_calendar (no arguments) and answer "
+    "in one sentence with its next_holiday: name, date (like 25 Dec 2026) and weekday. If next_holiday is "
+    "null, say no upcoming company holidays are currently configured. Never guess a holiday."
+)
+NEXT_MONTH_QUESTION = re.compile(r"\bnext\s+month\b", re.IGNORECASE)
+
+
+def next_month_holiday_hint(today: date | None = None) -> str:
+    """Routing for 'is there a holiday next month': the month is worked out here, not by the model."""
+
+    today = today or date.today()
+    year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
+    return (
+        f"Routing: this asks about company holidays next month. Call read_holiday_calendar with year={year} "
+        f"and month={month}. If it returns holidays, answer yes and list them (Date like 25 Dec 2026, Day, "
+        "Holiday); if it returns none, say no company holidays are currently configured for that month. "
+        "Never guess a holiday."
+    )
 CALENDAR_HINT = (
     "Routing: this asks for the company calendar, which is in scope. Call read_holiday_calendar and answer "
     "with ONE Markdown table of the upcoming company holidays (Date, Day, Holiday; dates like 25 Dec 2026) "
@@ -257,6 +279,10 @@ def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | Non
     if PAYSLIP_OPEN_QUESTION.search(text) and OWN_PAYSLIP.search(text) and not about_another_person(text):
         return PAYSLIP_LATEST_HINT if PAYSLIP_LATEST.search(text) else PAYSLIP_HINT
     if HOLIDAY_QUESTION.search(text) and not HOLIDAY_ACTION_WORDS.search(text):
+        if NEXT_MONTH_QUESTION.search(text):
+            return next_month_holiday_hint()
+        if NEXT_HOLIDAY_QUESTION.search(text):
+            return NEXT_HOLIDAY_HINT
         return UPCOMING_HOLIDAYS_HINT if UPCOMING_WORDS.search(text) else ALL_HOLIDAYS_HINT
     if CALENDAR_QUESTION.search(text) and not re.search(r"\b(apply|cancel|add|correct|change)\b", text, re.IGNORECASE):
         # QA tracker #19: "show me the calendar" listed month names or was refused.

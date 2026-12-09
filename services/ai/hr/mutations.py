@@ -19,6 +19,7 @@ from services.employee.hr_updates import hr_update_employee
 
 ADD_HOLIDAY = "add_company_holiday"
 CORRECT_HOLIDAY = "correct_company_holiday"
+REMOVE_HOLIDAY = "remove_company_holiday"
 ADJUST_LEAVE_BALANCE = "adjust_leave_balance"
 MARK_ENCASHED = "mark_leave_encashed"
 CREATE_EMPLOYEE = "create_employee_profile"
@@ -48,14 +49,56 @@ def _text(value) -> str | None:
     return None if value is None else str(value)
 
 
+HOLIDAY_CHANGED = (
+    "That holiday was changed or deleted after this card was shown. Nothing was changed; "
+    "ask again to see the current holidays."
+)
+
+
+def _holiday_call(operation, duplicate_date: str | None = None):
+    """Run one holiday service call; turn its refusal into a plain HTTP error the chat can show.
+
+    The service locks and re-reads the holiday row and re-checks HR Admin access, so a card that
+    is out of date, a taken date or a demoted user is refused here, at Confirm, not trusted from
+    the conversation.
+    """
+    from services.leave.policy_service import PolicyConflict, PolicyError, PolicyForbidden, PolicyNotFound
+
+    try:
+        return operation()
+    except PolicyForbidden as exc:
+        raise HTTPException(status_code=403, detail="Only an HR Admin can change company holidays.") from exc
+    except PolicyNotFound as exc:
+        raise HTTPException(status_code=404, detail="That holiday no longer exists. Nothing was changed.") from exc
+    except PolicyConflict as exc:
+        if "already uses that date" in str(exc):
+            detail = f"{duplicate_date or 'That date'} is already a company holiday. Nothing was changed."
+        else:
+            detail = HOLIDAY_CHANGED
+        raise HTTPException(status_code=409, detail=detail) from exc
+    except PolicyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _holiday_id(arguments: dict) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(arguments["holiday_id"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        _invalid(exc)
+
+
 def add_company_holiday(session, member_id, arguments: dict) -> dict:
     from services.leave.policy_service import add_holiday
 
-    record = add_holiday(
-        session,
-        actor_user_id=member_id,
-        holiday_date=_date(arguments, "holiday_date"),
-        holiday_name=str(arguments.get("holiday_name") or ""),
+    holiday_date = _date(arguments, "holiday_date")
+    record = _holiday_call(
+        lambda: add_holiday(
+            session,
+            actor_user_id=member_id,
+            holiday_date=holiday_date,
+            holiday_name=str(arguments.get("holiday_name") or ""),
+        ),
+        duplicate_date=holiday_date.isoformat(),
     )
     return {
         "hr_action": "holiday_added",
@@ -70,17 +113,18 @@ def add_company_holiday(session, member_id, arguments: dict) -> dict:
 def correct_company_holiday(session, member_id, arguments: dict) -> dict:
     from services.leave.policy_service import correct_holiday
 
-    try:
-        holiday_id = uuid.UUID(str(arguments["holiday_id"]))
-    except (KeyError, TypeError, ValueError) as exc:
-        _invalid(exc)
-    record = correct_holiday(
-        session,
-        actor_user_id=member_id,
-        holiday_id=holiday_id,
-        holiday_date=_date(arguments, "holiday_date"),
-        holiday_name=str(arguments.get("holiday_name") or ""),
-        correction_reason=str(arguments.get("reason") or ""),
+    holiday_id = _holiday_id(arguments)
+    holiday_date = _date(arguments, "holiday_date")
+    record = _holiday_call(
+        lambda: correct_holiday(
+            session,
+            actor_user_id=member_id,
+            holiday_id=holiday_id,
+            holiday_date=holiday_date,
+            holiday_name=str(arguments.get("holiday_name") or ""),
+            correction_reason=str(arguments.get("reason") or ""),
+        ),
+        duplicate_date=holiday_date.isoformat(),
     )
     return {
         "hr_action": "holiday_corrected",
@@ -90,6 +134,27 @@ def correct_company_holiday(session, member_id, arguments: dict) -> dict:
             "holiday_date": record.holiday_date.isoformat(),
             "previous_date": _text(arguments.get("previous_date")),
             "previous_name": _text(arguments.get("previous_name")),
+        },
+    }
+
+
+def remove_company_holiday(session, member_id, arguments: dict) -> dict:
+    """Delete (stop using) the exact holiday the card showed; the row is kept for audit."""
+    from services.leave.policy_service import remove_holiday
+
+    holiday_id = _holiday_id(arguments)
+    shown = (_date(arguments, "holiday_date"), str(arguments.get("holiday_name") or ""))
+    record = _holiday_call(lambda: remove_holiday(session, actor_user_id=member_id, holiday_id=holiday_id))
+    if (record.holiday_date, record.holiday_name) != shown:
+        # Holiday rows are never edited in place, so this means the stored arguments are not the
+        # record the card described. The consumer rolls the removal back.
+        raise HTTPException(status_code=409, detail=HOLIDAY_CHANGED)
+    return {
+        "hr_action": "holiday_removed",
+        "summary": f"{record.holiday_name} on {record.holiday_date.isoformat()} deleted",
+        "details": {
+            "holiday_name": record.holiday_name,
+            "holiday_date": record.holiday_date.isoformat(),
         },
     }
 
@@ -396,6 +461,7 @@ HR_HANDLERS = {
     REJECT_REMOVAL: reject_employee_removal,
     ADD_HOLIDAY: add_company_holiday,
     CORRECT_HOLIDAY: correct_company_holiday,
+    REMOVE_HOLIDAY: remove_company_holiday,
     ADJUST_LEAVE_BALANCE: adjust_leave_balance,
     MARK_ENCASHED: mark_leave_encashed,
     CREATE_EMPLOYEE: create_employee,

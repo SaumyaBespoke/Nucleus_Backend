@@ -7,7 +7,7 @@ which rechecks authority.
 
 Who gets which tools (same rules as the REST endpoints):
 * find_employee, create employee, edit employee details: HR Admin, Super Admin
-* holidays and leave-balance adjustments: HR Admin (central leave authority)
+* holidays (add, change, delete) and leave-balance adjustments: HR Admin (central leave authority)
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from services.ai.hr.mutations import (
     ADD_HOLIDAY,
     ADJUST_LEAVE_BALANCE,
     CORRECT_HOLIDAY,
+    REMOVE_HOLIDAY,
     MARK_ENCASHED,
     APPROVE_REMOVAL,
     CREATE_EMPLOYEE,
@@ -55,17 +56,35 @@ class FindEmployeeArguments(BaseModel):
 class AddHolidayArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    holiday_date: date
-    holiday_name: str = Field(min_length=1, max_length=120)
+    holiday_date: date = Field(description="The holiday date the HR Admin gave (YYYY-MM-DD). Never guess it.")
+    holiday_name: str = Field(min_length=1, max_length=100)
 
 
 class CorrectHolidayArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    current_holiday_date: date = Field(description="Date of the holiday as it is now")
-    new_holiday_date: date
-    new_holiday_name: str = Field(min_length=1, max_length=120)
+    current_holiday_date: Optional[date] = Field(
+        default=None, description="Date of the holiday as it is now, if the user gave it"
+    )
+    current_holiday_name: Optional[str] = Field(
+        default=None, min_length=1, max_length=100,
+        description="Name of the holiday as it is now (e.g. Diwali), when the user named it instead of its date",
+    )
+    new_holiday_date: Optional[date] = Field(default=None, description="New date; omit to keep the date")
+    new_holiday_name: Optional[str] = Field(
+        default=None, min_length=1, max_length=100, description="New name; omit to keep the name"
+    )
     reason: str = Field(default="Corrected by HR", min_length=1, max_length=500)
+
+
+class RemoveHolidayArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    holiday_date: Optional[date] = Field(default=None, description="Date of the holiday to delete, if the user gave it")
+    holiday_name: Optional[str] = Field(
+        default=None, min_length=1, max_length=100,
+        description="Name of the holiday to delete, if the user gave it",
+    )
 
 
 class AdjustBalanceArguments(BaseModel):
@@ -219,6 +238,61 @@ def _current_holiday_on(db, day: date):
         .filter(nc_company_holiday.holiday_date == day, nc_company_holiday.is_current.is_(True))
         .first()
     )
+
+
+_HOLIDAY_YEARS = (2000, 2100)
+
+
+def _holiday_date_error(day: date) -> dict | None:
+    if not _HOLIDAY_YEARS[0] <= day.year <= _HOLIDAY_YEARS[1]:
+        return {"error": f"Holiday dates must be between {_HOLIDAY_YEARS[0]} and {_HOLIDAY_YEARS[1]}."}
+    return None
+
+
+def _find_current_holiday(db, day: date | None, name: str | None):
+    """The one current holiday the user means, read from the database now (never from chat history).
+
+    Returns ``(row, None)`` or ``(None, {"error"/"clarification_needed": ...})``. A name may match
+    several years (Diwali 2026 and 2027): then the HR Admin is asked which one.
+    """
+    from sqlalchemy import func
+
+    from models.leave_policy import nc_company_holiday
+
+    spoken = " ".join((name or "").split())
+    if day is None and not spoken:
+        return None, {"clarification_needed": True, "error": "Which holiday? Give its date or its name."}
+    if day is not None:
+        row = _current_holiday_on(db, day)
+        if row is None:
+            return None, {"error": f"There is no company holiday on {day.isoformat()}. Nothing was prepared."}
+        if spoken and spoken.casefold() not in row.holiday_name.casefold():
+            return None, {
+                "clarification_needed": True,
+                "error": (
+                    f"The holiday on {day.isoformat()} is {row.holiday_name}, not {spoken}. "
+                    "Ask the user which one they mean. Nothing was prepared."
+                ),
+            }
+        return row, None
+    rows = (
+        db.query(nc_company_holiday)
+        .filter(
+            nc_company_holiday.is_current.is_(True),
+            func.lower(nc_company_holiday.holiday_name).contains(spoken.casefold()),
+        )
+        .order_by(nc_company_holiday.holiday_date)
+        .all()
+    )
+    if not rows:
+        return None, {"error": f"No company holiday is named {spoken}. Nothing was prepared."}
+    if len(rows) > 1:
+        choices = ", ".join(f"{r.holiday_name} on {r.holiday_date.isoformat()}" for r in rows)
+        return None, {
+            "clarification_needed": True,
+            "error": f"Several holidays match {spoken}: {choices}. Ask the user which date they mean.",
+        }
+    return rows[0], None
 
 
 def find_employees(db, query: str) -> list[dict]:
@@ -485,6 +559,11 @@ def hr_tools(current_user: dict, db) -> list:
         """Prepare adding one company holiday. This only shows a Confirm card."""
 
         def _check():
+            invalid = _holiday_date_error(holiday_date)
+            if invalid:
+                return invalid
+            if not holiday_name.strip():
+                return {"clarification_needed": True, "error": "What is the holiday called?"}
             existing = _current_holiday_on(db, holiday_date)
             if existing is not None:
                 return {"error": f"{existing.holiday_name} is already a holiday on {holiday_date.isoformat()}."}
@@ -497,33 +576,69 @@ def hr_tools(current_user: dict, db) -> list:
 
     @tool("propose_correct_holiday", args_schema=CorrectHolidayArguments)
     def propose_correct_holiday(
-        current_holiday_date: date,
-        new_holiday_date: date,
-        new_holiday_name: str,
+        current_holiday_date: Optional[date] = None,
+        current_holiday_name: Optional[str] = None,
+        new_holiday_date: Optional[date] = None,
+        new_holiday_name: Optional[str] = None,
         reason: str = "Corrected by HR",
     ) -> str:
-        """Prepare moving or renaming an existing company holiday. This only shows a Confirm card."""
+        """Prepare moving or renaming an existing company holiday. This only shows a Confirm card.
+
+        Identify the holiday by its current date or its name; give the new date and/or new name.
+        """
 
         def _check():
-            original = _current_holiday_on(db, current_holiday_date)
-            if original is None:
-                return {"error": f"There is no current holiday on {current_holiday_date.isoformat()}."}
-            if new_holiday_date != current_holiday_date and _current_holiday_on(db, new_holiday_date):
-                return {"error": f"{new_holiday_date.isoformat()} is already a holiday."}
+            original, problem = _find_current_holiday(db, current_holiday_date, current_holiday_name)
+            if problem:
+                return problem
+            target_date = new_holiday_date or original.holiday_date
+            target_name = (new_holiday_name or "").strip() or original.holiday_name
+            if (target_date, target_name) == (original.holiday_date, original.holiday_name):
+                return {"clarification_needed": True,
+                        "error": "What should change: the date, the name, or both? Nothing was prepared."}
+            invalid = _holiday_date_error(target_date)
+            if invalid:
+                return invalid
+            occupied = _current_holiday_on(db, target_date)
+            if occupied is not None and occupied.holiday_id != original.holiday_id:
+                return {"error": f"{occupied.holiday_name} is already a holiday on {target_date.isoformat()}."}
             arguments = {
                 "holiday_id": str(original.holiday_id),
-                "holiday_date": new_holiday_date.isoformat(),
-                "holiday_name": new_holiday_name.strip(),
+                "holiday_date": target_date.isoformat(),
+                "holiday_name": target_name,
                 "reason": reason.strip(),
-                "previous_date": current_holiday_date.isoformat(),
+                "previous_date": original.holiday_date.isoformat(),
                 "previous_name": original.holiday_name,
             }
             preview = {
-                "from": f"{original.holiday_name} on {current_holiday_date.isoformat()}",
-                "to": f"{new_holiday_name.strip()} on {new_holiday_date.isoformat()} ({new_holiday_date.strftime('%A')})",
+                "from": f"{original.holiday_name} on {original.holiday_date.isoformat()} ({original.holiday_date:%A})",
+                "to": f"{target_name} on {target_date.isoformat()} ({target_date:%A})",
                 "reason": reason.strip(),
             }
             return _propose(db, member_id, CORRECT_HOLIDAY, arguments, preview, hr_only)()
+
+        return tool_result(db, _check, HR_UNAVAILABLE)
+
+    @tool("propose_remove_holiday", args_schema=RemoveHolidayArguments)
+    def propose_remove_holiday(holiday_date: Optional[date] = None, holiday_name: Optional[str] = None) -> str:
+        """Prepare deleting one company holiday, found by its date or name. This only shows a Confirm card."""
+
+        def _check():
+            row, problem = _find_current_holiday(db, holiday_date, holiday_name)
+            if problem:
+                return problem
+            arguments = {
+                "holiday_id": str(row.holiday_id),
+                "holiday_date": row.holiday_date.isoformat(),
+                "holiday_name": row.holiday_name,
+            }
+            preview = {
+                "holiday_name": row.holiday_name,
+                "holiday_date": row.holiday_date.isoformat(),
+                "day": row.holiday_date.strftime("%A"),
+                "effect": "It will no longer be a company holiday. Leave already requested is not changed.",
+            }
+            return _propose(db, member_id, REMOVE_HOLIDAY, arguments, preview, hr_only)()
 
         return tool_result(db, _check, HR_UNAVAILABLE)
 
@@ -664,6 +779,6 @@ def hr_tools(current_user: dict, db) -> list:
 
         return tool_result(db, _check, HR_UNAVAILABLE)
 
-    tools.extend([propose_add_holiday, propose_correct_holiday, propose_leave_balance_adjustment,
+    tools.extend([propose_add_holiday, propose_correct_holiday, propose_remove_holiday, propose_leave_balance_adjustment,
                   propose_leave_encashment])
     return tools

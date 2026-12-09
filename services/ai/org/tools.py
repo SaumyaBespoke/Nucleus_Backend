@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import calendar
 from datetime import date
 from typing import Optional
 
@@ -33,6 +34,9 @@ class HolidayArguments(BaseModel):
 
     year: Optional[int] = Field(default=None, ge=2000, le=2100)
     upcoming_only: bool = Field(default=False, description="Only holidays from today onwards.")
+    month: Optional[int] = Field(
+        default=None, ge=1, le=12, description="Only this month of the year (1-12), e.g. for 'next month'."
+    )
 
 
 class EmptyArguments(BaseModel):
@@ -72,27 +76,50 @@ def _flatten(nodes, manager=None):
 
 def org_tools(current_user: dict, db) -> list:
     @tool("read_holiday_calendar", args_schema=HolidayArguments)
-    def read_holiday_calendar(year: Optional[int] = None, upcoming_only: bool = False) -> str:
-        """Read company holidays for a year (default: this year). Use upcoming_only for 'holidays left'."""
+    def read_holiday_calendar(
+        year: Optional[int] = None, upcoming_only: bool = False, month: Optional[int] = None
+    ) -> str:
+        """Read company holidays for a year (default: this year), optionally one month of it.
+
+        Use upcoming_only for 'holidays left'. ``next_holiday`` is always the first company holiday
+        from today onwards in any year (for 'when is the next holiday'). Only HR Admin enters holidays;
+        an empty list means none are configured, never that the model should guess.
+        """
 
         def _read():
             today = date.today()
             selected = year or today.year
-            start = today if upcoming_only and selected == today.year else date(selected, 1, 1)
+            start = date(selected, month or 1, 1)
+            end = date(selected, month or 12, calendar.monthrange(selected, month or 12)[1])
+            if upcoming_only and start < today:
+                start = today
+            current = nc_company_holiday.is_current.is_(True)
             rows = (
                 db.query(nc_company_holiday)
-                .filter(
-                    nc_company_holiday.is_current.is_(True),
-                    nc_company_holiday.holiday_date >= start,
-                    nc_company_holiday.holiday_date <= date(selected, 12, 31),
-                )
+                .filter(current, nc_company_holiday.holiday_date >= start, nc_company_holiday.holiday_date <= end)
                 .order_by(nc_company_holiday.holiday_date)
                 .all()
+                if start <= end
+                else []
             )
-            return {
+            upcoming = (
+                db.query(nc_company_holiday)
+                .filter(current, nc_company_holiday.holiday_date >= today)
+                .order_by(nc_company_holiday.holiday_date)
+                .first()
+            )
+            period = f"{calendar.month_name[month]} {selected}" if month else str(selected)
+            result = {
                 "year": selected,
+                "month": month,
                 "today": today.isoformat(),
                 "from": start.isoformat(),
+                "to": end.isoformat(),
+                "next_holiday": (
+                    {"date": upcoming.holiday_date.isoformat(), "weekday": f"{upcoming.holiday_date:%A}",
+                     "name": upcoming.holiday_name}
+                    if upcoming else None
+                ),
                 # Status is worked out here, not by the model (it marked past holidays as upcoming).
                 "holidays": [
                     {
@@ -104,6 +131,12 @@ def org_tools(current_user: dict, db) -> list:
                     for h in rows
                 ],
             }
+            if not rows:
+                result["message"] = (
+                    f"No {'upcoming ' if upcoming_only else ''}company holidays are currently configured "
+                    f"for {period}. Say exactly that; do not suggest or invent any holiday."
+                )
+            return result
 
         return tool_result(db, _read, ORG_UNAVAILABLE)
 

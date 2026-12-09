@@ -1,6 +1,7 @@
 """HR leave routes.
 
-Every operation requires central HR Admin access, level 5. The route checks
+Every operation requires central HR Admin access, level 5, except reading the
+company holiday list (``GET /leaves/holidays``), which every active login may do. The route checks
 ``require_roles`` and the service locks ``nc_user`` and reads the level
 again. Organization Admin is not accepted. The client does not send actor
 kind, submission time, or cancellation ``as_of``.
@@ -56,7 +57,8 @@ from services.leave.decision_service import decide, reverse_approval
 from services.leave.policy_service import (
     add_holiday,
     correct_holiday,
-    list_current_holidays,
+    list_holidays,
+    remove_holiday,
     open_next_policy,
     set_employment_dates,
     set_joining_date,
@@ -221,16 +223,24 @@ def patch_current_policy(
 @router.get("/leaves/holidays", response_model=list[HolidayResponse])
 def get_holidays(
     year: int = Query(),
-    current_user: dict = Depends(_hr_user),
+    current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
+    """Current holidays of one year, in date order. Any active login may read them.
+
+    Only an HR Admin sees why a holiday was corrected; other users get the date and name.
+    """
+
     member_id = actor_id(current_user)
-    return list(
-        invoke(
-            db,
-            lambda: list_current_holidays(db, actor_user_id=member_id, year=year),
+    rows = invoke(db, lambda: list_holidays(db, year=year))
+    if security.is_hr_admin(db, member_id):
+        return list(rows)
+    return [
+        HolidayResponse.model_validate(row).model_copy(
+            update={"supersedes_holiday_id": None, "correction_reason": None}
         )
-    )
+        for row in rows
+    ]
 
 
 @router.post("/leaves/holidays", response_model=HolidayResponse)
@@ -272,6 +282,21 @@ def correct_one_holiday(
             holiday_name=body.holiday_name,
             correction_reason=body.correction_reason,
         ),
+    )
+
+
+@router.delete("/leaves/holidays/{holiday_id}", response_model=HolidayResponse)
+def delete_holiday(
+    holiday_id: uuid.UUID,
+    current_user: dict = Depends(_hr_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a current holiday. The row is kept (no longer current) for audit."""
+
+    member_id = actor_id(current_user)
+    return invoke(
+        db,
+        lambda: remove_holiday(db, actor_user_id=member_id, holiday_id=holiday_id),
     )
 
 

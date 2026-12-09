@@ -84,7 +84,7 @@ def test_tools_are_bound_by_role(db):
 
     everything = {
         "find_employee", "propose_create_employee", "propose_update_employee_details",
-        "propose_add_holiday", "propose_correct_holiday", "propose_leave_balance_adjustment",
+        "propose_add_holiday", "propose_correct_holiday", "propose_remove_holiday", "propose_leave_balance_adjustment",
         "propose_employee_removal", "list_removal_requests", "propose_leave_encashment",
     }
     assert _names(hr, db) == everything

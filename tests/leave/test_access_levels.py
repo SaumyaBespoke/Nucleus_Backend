@@ -377,7 +377,8 @@ def _hr_routes(code: uuid.UUID) -> tuple[tuple[str, str, dict | None], ...]:
             },
         ),
         ("PATCH", "/api/1.0/leaves/policy/current", {"approval_reminder_after_days": 7}),
-        ("GET", "/api/1.0/leaves/holidays?year=2026", None),
+        # Reading the holiday list is open to every active login (Company Holiday Management).
+        ("DELETE", f"/api/1.0/leaves/holidays/{target}", None),
         (
             "POST",
             "/api/1.0/leaves/holidays",

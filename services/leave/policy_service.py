@@ -386,6 +386,27 @@ def list_current_holidays(
     return tuple(_holiday_record(row) for row in rows)
 
 
+def list_holidays(session: Session, *, year: int) -> tuple[HolidayRecord, ...]:
+    """Return the current holidays of ``year`` in date order, for any signed-in user.
+
+    Company holidays are not sensitive (every employee sees them on the calendar), so no role
+    is required here; the route has already checked that the caller is an active login.
+    """
+
+    if type(year) is not int or not HOLIDAY_YEARS[0] <= year <= HOLIDAY_YEARS[1]:
+        raise PolicyError(f"year must be between {HOLIDAY_YEARS[0]} and {HOLIDAY_YEARS[1]}")
+    rows = session.scalars(
+        select(nc_company_holiday)
+        .where(
+            nc_company_holiday.is_current.is_(True),
+            nc_company_holiday.holiday_date >= date(year, 1, 1),
+            nc_company_holiday.holiday_date <= date(year, 12, 31),
+        )
+        .order_by(nc_company_holiday.holiday_date, nc_company_holiday.holiday_id)
+    ).all()
+    return tuple(_holiday_record(row) for row in rows)
+
+
 def add_holiday(
     session: Session,
     *,
@@ -396,7 +417,7 @@ def add_holiday(
     """Insert one current holiday. A current row on that date is a conflict."""
 
     actor_user_id = _lock_active_reviewer(session, actor_user_id)
-    holiday_date = _date(holiday_date, "holiday_date")
+    holiday_date = _holiday_date(holiday_date)
     holiday_name = _name(holiday_name)
     try:
         with session.begin_nested():
@@ -432,7 +453,7 @@ def correct_holiday(
 
     actor_user_id = _lock_active_reviewer(session, actor_user_id)
     holiday_id = _uuid(holiday_id, "holiday_id")
-    holiday_date = _date(holiday_date, "holiday_date")
+    holiday_date = _holiday_date(holiday_date)
     holiday_name = _name(holiday_name)
     reason = _reason(correction_reason)
     with session.begin_nested():
@@ -461,6 +482,31 @@ def correct_holiday(
         session.add(replacement)
         session.flush()
     return _holiday_record(replacement)
+
+
+def remove_holiday(
+    session: Session, *, actor_user_id: uuid.UUID, holiday_id: uuid.UUID
+) -> HolidayRecord:
+    """Remove a current holiday from the calendar.
+
+    Like a correction, the row is kept for audit: it stops being current and records who removed
+    it and when, and no replacement is inserted. Submitted leave requests are not changed (their
+    working days were copied onto the request); later requests no longer skip that date.
+    """
+
+    actor_user_id = _lock_active_reviewer(session, actor_user_id)
+    holiday_id = _uuid(holiday_id, "holiday_id")
+    with session.begin_nested():
+        original = _lock_holiday(session, holiday_id)
+        if original is None:
+            raise PolicyNotFound("holiday does not exist")
+        if original.is_current is not True or original.superseded_at is not None:
+            raise PolicyConflict("holiday is not current")
+        original.is_current = False
+        original.superseded_at = datetime.now(timezone.utc)
+        original.superseded_by = actor_user_id
+        session.flush()
+    return _holiday_record(original)
 
 
 def set_joining_date(
@@ -792,6 +838,16 @@ def _optional_date(value: object, name: str) -> date | None:
     if value is None:
         return None
     return _date(value, name)
+
+
+HOLIDAY_YEARS = (2000, 2100)
+
+
+def _holiday_date(value: object) -> date:
+    value = _date(value, "holiday_date")
+    if not HOLIDAY_YEARS[0] <= value.year <= HOLIDAY_YEARS[1]:
+        raise PolicyError(f"holiday_date must be between {HOLIDAY_YEARS[0]} and {HOLIDAY_YEARS[1]}")
+    return value
 
 
 def _date(value: object, name: str) -> date:
