@@ -49,7 +49,7 @@ def getJobPosting(
 
 
 @router.post("/createJobposting")
-async def create_job(
+def create_job(
     postingName: str = Form(...),
     postingLocation: str = Form(...),
     expRequired: int = Form(...),

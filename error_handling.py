@@ -85,7 +85,8 @@ def register_exception_handlers(app: FastAPI) -> None:
             message=message,
             details=exc.detail if not isinstance(exc.detail, str) else None,
         )
-        return JSONResponse(status_code=exc.status_code, content=payload)
+        # Keep headers such as Retry-After (429) and WWW-Authenticate (401).
+        return JSONResponse(status_code=exc.status_code, content=payload, headers=getattr(exc, "headers", None))
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError):

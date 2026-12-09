@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 import security
 from models.employeeDetails import nc_EmployeeDetails
 from models.jobDetails import nc_job_role
+from models.user import nc_user
 from schemas.lookups import validate_alternate_phone, validate_postal, validate_primary_phone
 from services.ai.confirmation import propose_confirmation, require_conversation_id
 from services.ai.employee.mutations import (
@@ -31,10 +32,6 @@ from services.ai.employee.section_tools import section_tools
 from services.ai.employee.self_service_mutations import (
     SUBMIT_NAME_CHANGE_REQUEST,
     UPDATE_OWN_CONTACT,
-)
-from services.employee.name_change import (
-    approve_name_change,
-    reject_name_change,
 )
 from services.ai.employee.full_profile import own_full_profile
 from services.ai.employee.own_record import own_record_label
@@ -132,14 +129,6 @@ class OwnContactUpdateArguments(BaseModel):
             return None
         return validate_postal(value)
 
-class NameChangeDecisionArguments(BaseModel):
-    """HR decision for a specific pending request."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    request_id: UUID
-    decision_note: Optional[str] = None
-
 class NameChangeRequestArguments(BaseModel):
     """Proposed legal name. The signed-in user is the only subject."""
 
@@ -229,34 +218,59 @@ def _hr_updates_allowed(current_user: dict, db) -> bool:
     return True
 
 
-def _commit_name_change_decision(db, decide):
-    """Run one HR name-change decision from chat and commit it before success.
-
-    The approve and reject chat tools act immediately, so the tool is the
-    transaction owner for that decision, as the REST routes in
-    ``endpoints/self_service.py`` are for theirs. The service stages the
-    name, status, audit and notification rows without committing, and the
-    request session's ``get_db`` only closes, so without this commit the
-    decision is discarded. Other tools in the same turn stage no writes on
-    the request session (proposals use their own session, prechecks roll
-    back their savepoints), so this commit carries only the decision.
-
-    A failed decision or commit propagates to ``tool_result``, which rolls
-    the session back and reports the failure instead of success.
-    """
-    result = decide()
-    db.commit()
-    return result
+def _person_label(db, user_id) -> str | None:
+    """A user's display name from the database (profile name first), or None."""
+    if user_id is None:
+        return None
+    login = db.get(nc_user, user_id)
+    if login is None:
+        return None
+    profile = (
+        db.query(nc_EmployeeDetails)
+        .filter(nc_EmployeeDetails.user_id == login.user_id, not_deleted(nc_EmployeeDetails.deleted))
+        .first()
+    )
+    if profile is not None and profile.full_name:
+        return profile.full_name
+    return " ".join(p for p in (login.firstName, login.lastName) if p and p != "None") or login.emailID
 
 
-def _propose_employment(db, member_id, tool_name, arguments, preview, unavailable):
+def _propose_employment(db, member_id, tool_name, arguments, field, unavailable):
+    """HR Admin only. The card shows the employee and the current and new value from the database;
+    the current value is stored so Confirm can refuse if it changed meanwhile."""
+
     def _propose():
+        from services.ai.identity_check import display_name
+        from services.employee.hr_updates import employee_by_job_code
+
         security.require_roles({"member_id": str(member_id)}, db, (security.HR_ADMIN,))
+        try:
+            employee = employee_by_job_code(db, arguments["job_code"])
+        except HTTPException as exc:
+            return {"error": exc.detail}
+        current = getattr(employee, field)
+        new_value = arguments[field]
+        preview = {
+            "action": tool_name,
+            "employee_name": display_name(employee),
+            "employee_code": employee.employee_code,
+        }
+        if field == "reporting_manager_user_id":
+            if new_value is not None:
+                manager = db.get(nc_user, UUID(str(new_value)))
+                if manager is None or not security.account_is_active(manager):
+                    return {"error": "That reporting manager is not an active user. No change was prepared."}
+            preview["current_reporting_manager"] = _person_label(db, current) or "None"
+            preview["new_reporting_manager"] = _person_label(db, new_value) or "None"
+        else:
+            preview[f"current_{field}"] = current.isoformat() if current else "Not set"
+            preview[f"new_{field}"] = new_value or "Not set"
+        stored = {**arguments, "expected_current": None if current is None else str(current)}
         propose_confirmation(
             member_id=member_id,
             conversation_id=require_conversation_id(),
             tool_name=tool_name,
-            arguments=arguments,
+            arguments=stored,
             preview=preview,
         )
         return {"confirmation_required": True, "preview": preview}
@@ -432,66 +446,9 @@ def employee_tools(current_user: dict, db) -> list:
     ]
     if not _hr_updates_allowed(current_user, db):
         return tools
-    @tool("approve_name_change_request", args_schema=NameChangeDecisionArguments)
-    def approve_name_change_request_tool(
-        request_id: UUID,
-        decision_note: Optional[str] = None,
-    ) -> str:
-        """Immediately approve a pending legal name-change request as HR Admin."""
-
-        def _approve():
-            request = _commit_name_change_decision(
-                db,
-                lambda: approve_name_change(
-                    db,
-                    current_user=current_user,
-                    request_id=request_id,
-                    decision_note=decision_note,
-                ),
-            )
-            return {
-                "message": "Name-change request approved.",
-                "request": request,
-            }
-
-        return tool_result(
-            db,
-            _approve,
-            "The name-change request could not be approved.",
-        )
-
-    @tool("reject_name_change_request", args_schema=NameChangeDecisionArguments)
-    def reject_name_change_request_tool(
-        request_id: UUID,
-        decision_note: Optional[str] = None,
-    ) -> str:
-        """Immediately reject a pending legal name-change request as HR Admin."""
-
-        def _reject():
-            request = _commit_name_change_decision(
-                db,
-                lambda: reject_name_change(
-                    db,
-                    current_user=current_user,
-                    request_id=request_id,
-                    decision_note=decision_note,
-                ),
-            )
-            return {
-                "message": "Name-change request rejected.",
-                "request": request,
-            }
-
-        return tool_result(
-            db,
-            _reject,
-            "The name-change request could not be rejected.",
-        )
-
-    tools.extend([
-        approve_name_change_request_tool,
-        reject_name_change_request_tool,
-    ])
+    # Name-change decisions are never tools: the model must not approve or reject on
+    # its own call (and employee notes are in its context). HR decides with the
+    # Approve/Reject buttons on the request cards, which call the REST endpoints.
     @tool("list_pending_name_change_requests", args_schema=EmptyArguments)
     def list_pending_name_change_requests_tool() -> str:
         """List pending legal name-change requests for HR review."""
@@ -518,13 +475,12 @@ def employee_tools(current_user: dict, db) -> list:
             "job_code": str(job_code),
             "date_of_joining": None if date_of_joining is None else date_of_joining.isoformat(),
         }
-        preview = {"action": SET_JOINING_DATE, **arguments}
         return _propose_employment(
             db,
             member_id,
             SET_JOINING_DATE,
             arguments,
-            preview,
+            "date_of_joining",
             "The joining date could not be prepared.",
         )
 
@@ -535,13 +491,12 @@ def employee_tools(current_user: dict, db) -> list:
             "job_code": str(job_code),
             "last_working_date": None if last_working_date is None else last_working_date.isoformat(),
         }
-        preview = {"action": SET_LAST_WORKING_DATE, **arguments}
         return _propose_employment(
             db,
             member_id,
             SET_LAST_WORKING_DATE,
             arguments,
-            preview,
+            "last_working_date",
             "The last working date could not be prepared.",
         )
 
@@ -557,13 +512,12 @@ def employee_tools(current_user: dict, db) -> list:
             if reporting_manager_user_id is None
             else str(reporting_manager_user_id),
         }
-        preview = {"action": SET_REPORTING_MANAGER, **arguments}
         return _propose_employment(
             db,
             member_id,
             SET_REPORTING_MANAGER,
             arguments,
-            preview,
+            "reporting_manager_user_id",
             "The reporting manager could not be prepared.",
         )
 

@@ -1,5 +1,7 @@
 """Unified Nucleus assistant. The Payslip routes stay on their own module."""
 
+import os
+import threading
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -36,6 +38,7 @@ from services.ai.confirmation import (
 )
 from services.ai.errors import rollback_session
 from services.ai.graph import run_assistant
+from services.rate_limit import limiter
 from services.ai.leave.policy_qa import bind_policy_cache, clear_policy_cache
 from services.ai.memory import (
     HISTORY_PAGE_LIMIT,
@@ -135,12 +138,41 @@ def conversation_history(
     return ConversationHistoryResponse(**page)
 
 
+def _env_slots() -> int:
+    try:
+        return max(1, int(os.getenv("AI_MAX_CONCURRENT_TURNS", "").strip() or 8))
+    except ValueError:
+        return 8
+
+
+# H-03: at most this many chat turns run at once in this process, so slow AI calls can
+# never take every worker thread or database connection. Extra turns get 429 at once.
+_TURN_SLOTS = threading.BoundedSemaphore(_env_slots())
+_CHAT_TOO_FAST = "You're sending messages faster than the assistant can answer. Please wait a moment and try again."
+_CHAT_BUSY = "The assistant is busy right now. Please try again in a moment."
+
+
 @router.post("/ai/chat", response_model=AssistantChatResponse)
 def nucleus_chat(
     body: AssistantChatRequest,
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
+    """Answer one HRMS request. Rate limited per user (H-02) and capped per process (H-03)."""
+    user = security.get_request_user(current_user, db)
+    decision = limiter.check_chat(user.user_id)
+    if not decision.allowed:
+        raise HTTPException(status_code=429, detail=_CHAT_TOO_FAST,
+                            headers={"Retry-After": str(decision.retry_after)})
+    if not _TURN_SLOTS.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail=_CHAT_BUSY, headers={"Retry-After": "5"})
+    try:
+        return _chat_turn(body, current_user, db)
+    finally:
+        _TURN_SLOTS.release()
+
+
+def _chat_turn(body: AssistantChatRequest, current_user: dict, db: Session):
     """Answer one HRMS request. A proposal does not perform a write."""
     user = security.get_request_user(current_user, db)
     member_id = UUID(str(user.user_id))

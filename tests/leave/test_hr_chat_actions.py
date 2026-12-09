@@ -204,9 +204,76 @@ def test_leave_balance_adjustment_up_and_down(db):
     after_up = get_balance(db, job_code=diya.job_code, type_code="EL", leave_year=YEAR).available_quantity
     assert after_up == before + Decimal(6)
 
+    # Re-using the first card after the balance moved is refused (H-10: stale card).
+    with pytest.raises(HTTPException) as stale:
+        adjust_leave_balance(db, hr.user_id, {**captured["arguments"], "quantity": "-3", "token": uuid.uuid4().hex})
+    assert stale.value.status_code == 409 and "changed after the card was shown" in stale.value.detail
+
+    # A fresh card carries the balance it showed.
     down = adjust_leave_balance(db, hr.user_id, {
         **captured["arguments"], "quantity": "-3", "token": uuid.uuid4().hex,
+        "available_before": str(after_up),
     })
     assert down["details"]["change"] == "-3"
     after_down = get_balance(db, job_code=diya.job_code, type_code="EL", leave_year=YEAR).available_quantity
     assert after_down == after_up - Decimal(3)
+
+
+# --- H-10: the balance-adjustment card comes from the database; Confirm re-checks it ---
+
+
+def _propose_adjustment(db, hr, payload):
+    """Run the proposal tool, capturing the confirmation it would store."""
+    import services.ai.hr.tools as hr_module
+
+    tools = {t.name: t for t in hr_tools({"member_id": str(hr.user_id)}, db)}
+    captured = {}
+    original = (hr_module.propose_confirmation, hr_module.require_conversation_id)
+    hr_module.propose_confirmation = lambda **kwargs: captured.update(kwargs)
+    hr_module.require_conversation_id = lambda: uuid.uuid4()
+    try:
+        result = json.loads(tools["propose_leave_balance_adjustment"].invoke(payload))
+    finally:
+        hr_module.propose_confirmation, hr_module.require_conversation_id = original
+    return result, captured
+
+
+def test_balance_adjustment_card_comes_from_the_database_and_confirm_rechecks_it(db):
+    hr = _login(db, security.HR_ADMIN)
+    diya, _ = _employee(db)
+    _credit(db, diya)
+    payload = {"job_code": str(diya.job_code), "change_by": "2", "leave_year": YEAR}
+
+    # The model named someone else for this job code: refused, nothing proposed.
+    refused, captured = _propose_adjustment(db, hr, {**payload, "employee_name": "Rahul Mehta"})
+    assert refused["refused"] is True and "Diya Patel" in refused["error"] and not captured
+
+    # A matching name (any case, first name only) is accepted; the card shows the database record.
+    card, captured = _propose_adjustment(db, hr, {**payload, "employee_name": "diya"})
+    assert card["preview"]["employee_name"] == "Diya Patel"
+    assert card["preview"]["employee_code"] == diya.employee_code
+    assert captured["arguments"]["employee_name"] == "Diya Patel"  # stored from the database, not the model
+    arguments = captured["arguments"]
+
+    # Renamed after the card was shown: Confirm refuses.
+    diya.full_name = "Diya Shah"
+    db.flush()
+    with pytest.raises(HTTPException) as renamed:
+        adjust_leave_balance(db, hr.user_id, arguments)
+    assert renamed.value.status_code == 409
+    diya.full_name = "Diya Patel"
+    db.flush()
+
+    # HR access is re-checked on Confirm.
+    hr.accessLevel = security.EMPLOYEE
+    db.flush()
+    with pytest.raises(HTTPException) as demoted:
+        adjust_leave_balance(db, hr.user_id, arguments)
+    assert demoted.value.status_code == 403
+    hr.accessLevel = security.HR_ADMIN
+    db.flush()
+
+    before = get_balance(db, job_code=diya.job_code, type_code="EL", leave_year=YEAR).available_quantity
+    done = adjust_leave_balance(db, hr.user_id, arguments)
+    assert done["summary"].startswith("Diya Patel: +2")
+    assert get_balance(db, job_code=diya.job_code, type_code="EL", leave_year=YEAR).available_quantity == before + 2

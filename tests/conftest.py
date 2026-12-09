@@ -260,3 +260,13 @@ def postgres_db(postgres_engine):
             session.close()
         transaction.rollback()
         connection.close()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """Rate-limit counters are per process; start and end every test with none."""
+    from services.rate_limit import limiter
+
+    limiter.backend.clear()
+    yield
+    limiter.backend.clear()

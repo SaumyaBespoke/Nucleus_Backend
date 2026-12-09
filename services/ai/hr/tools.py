@@ -13,6 +13,7 @@ Who gets which tools (same rules as the REST endpoints):
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
@@ -24,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 import security
 from services.ai.confirmation import propose_confirmation, require_conversation_id
 from services.ai.errors import rollback_session, tool_result
+from services.ai.identity_check import display_name, names_match
 from services.ai.hr.mutations import (
     ADD_HOLIDAY,
     ADJUST_LEAVE_BALANCE,
@@ -170,6 +172,17 @@ def _reason_or_raise(exc: HTTPException) -> dict:
     if exc.status_code in (404, 409, 422) and isinstance(exc.detail, str):
         return {"error": exc.detail}
     raise exc
+
+
+def _mismatch(actual: str, given: str) -> dict:
+    """The id the assistant used belongs to someone else: refuse, never act on the wrong person."""
+    return {
+        "error": (
+            f"That record belongs to {actual}, not {given}. No change was prepared. "
+            f"Look up {given} again and use their record."
+        ),
+        "refused": True,
+    }
 
 
 def _propose(db, member_id, action: str, arguments: dict, preview: dict, levels: tuple[int, ...]):
@@ -347,7 +360,7 @@ def hr_tools(current_user: dict, db) -> list:
             except HTTPException as exc:
                 return _reason_or_raise(exc)
             arguments = {"job_code": str(employee.job_code), "changes": changes}
-            preview = {"employee_name": employee.full_name or employee_name, **changes}
+            preview = {"employee_name": display_name(employee), "employee_code": employee.employee_code, **changes}
             return _propose(db, member_id, UPDATE_EMPLOYEE, arguments, preview, editors)()
 
         return tool_result(db, _check, HR_UNAVAILABLE)
@@ -365,9 +378,17 @@ def hr_tools(current_user: dict, db) -> list:
 
             actor = security.require_roles(current_user, db, editors)
             try:
-                target, _employee = check_removable(db, actor=actor, target_user_id=user_id)
+                target, profile = check_removable(db, actor=actor, target_user_id=user_id)
             except HTTPException as exc:
                 return _reason_or_raise(exc)
+            from services.people_removal import _name as removal_name
+
+            # The card names the person from the database; a name that does not match the id is refused.
+            actual = removal_name(target, profile)
+            who = profile if profile is not None else SimpleNamespace(full_name=actual, first_name=target.firstName,
+                                                                      last_name=target.lastName)
+            if employee_name and not names_match(employee_name, who):
+                return _mismatch(actual, employee_name)
             direct = actor.accessLevel == security.ORGANIZATION_ADMIN
             arguments = {
                 "target_user_id": str(target.user_id),
@@ -375,7 +396,8 @@ def hr_tools(current_user: dict, db) -> list:
                 "last_working_date": last_working_date.isoformat() if last_working_date else None,
             }
             preview = {
-                "employee_name": employee_name,
+                "employee_name": actual,
+                "employee_code": profile.employee_code if profile is not None else None,
                 "reason": reason.strip(),
                 "last_working_date": arguments["last_working_date"],
                 "what_happens": (
@@ -510,8 +532,18 @@ def hr_tools(current_user: dict, db) -> list:
         the arithmetic. This only shows a Confirm card."""
 
         def _check():
+            from services.employee.hr_updates import employee_by_job_code
             from services.leave.balance_service import BalanceNotFound, get_balance
 
+            # Authority first, then the employee from the database; the model's name must match it.
+            security.require_roles(current_user, db, hr_only)
+            try:
+                employee = employee_by_job_code(db, job_code)
+            except HTTPException as exc:
+                return _reason_or_raise(exc)
+            actual = display_name(employee)
+            if not names_match(employee_name, employee):
+                return _mismatch(actual, employee_name)
             if change_by is not None and (from_value is not None or to_value is not None):
                 return {"error": "Give either change_by or from_value and to_value, not both."}
             if change_by is not None:
@@ -529,17 +561,17 @@ def hr_tools(current_user: dict, db) -> list:
                 entitled = balance.entitled_quantity
             except BalanceNotFound:
                 if delta < 0:
-                    return {"error": f"{employee_name} has no {type_code} balance for {year} to reduce."}
+                    return {"error": f"{actual} has no {type_code} balance for {year} to reduce."}
                 available, entitled = Decimal(0), None
             if delta < 0 and available < -delta:
-                return {"error": f"{employee_name} has only {available} days available, so {-delta} cannot be removed."}
+                return {"error": f"{actual} has only {available} days available, so {-delta} cannot be removed."}
             note = reason.strip() if reason and reason.strip() else (
                 f"HR adjustment from chat: {from_value} to {to_value}" if from_value is not None
                 else f"HR adjustment from chat: {'+' if delta > 0 else ''}{delta} days"
             )
             arguments = {
                 "job_code": str(job_code),
-                "employee_name": employee_name,
+                "employee_name": actual,
                 "type_code": type_code,
                 "leave_year": year,
                 "quantity": str(delta),
@@ -548,7 +580,8 @@ def hr_tools(current_user: dict, db) -> list:
                 "available_before": str(available),
             }
             preview = {
-                "employee_name": employee_name,
+                "employee_name": actual,
+                "employee_code": employee.employee_code,
                 "leave_type": type_code,
                 "leave_year": year,
                 "available_now": str(available),

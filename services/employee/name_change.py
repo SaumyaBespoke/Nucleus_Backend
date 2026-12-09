@@ -219,7 +219,17 @@ def list_pending_name_change_requests(session: Session, *, current_user: dict) -
 
 
 def _lock_pending(session: Session, request_id: uuid.UUID) -> nc_employee_name_change_request:
-    row = session.get(nc_employee_name_change_request, request_id)
+    """Lock the request row (SELECT ... FOR UPDATE) and require it to still be pending.
+
+    A second, concurrent approve/reject waits on the lock, then re-reads the row
+    (populate_existing) and sees it is no longer pending, so only one decision wins.
+    """
+    row = session.scalars(
+        select(nc_employee_name_change_request)
+        .where(nc_employee_name_change_request.request_id == request_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
     if row is None:
         raise HTTPException(status_code=404, detail="Name-change request not found")
     if row.status != "pending":

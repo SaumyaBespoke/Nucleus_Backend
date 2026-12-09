@@ -115,7 +115,7 @@ def policy_storage_providers(current_user: dict = Depends(security.get_current_u
 
 
 @router.post("/policies/upload", status_code=201)
-async def upload_policy(
+def upload_policy(
     file: UploadFile = File(...),
     title: str | None = Form(default=None),
     note: str | None = Form(default=None),
@@ -124,7 +124,8 @@ async def upload_policy(
     db: Session = Depends(get_db),
 ):
     actor = library.require_manager(current_user, db)
-    content = await file.read(library.MAX_POLICY_FILE_BYTES + 1)
+    # A plain def (M-01): the upload, extraction and database writes run in a worker thread.
+    content = file.file.read(library.MAX_POLICY_FILE_BYTES + 1)
     try:
         # Commits itself, so a failed commit can also remove the file it stored.
         version = library.upload_policy_and_commit(

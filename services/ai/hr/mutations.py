@@ -100,6 +100,41 @@ def _credit_date(leave_year: int) -> date:
     return date(leave_year, 12, 31) if today.year > leave_year else date(leave_year, 1, 1)
 
 
+def _recheck_adjustment(session, member_id, arguments: dict, job_code, type_code: str, leave_year: int) -> None:
+    """On Confirm: HR authority, the same employee and the same balance as the card showed.
+
+    Anything that changed after the card was shown refuses the change (409) instead of
+    applying it to a state the HR Admin never saw.
+    """
+    import security
+    from services.employee.hr_updates import employee_by_job_code
+    from services.leave.balance_service import BalanceNotFound, get_balance
+
+    security.require_roles({"member_id": str(member_id)}, session, (security.HR_ADMIN,))
+    employee = employee_by_job_code(session, job_code)
+    shown_name = _text(arguments.get("employee_name"))
+    current_name = employee.full_name or " ".join(p for p in (employee.first_name, employee.last_name) if p)
+    if shown_name is None or shown_name != current_name:
+        raise HTTPException(status_code=409, detail="The employee record changed after the card was shown. Ask again.")
+    try:
+        shown_available = Decimal(str(arguments["available_before"]))
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        _invalid(exc)
+    try:
+        available = get_balance(session, job_code=job_code, type_code=type_code,
+                                leave_year=leave_year).available_quantity
+    except BalanceNotFound:
+        available = Decimal(0)
+    if available != shown_available:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"The balance changed after the card was shown ({shown_available} then, {available} now). "
+                "Ask again to see the current balance."
+            ),
+        )
+
+
 def adjust_leave_balance(session, member_id, arguments: dict) -> dict:
     """Add days as one HR credit, or remove them from the newest credits first."""
     from services.leave.adjustment_service import AdjustmentError, adjust_balance
@@ -116,6 +151,7 @@ def adjust_leave_balance(session, member_id, arguments: dict) -> dict:
         _invalid(exc)
     if quantity == 0:
         _invalid()
+    _recheck_adjustment(session, member_id, arguments, job_code, type_code, leave_year)
 
     if quantity > 0:
         adjust_balance(

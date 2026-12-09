@@ -32,6 +32,7 @@ from endpoints import (
     user,
     workspace,
 )
+from endpoints import health
 from endpoints.ai import assistant as nucleus_assistant
 from endpoints.payroll import employee_payslips
 from error_handling import register_exception_handlers
@@ -41,6 +42,10 @@ from error_handling import register_exception_handlers
 async def lifespan(app: FastAPI):
     """Start and stop the application. Schema changes are not applied here."""
     yield
+    # Close pooled database connections cleanly on shutdown.
+    import database
+
+    database.engine.dispose()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -72,6 +77,10 @@ app.add_middleware(
 @app.get("/")
 def read_root():
     return {"message": "FastAPI is working!"}
+
+
+# /healthz (liveness) and /readyz (database readiness), outside /api/1.0.
+app.include_router(health.router, tags=["health"])
 
 
 app.include_router(familyDetails.router, prefix="/api/1.0", tags=["familyDetails"])

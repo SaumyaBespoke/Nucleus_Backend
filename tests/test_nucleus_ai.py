@@ -1630,6 +1630,16 @@ def test_leave_mutation_proposals_do_not_write(monkeypatch):
     monkeypatch.setattr("services.ai.confirmation.SessionLocal", factory)
     monkeypatch.setattr("services.ai.leave.mutations.cancel_request", cancel)
     monkeypatch.setattr("services.ai.leave.mutations.decide", decide)
+    # M-07: proposals are prepared only for the assigned approver; this request is assigned to them.
+    assigned = SimpleNamespace(
+        assigned_approver_user_id=record.user_id, routed_to="manager", type_code="EL",
+        start_date=date(2026, 12, 1), end_date=date(2026, 12, 1), total_quantity=Decimal("1"),
+    )
+    owner = SimpleNamespace(full_name="Asha Rao", first_name="Asha", employee_code=7)
+    monkeypatch.setattr(
+        "services.ai.leave.tools._decision_target",
+        lambda db, code, may_decide: (assigned, owner) if may_decide(assigned) else None,
+    )
     tools = {item.name: item for item in leave_tools(principal(record), Database(record))}
     request_code = uuid.uuid4()
     session_id = uuid.uuid4()
@@ -1966,9 +1976,20 @@ EMPLOYMENT_TOOLS = (
 
 
 def _employment_arguments(job_code, **fields):
-    document = {"job_code": str(job_code)}
+    document = {"job_code": str(job_code), "expected_current": None}
     document.update(fields)
     return document
+
+
+def _record_stale_checks(monkeypatch):
+    """These unit tests use fake sessions; the stale-value check itself is tested on PostgreSQL
+    (tests/test_ai_action_safety.py and tests/test_ai_employee_mutation_postgres.py)."""
+    checks = []
+    monkeypatch.setattr(
+        "services.ai.employee.mutations._expect_current",
+        lambda session, member_id, job_code, field, arguments, label: checks.append((job_code, field)),
+    )
+    return checks
 
 
 def _stored_employment(job_code, joining=None, last_working=None, manager=None):
@@ -2016,9 +2037,13 @@ def test_employment_updates_are_proposed_only_by_hr(monkeypatch):
     monkeypatch.setattr("services.ai.confirmation.SessionLocal", factory)
     monkeypatch.setattr("services.ai.employee.mutations.set_joining_date", joining)
     monkeypatch.setattr("services.ai.employee.mutations.set_employment_dates", dates)
-    tools = {item.name: item for item in employee_tools(principal(hr), Database(hr))}
     job_code = uuid.uuid4()
     manager_id = uuid.uuid4()
+    # H-10: the card is built from the employee record, not from the model's arguments.
+    stored = SimpleNamespace(job_code=job_code, full_name="Asha Rao", first_name="Asha", last_name="Rao",
+                             employee_code=41, date_of_joining=None)
+    monkeypatch.setattr("services.employee.hr_updates.employee_by_job_code", lambda db, code: stored)
+    tools = {item.name: item for item in employee_tools(principal(hr), Database(hr))}
     try:
         bind_conversation(conversation_id)
         rendered = tools["propose_joining_date"].invoke({
@@ -2030,6 +2055,7 @@ def test_employment_updates_are_proposed_only_by_hr(monkeypatch):
         clear_confirmation_context()
 
     assert calls == {"joining": 0, "dates": 0}
+    assert '"employee_name": "Asha Rao"' in rendered and '"new_date_of_joining": "2026-01-15"' in rendered
     assert proposals[0].committed is True
     assert proposals[0].params["tool_name"] == SET_JOINING_DATE
     assert proposals[0].params["member_id"] == uuid.UUID(str(hr.user_id))
@@ -2067,6 +2093,7 @@ def test_hr_confirmation_updates_each_employment_field():
     monkeypatch.setattr("services.ai.employee.mutations.security.get_request_user", _active_account)
     monkeypatch.setattr("services.ai.employee.mutations.set_joining_date", joining)
     monkeypatch.setattr("services.ai.employee.mutations.set_employment_dates", dates)
+    stale_checks = _record_stale_checks(monkeypatch)
     cases = (
         (SET_JOINING_DATE, "joining-token", {"date_of_joining": "2026-01-15"}),
         (SET_LAST_WORKING_DATE, "last-token", {"last_working_date": "2026-12-31"}),
@@ -2089,6 +2116,7 @@ def test_hr_confirmation_updates_each_employment_field():
         monkeypatch.undo()
 
     assert [item[0] for item in seen] == ["joining", "dates", "dates"]
+    assert [field for _, field in stale_checks] == ["date_of_joining", "last_working_date", "reporting_manager_user_id"]
     assert all(item[1] == member_id and item[1] != other_id for item in seen)
     assert seen[0][3] == date(2026, 1, 15)
     assert set(seen[1][3]) == {"last_working_date"}
@@ -2114,6 +2142,7 @@ def test_employment_authorization_and_validation_roll_back_the_claim():
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr("services.ai.employee.mutations.security.get_request_user", _active_account)
     monkeypatch.setattr("services.ai.employee.mutations.set_joining_date", denied)
+    _record_stale_checks(monkeypatch)
     try:
         session = _ClaimSession(store, datetime.now(timezone.utc))
         with pytest.raises(PolicyForbidden):
@@ -2223,6 +2252,7 @@ def test_concurrent_joining_date_confirmation_executes_once():
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr("services.ai.employee.mutations.security.get_request_user", _active_account)
     monkeypatch.setattr("services.ai.employee.mutations.set_joining_date", joining)
+    _record_stale_checks(monkeypatch)
 
     def worker():
         session = _ClaimSession(store, datetime.now(timezone.utc))
@@ -3326,7 +3356,9 @@ def test_database_error_rolls_back_before_the_next_tool(monkeypatch):
 
     assert answer == "Payslip 2026-04 is available."
     assert calls == {"balances": 1, "payslips": 1}
-    assert db.rollbacks == 1
+    # One rollback for the failed read, plus one before each of the two model calls
+    # (H-03: the request session's connection is released while the model works).
+    assert db.rollbacks == 3
     rendered = "\n".join(str(message.content) for message in model.calls[1])
     assert "2026-04" in rendered
     assert "secret_column" not in rendered

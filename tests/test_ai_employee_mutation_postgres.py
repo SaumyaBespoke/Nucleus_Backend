@@ -165,7 +165,7 @@ def test_postgres_hr_can_update_each_employment_field(database):
             factory,
             owned,
             "postgres-joining",
-            {"job_code": str(job_code), "date_of_joining": "2026-02-01"},
+            {"job_code": str(job_code), "date_of_joining": "2026-02-01", "expected_current": None},
             tool_name=SET_JOINING_DATE,
         )
         joined = _consume(factory, owned.member_id, owned.conversation_id, "postgres-joining")
@@ -176,7 +176,7 @@ def test_postgres_hr_can_update_each_employment_field(database):
             factory,
             owned,
             "postgres-last-working",
-            {"job_code": str(job_code), "last_working_date": "2026-11-30"},
+            {"job_code": str(job_code), "last_working_date": "2026-11-30", "expected_current": None},
             tool_name=SET_LAST_WORKING_DATE,
         )
         finished = _consume(
@@ -192,6 +192,7 @@ def test_postgres_hr_can_update_each_employment_field(database):
             {
                 "job_code": str(job_code),
                 "reporting_manager_user_id": str(manager_id),
+                "expected_current": None,
             },
             tool_name=SET_REPORTING_MANAGER,
         )
@@ -248,7 +249,7 @@ def test_postgres_employment_denials_do_not_change_the_employee(database):
                 factory,
                 type("Actor", (), {"member_id": member_id, "conversation_id": actors[member_id]})(),
                 token,
-                {"job_code": str(job_code), "date_of_joining": "2024-01-01"},
+                {"job_code": str(job_code), "date_of_joining": "2024-01-01", "expected_current": None},
                 tool_name=SET_JOINING_DATE,
             )
             with pytest.raises(PolicyForbidden):
@@ -263,7 +264,7 @@ def test_postgres_employment_denials_do_not_change_the_employee(database):
                 "conversation_id": actors[inactive],
             })(),
             inactive_token,
-            {"job_code": str(job_code), "date_of_joining": "2024-01-01"},
+            {"job_code": str(job_code), "date_of_joining": "2024-01-01", "expected_current": None},
             tool_name=SET_JOINING_DATE,
         )
         with pytest.raises(HTTPException) as inactive_error:
@@ -275,7 +276,7 @@ def test_postgres_employment_denials_do_not_change_the_employee(database):
             factory,
             owned,
             "postgres-revoked-hr",
-            {"job_code": str(job_code), "date_of_joining": "2026-03-01"},
+            {"job_code": str(job_code), "date_of_joining": "2026-03-01", "expected_current": None},
             tool_name=SET_JOINING_DATE,
         )
         revoker = factory()
@@ -319,7 +320,7 @@ def test_postgres_employment_denials_do_not_change_the_employee(database):
             factory,
             owned,
             "postgres-invalid-date",
-            {"job_code": str(job_code), "last_working_date": "2026-01-01"},
+            {"job_code": str(job_code), "last_working_date": "2026-01-01", "expected_current": None},
             tool_name=SET_LAST_WORKING_DATE,
         )
         with pytest.raises(PolicyError, match="before date_of_joining"):
@@ -339,6 +340,7 @@ def test_postgres_employment_denials_do_not_change_the_employee(database):
             {
                 "job_code": str(job_code),
                 "reporting_manager_user_id": str(uuid.uuid4()),
+                "expected_current": str(manager_user),  # the manager the card showed
             },
             tool_name=SET_REPORTING_MANAGER,
         )
@@ -353,7 +355,7 @@ def test_postgres_employment_denials_do_not_change_the_employee(database):
             factory,
             owned,
             "postgres-substituted-employee",
-            {"job_code": str(job_code), "date_of_joining": "2026-04-01"},
+            {"job_code": str(job_code), "date_of_joining": "2026-04-01", "expected_current": None},
             tool_name=SET_JOINING_DATE,
         )
         editor = factory()
@@ -400,7 +402,7 @@ def test_postgres_concurrent_joining_date_executes_once(database):
             factory,
             owned,
             token,
-            {"job_code": str(job_code), "date_of_joining": "2026-05-04"},
+            {"job_code": str(job_code), "date_of_joining": "2026-05-04", "expected_current": None},
             tool_name=SET_JOINING_DATE,
         )
         barrier = threading.Barrier(2)

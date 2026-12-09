@@ -101,7 +101,9 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 
-async def get_current_user(
+# A plain def (M-01): FastAPI runs it in a worker thread, so its database lookup never
+# blocks the event loop that serves every other request.
+def get_current_user(
     credentials: HTTPAuthorizationCredentials = Security(bearer_scheme),
     db: Session = Depends(get_db),
 ):

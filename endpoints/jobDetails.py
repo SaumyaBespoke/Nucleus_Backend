@@ -28,10 +28,9 @@ from pathlib import Path
 
 router = APIRouter()
 
-# Who may create or change job assignments. These are the roles this module already
-# allowed for activate/inactivate/updateJobCode; whether HR Admin (5) should replace
-# Recruiter (2) here is part of the separate C-01 role decision.
-JOB_ROLE_EDITORS = (security.RECRUITER, security.ORGANIZATION_ADMIN)
+# Who may create or change job assignments: Recruiter, HR Admin and Super Admin.
+# Employees cannot assign or update anyone's job role, including their own.
+JOB_ROLE_EDITORS = (security.RECRUITER, security.HR_ADMIN, security.ORGANIZATION_ADMIN)
 
 
 def _require_job_role_editor(current_user: dict, db: Session):

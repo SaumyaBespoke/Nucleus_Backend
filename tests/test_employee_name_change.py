@@ -32,6 +32,12 @@ class _Session:
         self.scalar_mode = scalar_mode
 
     def scalars(self, _stmt):
+        # _lock_pending selects the request row FOR UPDATE: answer it from the locked row.
+        from models.employee_name_change import nc_employee_name_change_request
+
+        entity = _stmt.column_descriptions[0].get("entity") if hasattr(_stmt, "column_descriptions") else None
+        if entity is nc_employee_name_change_request:
+            return _ScalarResult(self._locked)  # the fake holds a single request row
         if self.scalar_mode == "employee":
             return _ScalarResult(self.employee)
         if self.pending is not None and getattr(self.pending, "status", None) == "pending":

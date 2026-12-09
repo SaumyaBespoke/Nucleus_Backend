@@ -201,3 +201,29 @@ def test_chat_shows_the_real_refusal_reason_and_requester_name(db):
     people_removal.request_removal(db, current_user=_who(hr), target_user_id=kabir.user_id, reason="Resigned")
     listed = people_removal.list_removal_requests(db, current_user=_who(boss))
     assert listed[0]["requested_by_name"] == "Priya Sharma"
+
+
+def test_removal_card_names_the_person_from_the_database(db, monkeypatch):
+    """H-10: the Confirm card shows the database record; a name that doesn't match the id is refused."""
+    import json
+
+    import services.ai.hr.tools as hr_module
+
+    hr = _login(db, security.HR_ADMIN)
+    kabir, profile = _employee(db)
+    captured = {}
+    monkeypatch.setattr(hr_module, "propose_confirmation", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(hr_module, "require_conversation_id", lambda: __import__("uuid").uuid4())
+    tools = {t.name: t for t in hr_tools(_who(hr), db)}
+
+    wrong = json.loads(tools["propose_employee_removal"].invoke(
+        {"user_id": str(kabir.user_id), "employee_name": "Rahul Mehta", "reason": "Resigned"}))
+    assert wrong["refused"] is True and "Kabir Rao" in wrong["error"] and not captured
+
+    card = json.loads(tools["propose_employee_removal"].invoke(
+        {"user_id": str(kabir.user_id), "employee_name": "kabir", "reason": "Resigned"}))
+    assert card["preview"]["employee_name"] == "Kabir Rao"
+    assert card["preview"]["employee_code"] == profile.employee_code
+    assert captured["arguments"]["target_user_id"] == str(kabir.user_id)
+    db.refresh(kabir)
+    assert kabir.status == 1 and kabir.deleted is False  # a card changes nothing

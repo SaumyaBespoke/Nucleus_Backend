@@ -7,6 +7,7 @@ LangChain chat-model methods ``bind_tools`` and ``invoke``.
 import json
 import logging
 import os
+from contextvars import ContextVar
 import sys
 import types
 
@@ -90,6 +91,24 @@ def _ensure_jiter_compat() -> None:
     )
 
 
+def _env_number(name: str, default: float, minimum: float) -> float:
+    try:
+        value = float(str(os.getenv(name, "")).strip() or default)
+    except ValueError:
+        return default
+    return max(minimum, value)
+
+
+def model_timeout_seconds() -> float:
+    """Per-call timeout for the AI provider (AI_MODEL_TIMEOUT_SECONDS, default 30)."""
+    return _env_number("AI_MODEL_TIMEOUT_SECONDS", 30, 1)
+
+
+def model_max_retries() -> int:
+    """Provider retries per call (AI_MODEL_MAX_RETRIES, default 1; the libraries' own default is 2)."""
+    return int(_env_number("AI_MODEL_MAX_RETRIES", 1, 0))
+
+
 def _build_openai():
     _required("OPENAI_API_KEY")
     model_name = _required("OPENAI_MODEL")
@@ -99,7 +118,8 @@ def _build_openai():
     return ChatOpenAI(
         model=model_name,
         api_key=os.environ["OPENAI_API_KEY"].strip(),
-        timeout=30,
+        timeout=effective_timeout(),
+        max_retries=model_max_retries(),
         # Tool calls plus a short answer need more than a terse completion budget.
         max_tokens=1200,
     )
@@ -114,7 +134,8 @@ def _build_anthropic():
         model=model_name,
         api_key=os.environ["ANTHROPIC_API_KEY"].strip(),
         max_tokens=1200,
-        timeout=30,
+        timeout=effective_timeout(),
+        max_retries=model_max_retries(),
     )
 
 
@@ -127,7 +148,8 @@ def _build_google():
         model=model_name,
         google_api_key=os.environ["GOOGLE_API_KEY"].strip(),
         max_output_tokens=1200,
-        timeout=30,
+        timeout=effective_timeout(),
+        max_retries=model_max_retries(),
     )
 
 
@@ -138,15 +160,42 @@ _BUILDERS = {
 }
 
 
-def build_chat_model():
-    """Return a LangChain chat model for the selected provider."""
+# What is left of the current turn's deadline, set by the graph before each model call.
+_call_timeout: ContextVar[float | None] = ContextVar("ai_model_call_timeout", default=None)
+# A cap passed directly to build_chat_model(timeout=...).
+_explicit_timeout: ContextVar[float | None] = ContextVar("ai_model_explicit_timeout", default=None)
+
+
+def set_call_timeout(seconds: float | None) -> None:
+    """Cap the next model call in this request (e.g. to the time left in the turn)."""
+    _call_timeout.set(seconds)
+
+
+def effective_timeout() -> float:
+    """AI_MODEL_TIMEOUT_SECONDS, lowered to any explicit cap and the time left in the turn."""
+    limit = model_timeout_seconds()
+    for cap in (_explicit_timeout.get(), _call_timeout.get()):
+        if cap is not None:
+            limit = min(limit, cap)
+    return max(1.0, limit)
+
+
+def build_chat_model(timeout: float | None = None):
+    """Return a LangChain chat model for the selected provider.
+
+    The call timeout is AI_MODEL_TIMEOUT_SECONDS, lowered to ``timeout`` or to what is
+    left of the turn deadline (set_call_timeout), whichever is smallest.
+    """
     builder = _BUILDERS.get(selected_provider())
     if builder is None:
         raise HTTPException(status_code=503, detail="AI assistant is unavailable")
+    token = _explicit_timeout.set(timeout)
     try:
         model = builder()
     except ModelConfigurationError:
         raise HTTPException(status_code=503, detail="AI assistant is unavailable")
+    finally:
+        _explicit_timeout.reset(token)
     if not callable(getattr(model, "bind_tools", None)) or not callable(getattr(model, "invoke", None)):
         raise HTTPException(status_code=503, detail="AI assistant is unavailable")
     return model

@@ -559,8 +559,49 @@ def _leave_days_check(db, start_date: date, end_date: date, portion: str) -> dic
     }
 
 
+NOT_YOUR_DECISION = {
+    "error": "That leave request isn't waiting for your decision. No change was prepared.",
+    "refused": True,
+}
+
+
+def _decision_target(db, leave_request_code, may_decide):
+    """The request and its owner, only if the caller may decide it; else None.
+
+    Runs before anything about the request is revealed: an unknown code and a
+    request the caller may not decide get the same generic refusal.
+    """
+    try:
+        from models.employeeDetails import nc_EmployeeDetails
+        from models.leave_request import nc_leave_request
+
+        request = db.get(nc_leave_request, leave_request_code)
+        if request is None or not may_decide(request):
+            return None
+        return request, db.get(nc_EmployeeDetails, request.job_code)
+    except Exception:  # noqa: BLE001 - fail closed; the confirm step re-checks everything
+        rollback_session(db)
+        return None
+
+
+def _decision_preview(request, owner) -> dict:
+    """What the Confirm card shows, read from the database (never the model's words)."""
+    start, end = request.start_date, request.end_date
+    return {
+        "employee": (owner.full_name or owner.first_name) if owner is not None else None,
+        "employee_code": owner.employee_code if owner is not None else None,
+        "leave_type": request.type_code,
+        "start_date": start.isoformat() if start else None,
+        "end_date": end.isoformat() if end and end != start else None,
+        "days": format_quantity(request.total_quantity) if request.total_quantity is not None else None,
+    }
+
+
 def _wrong_person(db, leave_request_code, employee_name) -> dict | None:
-    """Refuse when the named person is not the owner of this leave request."""
+    """Refuse when the named person is not the owner of this leave request.
+
+    Call only after _decision_target confirmed the caller may decide this request.
+    """
     if not employee_name or not str(employee_name).strip():
         return None
     try:
@@ -585,14 +626,9 @@ def _wrong_person(db, leave_request_code, employee_name) -> dict | None:
 
 def _same_person(spoken_name: str, employee) -> bool:
     """Whether the name the manager used refers to this employee (first, last or full name)."""
-    spoken = " ".join(str(spoken_name or "").lower().split())
-    if not spoken:
-        return False
-    full = " ".join(str(employee.full_name or "").lower().split())
-    parts = {p for p in (employee.first_name, employee.last_name) if p}
-    known = {full, *(p.lower() for p in parts)}
-    words = set(spoken.split())
-    return spoken in known or (bool(words) and words <= set(full.split()))
+    from services.ai.identity_check import names_match
+
+    return names_match(spoken_name, employee)
 
 
 def _has_direct_reports(db, member_id: UUID) -> bool:
@@ -819,6 +855,12 @@ def leave_tools(current_user: dict, db) -> list:
         """Prepare approval of a request assigned to the signed-in member. This does not approve it."""
 
         def _propose():
+            target = _decision_target(
+                db, leave_request_code,
+                lambda request: str(request.assigned_approver_user_id) == str(member_id),
+            )
+            if target is None:
+                return NOT_YOUR_DECISION
             wrong = _wrong_person(db, leave_request_code, employee_name)
             if wrong:
                 return wrong
@@ -831,7 +873,7 @@ def leave_tools(current_user: dict, db) -> list:
                 "comment": comment,
                 "reason": reason,
             }
-            preview = {"action": APPROVE_ASSIGNED_LEAVE, **arguments}
+            preview = {"action": APPROVE_ASSIGNED_LEAVE, **arguments, **_decision_preview(*target)}
             propose_confirmation(
                 member_id=member_id,
                 conversation_id=require_conversation_id(),
@@ -853,6 +895,12 @@ def leave_tools(current_user: dict, db) -> list:
         """Prepare rejection of a request assigned to the signed-in member. This does not reject it."""
 
         def _propose():
+            target = _decision_target(
+                db, leave_request_code,
+                lambda request: str(request.assigned_approver_user_id) == str(member_id),
+            )
+            if target is None:
+                return NOT_YOUR_DECISION
             wrong = _wrong_person(db, leave_request_code, employee_name)
             if wrong:
                 return wrong
@@ -865,7 +913,7 @@ def leave_tools(current_user: dict, db) -> list:
                 "comment": comment,
                 "reason": reason,
             }
-            preview = {"action": REJECT_ASSIGNED_LEAVE, **arguments}
+            preview = {"action": REJECT_ASSIGNED_LEAVE, **arguments, **_decision_preview(*target)}
             propose_confirmation(
                 member_id=member_id,
                 conversation_id=require_conversation_id(),
@@ -1011,6 +1059,9 @@ def leave_tools(current_user: dict, db) -> list:
             """Prepare approval of a leave request routed to HR. HR cannot approve manager-routed requests. An HR Admin may approve their own request only as a final fallback when they have no reporting manager and no other active HR Admin exists; a reason is mandatory for this exceptional self-approval. This only asks for confirmation; it does not approve the request."""
             def _propose():
                 security.require_roles(current_user, db, (security.HR_ADMIN,))
+                target = _decision_target(db, leave_request_code, lambda request: request.routed_to == "hr")
+                if target is None:
+                    return NOT_YOUR_DECISION
                 wrong = _wrong_person(db, leave_request_code, employee_name)
                 if wrong:
                     return wrong
@@ -1023,7 +1074,7 @@ def leave_tools(current_user: dict, db) -> list:
                     "comment": comment,
                     "reason": reason,
                 }
-                preview = {"action": APPROVE_HR_LEAVE, **arguments}
+                preview = {"action": APPROVE_HR_LEAVE, **arguments, **_decision_preview(*target)}
                 propose_confirmation(
                     member_id=member_id,
                     conversation_id=require_conversation_id(),
@@ -1045,6 +1096,9 @@ def leave_tools(current_user: dict, db) -> list:
             """Prepare rejection of a leave request routed to HR. HR cannot reject manager-routed requests or their own leave request. This only asks for confirmation; it does not reject the request."""
             def _propose():
                 security.require_roles(current_user, db, (security.HR_ADMIN,))
+                target = _decision_target(db, leave_request_code, lambda request: request.routed_to == "hr")
+                if target is None:
+                    return NOT_YOUR_DECISION
                 wrong = _wrong_person(db, leave_request_code, employee_name)
                 if wrong:
                     return wrong
@@ -1057,7 +1111,7 @@ def leave_tools(current_user: dict, db) -> list:
                     "comment": comment,
                     "reason": reason,
                 }
-                preview = {"action": REJECT_HR_LEAVE, **arguments}
+                preview = {"action": REJECT_HR_LEAVE, **arguments, **_decision_preview(*target)}
                 propose_confirmation(
                     member_id=member_id,
                     conversation_id=require_conversation_id(),

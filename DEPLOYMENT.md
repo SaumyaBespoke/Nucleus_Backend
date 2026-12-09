@@ -126,6 +126,38 @@ Required AI environment variables (values are secrets; keep them out of source c
 
 The API process must reach the same database that holds these AI tables. No separate confirmation worker is required; consume runs in the request transaction.
 
+## Runtime settings (production readiness phase 3)
+
+**Health checks.** `GET /healthz` returns 200 while the process runs; it checks nothing else,
+so a database outage never makes the orchestrator restart a healthy API. `GET /readyz` returns
+200 when the database answers `SELECT 1` within 3 seconds and 503 otherwise, with no error
+detail (the cause is logged). Both are outside `/api/1.0` and need no login. Point the load
+balancer's readiness check at `/readyz` and the liveness check at `/healthz`.
+
+**Database pool.** The engine tests connections before use (`pool_pre_ping`) and recycles them
+after 30 minutes. Pool size, overflow, waits and timeouts come from the `DB_*` settings in
+`.env.example`. Keep `(DB_POOL_SIZE + DB_MAX_OVERFLOW) x processes x instances` below the
+database's connection limit, leaving room for workers and maintenance. In production set
+`DB_SSLMODE=require` (or `verify-full` with `DB_SSLROOTCERT`).
+
+**Assistant requests.** A chat turn has a 60-second budget (`AI_TURN_DEADLINE_SECONDS`); each
+model call is capped at the time left and `AI_MODEL_TIMEOUT_SECONDS`, with
+`AI_MODEL_MAX_RETRIES` retries. The request's database connection is returned to the pool
+before every model call, so waiting on the AI provider holds no connection. At most
+`AI_MAX_CONCURRENT_TURNS` turns run at once per process; extra turns get 429.
+
+**Rate limits.** Failed sign-ins are counted per email (5 per 15 minutes by default); further
+wrong passwords get 429 with `Retry-After`. A correct password is always accepted and clears
+the count, so nobody can lock an employee out by knowing their email. Unknown emails are
+counted the same way, so the answers never show which accounts exist. Chat turns are limited per user (20 per minute, 400 per day). Counts are
+**kept in memory per process and are not shared between workers or instances**. The initial
+deployment assumes **one uvicorn worker per instance and one instance**; before scaling out,
+add a shared store (for example Redis) behind `services/rate_limit.RateLimitBackend` or
+enforce limits at the reverse proxy. Browser sign-ins reach the API from the NextAuth
+server's address, so `RATE_LIMIT_LOGIN_SOURCE_LIMIT` must stay generous. Behind a reverse
+proxy, run uvicorn with `--proxy-headers --forwarded-allow-ips=<proxy address>` so the source
+address is the real client, not the proxy.
+
 ## Troubleshooting
 
 ### Error: "database nucleus does not exist"

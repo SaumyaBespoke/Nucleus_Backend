@@ -175,7 +175,7 @@ def _job_role(db, profile, *, status=1, creator=None):
     return row
 
 
-@pytest.mark.parametrize("level", [security.RECRUITER, security.ORGANIZATION_ADMIN])
+@pytest.mark.parametrize("level", [security.RECRUITER, security.HR_ADMIN, security.ORGANIZATION_ADMIN])
 def test_allowed_roles_assign_a_job_role_to_an_existing_employee(db, client, level):
     editor = _login(db, level)
     _, profile = _employee(db)
@@ -198,8 +198,8 @@ def test_allowed_roles_assign_a_job_role_to_an_existing_employee(db, client, lev
     assert again.status_code == 200 and again.json() == {"message": "member is already asigned a job role"}
 
 
-@pytest.mark.parametrize("level", [security.EMPLOYEE, security.HR_ADMIN])
-def test_other_roles_cannot_create_or_change_job_roles_or_probe_them(db, client, level):
+@pytest.mark.parametrize("level", [security.EMPLOYEE])
+def test_employees_cannot_create_or_change_job_roles_or_probe_them(db, client, level):
     actor, actor_profile = _employee(db, "Actor", "Person", access=level)
     _, profile = _employee(db)
     existing = _job_role(db, profile)
@@ -246,8 +246,9 @@ def test_job_code_must_belong_to_an_existing_active_employee(db, client):
     assert db.query(nc_job_role).count() == 0
 
 
-def test_status_rules_for_activate_inactivate_and_update_job_code(db, client):
-    editor = _login(db, security.RECRUITER)
+@pytest.mark.parametrize("level", [security.RECRUITER, security.HR_ADMIN, security.ORGANIZATION_ADMIN])
+def test_status_rules_for_activate_inactivate_and_update_job_code(db, client, level):
+    editor = _login(db, level)
     _, first = _employee(db, "First", "Holder")
     _, second = _employee(db, "Second", "Holder")
     _, gone = _employee(db, "Gone", "Holder")
