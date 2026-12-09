@@ -3,7 +3,12 @@
 The leave policy has one category, earned leave, with an annual entitlement
 of 24 days. Monthly earned leave uses cumulative half-up rounding, so each
 calendar month credits exactly 2.0000 and the twelve credits total 24.0000.
-This module does not read or write balances.
+
+From the HR policy effective 1 September 2026 (accrual periods from September 2026), a
+joining or leaving month is credited pro rata: ``2 x days employed / days in the month``,
+rounded half-up to four places like every other leave quantity, and the earned-leave
+position may not be raised above ``EL_MAX_BALANCE`` (60) by accrual. Anything above 60 is
+pending encashment. This module does not read or write balances.
 """
 
 from datetime import date
@@ -15,6 +20,9 @@ EL_ANNUAL_ENTITLEMENT = Decimal("24.0000")
 EL_MONTHLY_ACCRUAL = Decimal("2.0000")
 SUPPORTED_LEAVE_TYPES = frozenset({"EL"})
 SESSION_QUANTITY = Decimal("0.5000")
+# HR policy effective 1 September 2026.
+EL_POLICY_2026_09_EFFECTIVE = date(2026, 9, 1)
+EL_MAX_BALANCE = Decimal("60.0000")
 MIN_LEAVE_YEAR = 2000
 MAX_LEAVE_YEAR = 9999
 
@@ -62,6 +70,55 @@ def earned_leave_credit(month: int) -> Decimal:
     """
     month_number = _require_month(month, minimum=1)
     return earned_leave_cumulative(month_number) - earned_leave_cumulative(month_number - 1)
+
+
+def employed_days_in_month(
+    month_end: date, joining_date: date | None, last_working_date: date | None
+) -> int:
+    """Calendar days of the month ending ``month_end`` on which the employee was employed.
+
+    Both the joining date and the last working date count as employed days. A missing
+    joining date, a join after the month or a last working date before it gives 0.
+    """
+    month_end = _require_date(month_end, "month_end")
+    if joining_date is None:
+        return 0
+    joining_date = _require_date(joining_date, "joining_date")
+    month_start = month_end.replace(day=1)
+    first = max(month_start, joining_date)
+    last = month_end
+    if last_working_date is not None:
+        last = min(month_end, _require_date(last_working_date, "last_working_date"))
+    if last < first:
+        return 0
+    return (last - first).days + 1
+
+
+def prorated_monthly_credit(employed_days: int, days_in_month: int) -> Decimal:
+    """``ROUND(2 x employed_days / days_in_month, 4)``, half-up; a full month is exactly 2."""
+    if type(employed_days) is not int or type(days_in_month) is not int:
+        raise LeaveQuantityError("days must be integers")
+    if not 28 <= days_in_month <= 31 or not 0 <= employed_days <= days_in_month:
+        raise LeaveQuantityError("employed days must be within the month")
+    if employed_days == days_in_month:
+        return EL_MONTHLY_ACCRUAL
+    with localcontext() as ctx:
+        ctx.prec = 28
+        return round_half_up(EL_MONTHLY_ACCRUAL * Decimal(employed_days) / Decimal(days_in_month))
+
+
+def capped_credit(credit: Decimal, position: Decimal, maximum: Decimal = EL_MAX_BALANCE) -> Decimal:
+    """The part of ``credit`` that keeps ``position`` at or below ``maximum`` (never negative)."""
+    room = maximum - position
+    if room <= Decimal("0"):
+        return Decimal("0.0000")
+    return credit if credit <= room else round_half_up(room)
+
+
+def pending_encashment(position: Decimal, maximum: Decimal = EL_MAX_BALANCE) -> Decimal:
+    """Earned leave above the maximum balance: ``max(0, position - maximum)``."""
+    excess = position - maximum
+    return round_half_up(excess) if excess > Decimal("0") else Decimal("0.0000")
 
 
 def earned_leave_credits_for_joiner(joining_month: int) -> tuple[Decimal, ...]:

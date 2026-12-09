@@ -85,10 +85,11 @@ def test_tools_are_bound_by_role(db):
     everything = {
         "find_employee", "propose_create_employee", "propose_update_employee_details",
         "propose_add_holiday", "propose_correct_holiday", "propose_leave_balance_adjustment",
-        "propose_employee_removal", "list_removal_requests",
+        "propose_employee_removal", "list_removal_requests", "propose_leave_encashment",
     }
     assert _names(hr, db) == everything
-    # Super Admin manages people and approves removals; holidays and leave balances stay with HR.
+    # Super Admin manages people and approves removals; holidays, leave balances and encashment
+    # stay with HR.
     assert _names(super_admin, db) == {
         "find_employee", "propose_create_employee", "propose_update_employee_details",
         "propose_employee_removal", "list_removal_requests", "propose_approve_removal", "propose_reject_removal",

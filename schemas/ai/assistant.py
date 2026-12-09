@@ -166,6 +166,7 @@ class ConfirmedHrAction(BaseModel):
         "holiday_added",
         "holiday_corrected",
         "leave_balance_adjusted",
+        "leave_encashment_marked",
         "employee_created",
         "employee_updated",
         "removal_requested",

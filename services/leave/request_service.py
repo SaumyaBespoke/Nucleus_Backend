@@ -59,7 +59,13 @@ from services.leave.balance_service import (
     InsufficientBalance,
     reserve_request,
 )
-from services.leave.ledger import LedgerPost, post_transaction
+from services.leave.ledger import (
+    LedgerPost,
+    closed_bucket_carries_forward,
+    post_transaction,
+    releases_expire,
+)
+from services.leave.year_end_service import carry_released_quantity
 from services.leave.calendar import (
     CalendarRuleError,
     assess_retroactive_window,
@@ -1111,12 +1117,12 @@ def _post_allocations(
         day = days[allocation.leave_request_day_id]
         cancellation_day = cancellation_days[day.leave_request_day_id]
         quantity = _quantity(allocation.quantity)
-        post_transaction(
+        posted = post_transaction(
             session,
             _movement(
                 movement,
                 quantity=quantity,
-                expired=_expired(bucket, quantity),
+                expired=_expired(session, bucket, quantity),
                 bucket_id=bucket.leave_balance_bucket_id,
                 allocation_id=allocation.leave_allocation_id,
                 cancellation_id=cancellation_day.leave_cancellation_id,
@@ -1128,6 +1134,9 @@ def _post_allocations(
                 reason=reason,
             ),
         )
+        if closed_bucket_carries_forward(session, bucket):
+            # Released after year-end on non-expiring EL: carry it into the open year.
+            carry_released_quantity(session, bucket, quantity, posted.leave_transaction_id)
 
 
 def _movement(
@@ -1185,8 +1194,8 @@ def _movement(
     )
 
 
-def _expired(bucket: nc_leave_balance_bucket, quantity: Decimal) -> Decimal:
-    if bucket.expiry_processed_at is None:
+def _expired(session: Session, bucket: nc_leave_balance_bucket, quantity: Decimal) -> Decimal:
+    if not releases_expire(session, bucket):
         return _ZERO
     return quantity
 

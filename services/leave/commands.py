@@ -324,6 +324,8 @@ def execute_command(argv: list[str] | None, *, session_factory) -> str:
     if args.command == "accrue-due":
         as_of = date.today() if args.as_of is None else args.as_of
         periods = due_accrual_periods(as_of)
+        if args.from_period is not None:
+            periods = tuple(period for period in periods if period >= args.from_period)
         if not periods:
             return "accrue-due none"
         label = f"accrue-due {periods[0].isoformat()}..{periods[-1].isoformat()}"
@@ -360,7 +362,7 @@ def execute_command(argv: list[str] | None, *, session_factory) -> str:
             session_factory,
             _read_items(
                 session_factory,
-                lambda session: plan_approval_reminders(session, args.on),
+                lambda session: plan_approval_reminders(session, args.on, at=args.at),
             ),
             insert_approval_reminder,
             command=label,
@@ -408,12 +410,16 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     accrue.add_argument("--period", type=_parse_period, required=True)
     accrue_due = commands.add_parser("accrue-due")
     accrue_due.add_argument("--as-of", type=_parse_on)
+    # First month-end to credit (go-live month). Without it, every month from January 2026.
+    accrue_due.add_argument("--from-period", type=_parse_period)
     year_end = commands.add_parser("year-end")
     year_end.add_argument("--year", type=int, required=True)
     expiry = commands.add_parser("expiry-notices")
     expiry.add_argument("--on", type=_parse_on, required=True)
     reminders = commands.add_parser("approval-reminders")
     reminders.add_argument("--on", type=_parse_on, required=True)
+    # Run moment (timezone-aware ISO 8601); requests pending at least the policy's days by then.
+    reminders.add_argument("--at", type=_parse_at)
     outbox = commands.add_parser("outbox-worker")
     outbox.add_argument("--limit", type=_parse_limit)
     requeue = commands.add_parser("requeue-outbox")
@@ -635,6 +641,16 @@ def _parse_on(value: str) -> date:
             f"on year must be from {MIN_LEAVE_YEAR} to {MAX_LEAVE_YEAR}"
         )
     return parsed
+
+
+def _parse_at(value: str) -> datetime:
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("--at must be an ISO 8601 date and time") from exc
+    if moment.tzinfo is None:
+        raise argparse.ArgumentTypeError("--at must include a time zone offset")
+    return moment
 
 
 def _parse_limit(value: str) -> int:

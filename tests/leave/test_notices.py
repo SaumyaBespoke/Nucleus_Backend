@@ -291,10 +291,10 @@ def _scope_expiry(monkeypatch, job_codes):
 def _scope_reminders(monkeypatch, request_ids):
     allowed = set(request_ids)
 
-    def planned(session, on):
+    def planned(session, on, at=None):
         return tuple(
             item
-            for item in plan_approval_reminders(session, on)
+            for item in plan_approval_reminders(session, on, at=at)
             if item.leave_request_code in allowed
         )
 
@@ -857,7 +857,20 @@ def test_reminders_use_one_threshold_and_the_approval_route(postgres_engine, mon
             second[identity["later"]]["key"]
             == f"leave_approval_reminder:{identity['later']}:2026-11-09"
         )
-        assert second[identity["waiting"]]["key"] == first[identity["waiting"]]["key"]
+        # Daily reminders (HR policy effective 1 Sep 2026): a request that is still pending
+        # gets one reminder per daily run, keyed by that run's date; never two the same day.
+        assert (
+            second[identity["waiting"]]["key"]
+            == f"leave_approval_reminder:{identity['waiting']}:2026-11-09"
+        )
+        assert [
+            row["key"]
+            for row in _rows(postgres_engine, identity["job_codes"])
+            if row["request_id"] == identity["waiting"]
+        ] == [
+            f"leave_approval_reminder:{identity['waiting']}:2026-11-08",
+            f"leave_approval_reminder:{identity['waiting']}:2026-11-09",
+        ]
 
         session = _maker(postgres_engine)()
         try:
@@ -887,7 +900,10 @@ def test_reminders_use_one_threshold_and_the_approval_route(postgres_engine, mon
         )
         while_inactive = _rows(postgres_engine, identity["job_codes"])
         assert held_id not in {row["request_id"] for row in while_inactive}
-        assert len(while_inactive) == 3
+        # waiting and hr_request: 8 and 9 November; later: 9 November. The same-day rerun
+        # adds nothing, the approved request is excluded and the HR route without an active
+        # HR Admin is left for a later run.
+        assert len(while_inactive) == 5
 
         session = _maker(postgres_engine)()
         try:

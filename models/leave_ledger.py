@@ -38,6 +38,7 @@ _ENTRY_TYPES = (
     "expiry",
     "hr_adjustment",
     "reversal",
+    "encashment",
 )
 
 

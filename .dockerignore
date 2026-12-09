@@ -1,0 +1,85 @@
+# Keep the build context free of secrets, local data and tooling. The Dockerfile also
+# copies only the application folders it needs; this file is a second line of defence.
+
+# Version control and CI metadata
+.git
+.gitignore
+.gitattributes
+
+# Virtual environments and Python caches
+.venv
+venv
+env
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+.coverage.*
+htmlcov
+coverage.xml
+junit*.xml
+
+# Tests and developer tooling (not needed at run time)
+tests
+scripts
+create_database.py
+compose.dev.yml
+compose*.yml
+docker-compose*.yml
+
+# Environment files and credentials (.env.example is documentation only)
+.env
+.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*credentials*.json
+**/*service-account*.json
+**/*service_account*.json
+**/client_secret*.json
+**/*secret*.json
+.aws
+.ssh
+
+# Uploaded and generated files
+uploads
+JD
+resumes
+payslips/output
+testing/output
+**/*.pdf
+
+# Local database dumps
+**/*.sql
+**/*.sql.gz
+**/*.dump
+**/*.backup
+**/*.bak
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+
+# Temporary files and logs
+tmp
+temp
+**/*.tmp
+**/*.log
+**/*.swp
+**/*~
+
+# Editor and OS files
+.vscode
+.idea
+.cursor
+**/.DS_Store
+**/Thumbs.db
+
+# Documentation (not needed at run time)
+*.md
+
+# Production deployment folder: holds real settings and credentials on the server
+deploy

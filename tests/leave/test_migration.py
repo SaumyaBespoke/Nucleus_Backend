@@ -351,7 +351,7 @@ def _assert_seed(engine: Engine) -> None:
             True,
             7,
             None,
-            None,
+            2,  # 20261210_33: approval reminders after 2 days (HR policy, 1 Sep 2026)
             None,
             None,
             None,
@@ -365,7 +365,8 @@ def _assert_seed(engine: Engine) -> None:
             )
         ).all()
         assert types == [
-            ("EL", "Earned Leave", Decimal("24.0000"), "monthly", True, "month_end", True, Decimal("30.0000"), True, True, 3),
+            # 20261210_33: EL no longer expires at year end (carried forward in full).
+            ("EL", "Earned Leave", Decimal("24.0000"), "monthly", True, "month_end", True, Decimal("30.0000"), False, True, 3),
         ]
         assert connection.execute(text("SELECT to_regclass('public.nc_leave_hr_reviewer')")).scalar_one() is None
 

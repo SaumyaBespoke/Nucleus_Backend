@@ -11,7 +11,9 @@ original allocations. A rejection is not reopened.
 
 Usage, release, and restoration stay on the allocation's original bucket.
 ``expiry_processed_at`` decides whether released or restored quantity
-expires instead of becoming available.
+expires instead of becoming available. For a type that carries everything
+forward (Earned Leave, no expiry) it is carried into the first open leave year
+instead (``year_end_service.carry_released_quantity``).
 
 An HR decision or reversal locks the acting user and reads access level 5
 again after that lock, before the leave request is locked. The lock stays
@@ -39,7 +41,13 @@ from models.leave_request import (
     nc_leave_request_action,
     nc_leave_request_day,
 )
-from services.leave.ledger import LedgerPost, post_transaction
+from services.leave.ledger import (
+    LedgerPost,
+    closed_bucket_carries_forward,
+    post_transaction,
+    releases_expire,
+)
+from services.leave.year_end_service import carry_released_quantity
 
 _ZERO = Decimal("0.0000")
 _TEXT_LIMIT = 500
@@ -363,12 +371,12 @@ def _post_allocations(
         bucket = buckets[allocation.leave_balance_bucket_id]
         day = days[allocation.leave_request_day_id]
         quantity = _quantity(allocation.quantity)
-        post_transaction(
+        posted = post_transaction(
             session,
             _movement(
                 movement,
                 quantity=quantity,
-                expired=_expired(bucket, quantity, movement),
+                expired=_expired(session, bucket, quantity, movement),
                 bucket_id=bucket.leave_balance_bucket_id,
                 allocation_id=allocation.leave_allocation_id,
                 action_id=action.leave_request_action_id,
@@ -379,6 +387,9 @@ def _post_allocations(
                 reason=reason,
             ),
         )
+        if movement != "usage" and closed_bucket_carries_forward(session, bucket):
+            # Released after year-end on non-expiring EL: carry it into the open year.
+            carry_released_quantity(session, bucket, quantity, posted.leave_transaction_id)
 
 
 def _movement(
@@ -466,8 +477,8 @@ def _require_session_coverage(
             raise DecisionError("allocation quantities do not match the session")
 
 
-def _expired(bucket: nc_leave_balance_bucket, quantity: Decimal, movement: str) -> Decimal:
-    if movement == "usage" or bucket.expiry_processed_at is None:
+def _expired(session: Session, bucket: nc_leave_balance_bucket, quantity: Decimal, movement: str) -> Decimal:
+    if movement == "usage" or not releases_expire(session, bucket):
         return _ZERO
     return quantity
 

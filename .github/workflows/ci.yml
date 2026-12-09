@@ -1,0 +1,225 @@
+# Backend CI and image publishing. See DEPLOYMENT.md, "CI/CD and container images".
+#
+#   pull_request        -> tests + Docker build (nothing is published)
+#   push to main        -> tests + Docker build + publish ghcr.io/<owner>/nucleus-api:sha-<commit>
+#   push tag vX.Y.Z     -> tests + Docker build + publish :vX.Y.Z (never overwrites a release tag)
+#
+# No deployment happens here: servers are updated manually (DEPLOYMENT.md).
+name: backend-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"          # same major/minor as the production image (Dockerfile)
+  IMAGE_NAME: nucleus-api
+
+jobs:
+  tests:
+    name: Tests (pytest, PostgreSQL 16)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      # Throwaway database for this job only; never a developer or production server.
+      postgres:
+        image: postgres:16.16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+        env:
+          POSTGRES_USER: nucleus_ci
+          POSTGRES_PASSWORD: ci-only-password    # disposable CI container, not a secret
+          POSTGRES_DB: nucleus_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nucleus_ci -d nucleus_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      # The application database (imported by the app; migrated below).
+      DATABASE_URL: postgresql+psycopg2://nucleus_ci:ci-only-password@localhost:5432/nucleus_ci
+      # Integration fixtures accept only these database names (tests/conftest.py).
+      TEST_DATABASE_URL: postgresql+psycopg2://nucleus_ci:ci-only-password@localhost:5432/nucleus_alembic_scratch
+      PAYROLL_VALIDATION_DATABASE_URL: postgresql+psycopg2://nucleus_ci:ci-only-password@localhost:5432/nucleus_payroll_validation
+      APP_ENV: development
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: Generate per-run test secrets (masked, never stored)
+        run: |
+          jwt=$(python -c "import secrets; print(secrets.token_urlsafe(48))")
+          key=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          echo "::add-mask::$jwt"
+          echo "::add-mask::$key"
+          {
+            echo "JWT_SECRET=$jwt"
+            echo "DATA_ENCRYPTION_KEY=$key"
+          } >> "$GITHUB_ENV"
+
+      - name: Create test databases
+        run: |
+          python - <<'PY'
+          import psycopg2
+          connection = psycopg2.connect(host="localhost", port=5432, user="nucleus_ci",
+                                        password="ci-only-password", dbname="nucleus_ci")
+          connection.autocommit = True
+          with connection.cursor() as cursor:
+              for name in ("nucleus_alembic_scratch", "nucleus_payroll_validation"):
+                  cursor.execute(f"CREATE DATABASE {name}")
+                  print(f"created {name}")
+          PY
+
+      - name: Apply migrations (application and payroll-validation databases)
+        run: |
+          python -m alembic upgrade head
+          DATABASE_URL="$PAYROLL_VALIDATION_DATABASE_URL" python -m alembic upgrade head
+
+      - name: Run tests
+        # The whole suite: production settings, file storage, scheduler, leave, AI and
+        # security tests included. Database tests use the job's PostgreSQL only.
+        run: python -m pytest -p no:cacheprovider -ra --durations=15
+
+  docker:
+    name: Docker image build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image (not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.IMAGE_NAME }}:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Check image contents
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE_NAME:ci" -c '
+            set -e
+            test "$(id -u)" = 10001 || { echo "::error::image must run as uid 10001"; exit 1; }
+            found=$(find / -xdev \( -name ".env" -o -name ".env.*" -o -path "/app/tests" \
+                     -o -path "/app/deploy" -o -name ".git" \) -not -path "/proc/*" 2>/dev/null || true)
+            if [ -n "$found" ]; then echo "::error::unexpected files in image: $found"; exit 1; fi
+            python -c "import app_settings, workers.scheduler; print(\"imports ok\")"'
+
+  publish:
+    name: Publish to GHCR
+    # Only trusted events: pushes to main and version tags. Never pull requests.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [tests, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Work out image name and tags
+        id: tags
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          image="ghcr.io/${owner}/${IMAGE_NAME}"
+          sha_tag="sha-${GITHUB_SHA::12}"
+          release=""
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            release="${GITHUB_REF_NAME}"
+            if ! [[ "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::Release tags must look like v1.2.3 or v1.2.3-rc.1 (got $release)"
+              exit 1
+            fi
+          fi
+          {
+            echo "image=$image"
+            echo "sha_tag=$sha_tag"
+            echo "release=$release"
+          } >> "$GITHUB_OUTPUT"
+          echo "Image: $image  commit tag: $sha_tag  release tag: ${release:-none}"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to overwrite a release tag; reuse an existing commit image
+        id: existing
+        env:
+          IMAGE: ${{ steps.tags.outputs.image }}
+          SHA_TAG: ${{ steps.tags.outputs.sha_tag }}
+          RELEASE: ${{ steps.tags.outputs.release }}
+        run: |
+          exists() { docker buildx imagetools inspect "$1" > /dev/null 2>&1; }
+          if [ -n "$RELEASE" ] && exists "$IMAGE:$RELEASE"; then
+            echo "::error::$IMAGE:$RELEASE already exists. Release tags are never overwritten; create a new version tag."
+            exit 1
+          fi
+          if exists "$IMAGE:$SHA_TAG"; then
+            echo "commit_image=true" >> "$GITHUB_OUTPUT"
+            echo "$IMAGE:$SHA_TAG already exists (built from this commit); it will not be rebuilt."
+          else
+            echo "commit_image=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push commit image
+        if: steps.existing.outputs.commit_image == 'false'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ${{ steps.tags.outputs.image }}:${{ steps.tags.outputs.sha_tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=nucleus-api
+          cache-from: type=gha,scope=backend
+
+      - name: Tag the release (same image as the commit tag)
+        if: steps.tags.outputs.release != ''
+        env:
+          IMAGE: ${{ steps.tags.outputs.image }}
+          SHA_TAG: ${{ steps.tags.outputs.sha_tag }}
+          RELEASE: ${{ steps.tags.outputs.release }}
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:$RELEASE" "$IMAGE:$SHA_TAG"
+          echo "Published $IMAGE:$RELEASE -> $IMAGE:$SHA_TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summary
+        env:
+          IMAGE: ${{ steps.tags.outputs.image }}
+          SHA_TAG: ${{ steps.tags.outputs.sha_tag }}
+        run: |
+          echo "Image available: \`$IMAGE:$SHA_TAG\`" >> "$GITHUB_STEP_SUMMARY"

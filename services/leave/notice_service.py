@@ -17,13 +17,16 @@ a missing balance, a zero expiring quantity, or an employee whose
 ``deleted`` flag is not false produces no row.
 
 Approval reminders run only when the current policy's
-``approval_reminder_after_days`` is a positive integer. No repeat
-interval is defined, so none is used. The due date is the UTC calendar
-date of ``submitted_at`` plus that many days. A run on or after the due
-date inserts one reminder while the request is still ``pending``. The
-idempotency key uses that due date, so a later run does not insert a
-second reminder and a missed day can still insert the one reminder.
-A run before the due date inserts nothing.
+``approval_reminder_after_days`` is a positive integer (2 under the HR policy
+effective 1 September 2026). The scheduler runs them daily at 11:00 in
+APP_TIMEZONE and passes that moment as ``at`` and its local date as ``on``. A
+request qualifies when it has been pending for at least that many days at
+``at`` (``submitted_at + days <= at``); without ``at``, the end of ``on`` (UTC)
+is used. Each daily run inserts at most one reminder per request: the
+idempotency key is the request and the run date ``on``, so a rerun the same
+day inserts nothing and the next day's run reminds again while the request is
+still ``pending``. Approved, rejected and cancelled requests are excluded.
+Planned/unplanned-leave notice periods play no part.
 
 The recipient facts are the snapshotted manager, or each active HR Admin
 when the route is ``hr``. A request routed to HR with no HR Admin is left
@@ -33,7 +36,7 @@ HR Admin exists. A deleted employee is skipped.
 
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from utils.decimal_formatting import format_quantity
 
@@ -76,6 +79,7 @@ class ApprovalReminder:
 
     leave_request_code: uuid.UUID
     run_date: date
+    run_at: datetime | None = None
 
     @property
     def subject_id(self) -> uuid.UUID:
@@ -146,10 +150,13 @@ def insert_expiry_notice(session: Session, notice: ExpiryNotice) -> str:
     )
 
 
-def plan_approval_reminders(session: Session, on: date) -> tuple[ApprovalReminder, ...]:
-    """Return pending requests that have reached the reminder threshold."""
+def plan_approval_reminders(
+    session: Session, on: date, *, at: datetime | None = None
+) -> tuple[ApprovalReminder, ...]:
+    """Return pending requests that have been pending at least the reminder threshold."""
 
     on = _on(on)
+    cutoff = _cutoff(on, at)
     policy = _current_policy(session)
     interval = None if policy is None else _reminder_days(policy.approval_reminder_after_days)
     if interval is None:
@@ -168,11 +175,12 @@ def plan_approval_reminders(session: Session, on: date) -> tuple[ApprovalReminde
     ).all()
     due: list[ApprovalReminder] = []
     for request in requests:
-        if on >= _due_date(request.submitted_at, interval):
+        if _reminder_due(request.submitted_at, interval, cutoff):
             due.append(
                 ApprovalReminder(
                     leave_request_code=request.leave_request_code,
                     run_date=on,
+                    run_at=cutoff,
                 )
             )
     return tuple(due)
@@ -199,8 +207,7 @@ def insert_approval_reminder(session: Session, reminder: ApprovalReminder) -> st
     interval = None if policy is None else _reminder_days(policy.approval_reminder_after_days)
     if interval is None:
         return "skipped"
-    due = _due_date(request.submitted_at, interval)
-    if reminder.run_date < due:
+    if not _reminder_due(request.submitted_at, interval, _cutoff(reminder.run_date, reminder.run_at)):
         return "skipped"
     reviewers: tuple[uuid.UUID, ...] = ()
     if request.routed_to == "hr":
@@ -211,7 +218,7 @@ def insert_approval_reminder(session: Session, reminder: ApprovalReminder) -> st
         return "skipped"
     if type(employee.user_id) is not uuid.UUID:
         raise NoticeError("employee user_id is missing")
-    key = _reminder_key(request.leave_request_code, due)
+    key = _reminder_key(request.leave_request_code, reminder.run_date)
     quantity = _decimal(request.total_quantity, "total quantity")
     payload = {
         "leave_request_code": str(request.leave_request_code),
@@ -450,17 +457,20 @@ def _matched_years(on: date, leads: list[int]) -> tuple[int, ...]:
     return tuple(years)
 
 
-def _due_date(submitted_at: object, interval: int) -> date:
+def _cutoff(on: date, at: datetime | None) -> datetime:
+    """The run moment: ``at`` (timezone-aware) or the end of ``on`` in UTC."""
+    if at is None:
+        return datetime.combine(on, time.max, tzinfo=timezone.utc)
+    if type(at) is not datetime or at.tzinfo is None:
+        raise NoticeError("at must be a timezone-aware datetime")
+    return at
+
+
+def _reminder_due(submitted_at: object, interval: int, cutoff: datetime) -> bool:
     if type(submitted_at) is not datetime:
         raise NoticeError("submitted_at must be a datetime")
-    moment = submitted_at
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    submitted = moment.astimezone(timezone.utc).date()
-    try:
-        return submitted + timedelta(days=interval)
-    except OverflowError as exc:
-        raise NoticeError("approval reminder date is out of range") from exc
+    moment = submitted_at if submitted_at.tzinfo else submitted_at.replace(tzinfo=timezone.utc)
+    return moment + timedelta(days=interval) <= cutoff
 
 
 def _on(value: object) -> date:

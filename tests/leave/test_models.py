@@ -656,6 +656,13 @@ def test_leave_revision_matches_the_registered_models():
                 }:
                     continue
 
+                if constraint.name == "ck_nc_leave_transaction_entry_type":
+                    # Widened by 20261210_33 (encashment); checked against that revision.
+                    later = (versions / "20261210_33_el_policy_encashment.py").read_text(encoding="utf-8")
+                    assert '"ck_nc_leave_transaction_entry_type"' in later
+                    assert '_NEW_TYPES = _OLD_TYPES + ("encashment",)' in later
+                    continue
+
                 if isinstance(constraint, CheckConstraint):
                     assert str(constraint.sqltext) in source
 

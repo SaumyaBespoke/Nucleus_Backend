@@ -263,6 +263,10 @@ def _delete_job(session, job_code):
         params,
     )
     session.execute(
+        text("DELETE FROM nc_leave_accrual_assessment WHERE job_code = :job_code"),
+        params,
+    )
+    session.execute(
         text("DELETE FROM nc_leave_balance_bucket WHERE job_code = :job_code"),
         params,
     )

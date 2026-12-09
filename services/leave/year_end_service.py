@@ -10,6 +10,13 @@ being closed, and the newest effective credits are expired first. Each
 carried portion becomes its own bucket dated 1 January of the next year.
 The next year stays within ``MAX_LEAVE_YEAR``.
 
+A type that carries forward and does not expire at year end
+(``expires_at_leave_year_end`` false; EL under the HR policy effective 1 September 2026)
+carries its whole effective available quantity: nothing is expired and no cap applies. The
+60-day maximum is not a year-end rule: days above 60 stay in the balance as pending
+encashment (see ``services.leave.el_position``). Such carry buckets record the carried
+total as ``applied_cap_quantity``.
+
 Ledger keys are ``expire-cap:{source_bucket_id}:{from_year}``,
 ``carry-out:{source_bucket_id}:{to_year}``, and
 ``carry-in:{source_bucket_id}:{to_year}``. A second run finds those keys and
@@ -140,12 +147,14 @@ def _close(
         )
     leave_type = _leave_type(session, leave_year, type_code)
     validate_balance(session, balance)
+    carry_all = _carries_everything(leave_type)
     portions = _portions(
         session,
         buckets,
         _cap(leave_type),
         leave_year,
         _effective_quantities(session, buckets),
+        carry_all=carry_all,
     )
     carried = sum((portion.carry for portion in portions), _ZERO)
     destination = None
@@ -160,7 +169,8 @@ def _close(
         expired += portion.expire
         posted_carry += portion.carry
     if destination is not None:
-        _post_carries(session, portions, destination, _cap(leave_type), leave_year + 1)
+        applied = carried if carry_all else _cap(leave_type)
+        _post_carries(session, portions, destination, applied, leave_year + 1)
     for portion in portions:
         _stamp(portion.bucket, leave_year)
     session.flush()
@@ -183,6 +193,8 @@ def _portions(
     cap: Decimal | None,
     leave_year: int,
     effective: dict[uuid.UUID, Decimal],
+    *,
+    carry_all: bool = False,
 ) -> list[_Portion]:
     """Split each open bucket into the amount to expire and the amount to carry.
 
@@ -218,7 +230,10 @@ def _portions(
         (effective[bucket.leave_balance_bucket_id] for bucket in fresh),
         _ZERO,
     )
-    excess = eligible if cap is None else max(_ZERO, eligible - cap)
+    if carry_all:
+        excess = _ZERO
+    else:
+        excess = eligible if cap is None else max(_ZERO, eligible - cap)
     remaining = excess
     planned: list[_Portion] = []
     for bucket in sorted(
@@ -460,6 +475,11 @@ def _leave_type(session: Session, leave_year: int, type_code: str) -> nc_leave_t
     return leave_type
 
 
+def _carries_everything(leave_type: nc_leave_type) -> bool:
+    """Carry forward without expiry or cap (``expires_at_leave_year_end`` false)."""
+    return leave_type.allow_carry_forward is True and leave_type.expires_at_leave_year_end is False
+
+
 def _cap(leave_type: nc_leave_type) -> Decimal | None:
     if leave_type.allow_carry_forward is not True:
         return None
@@ -494,6 +514,120 @@ def _employee(session: Session, job_code: uuid.UUID) -> nc_EmployeeDetails:
 
 def _expire_key(bucket: nc_leave_balance_bucket, leave_year: int) -> str:
     return f"expire-cap:{bucket.leave_balance_bucket_id}:{leave_year}"
+
+
+def carry_released_quantity(
+    session: Session,
+    bucket: nc_leave_balance_bucket,
+    quantity: Decimal,
+    trigger_transaction_id: uuid.UUID,
+) -> None:
+    """Carry days released after year-end into the next open leave year (no forfeiture).
+
+    Called right after a release or restoration on a bucket whose year is already closed and
+    whose type carries everything forward (``ledger.closed_bucket_carries_forward``): the
+    release posted no expiry, so the days are available on the closed bucket and are moved,
+    exactly like a year-end carry, into a new ``carry_forward`` bucket dated 1 January of the
+    next year. If that year is closed too, the days continue to the first open year.
+
+    Keys derive from the triggering release (``late-carry-out:``, ``late-carry:`` and
+    ``late-carry-in:`` + transaction id + year), so a replayed release replays the carry and
+    never collides with the year-end's own one-carry-per-bucket keys. The caller owns the
+    transaction.
+    """
+    if quantity <= _ZERO:
+        return
+    source = bucket
+    year = bucket.leave_year
+    while True:
+        to_year = _year(year + 1)
+        source_balance = session.get(nc_leave_balance, source.leave_balance_id)
+        out_key = f"late-carry-out:{trigger_transaction_id}:{to_year}"
+        if _movement(session, out_key) is None:
+            post_transaction(
+                session,
+                LedgerPost(
+                    entry_type="carry_forward_out",
+                    idempotency_key=out_key,
+                    leave_balance_bucket_id=source.leave_balance_bucket_id,
+                    actor_kind="system",
+                    transferred_delta=quantity,
+                ),
+            )
+        destination = _lock_snapshot(
+            session, source.job_code, source.type_code, to_year, create_from=source_balance
+        )
+        carried = _late_carry_bucket(session, source, destination, quantity, to_year, trigger_transaction_id)
+        in_key = f"late-carry-in:{trigger_transaction_id}:{to_year}"
+        if _movement(session, in_key) is None:
+            post_transaction(
+                session,
+                LedgerPost(
+                    entry_type="carry_forward_in",
+                    idempotency_key=in_key,
+                    leave_balance_bucket_id=carried.leave_balance_bucket_id,
+                    actor_kind="system",
+                    credited_delta=quantity,
+                ),
+            )
+        session.flush()
+        validate_balance(session, source_balance)
+        validate_balance(session, destination)
+        if not _year_closed(session, destination, exclude=carried):
+            return
+        _stamp(carried, to_year)          # that year is closed as well: keep going
+        source, year = carried, to_year
+
+
+def _year_closed(
+    session: Session, balance: nc_leave_balance, *, exclude: nc_leave_balance_bucket
+) -> bool:
+    return session.scalars(
+        select(nc_leave_balance_bucket.leave_balance_bucket_id).where(
+            nc_leave_balance_bucket.leave_balance_id == balance.leave_balance_id,
+            nc_leave_balance_bucket.leave_balance_bucket_id != exclude.leave_balance_bucket_id,
+            nc_leave_balance_bucket.expiry_processed_at.is_not(None),
+        ).limit(1)
+    ).first() is not None
+
+
+def _late_carry_bucket(
+    session: Session,
+    source: nc_leave_balance_bucket,
+    destination: nc_leave_balance,
+    quantity: Decimal,
+    to_year: int,
+    trigger_transaction_id: uuid.UUID,
+) -> nc_leave_balance_bucket:
+    key = f"late-carry:{trigger_transaction_id}:{to_year}"
+    found = _bucket_by_key(session, key)
+    if found is not None:
+        if _quantity(found.original_quantity) != quantity:
+            raise YearEndError("late carry key is already used by a different quantity")
+        return found
+    row = nc_leave_balance_bucket(
+        leave_balance_id=destination.leave_balance_id,
+        job_code=destination.job_code,
+        leave_type_id=destination.leave_type_id,
+        type_code=destination.type_code,
+        leave_year=to_year,
+        source="carry_forward",
+        credit_date=date(to_year, 1, 1),
+        original_quantity=quantity,
+        reserved_quantity=_ZERO,
+        used_quantity=_ZERO,
+        expired_quantity=_ZERO,
+        transferred_quantity=_ZERO,
+        written_off_quantity=_ZERO,
+        source_bucket_id=source.leave_balance_bucket_id,
+        source_credit_date=source.credit_date,
+        applied_cap_quantity=quantity,      # no cap: the whole released quantity
+        idempotency_key=key,
+    )
+    with session.begin_nested():
+        session.add(row)
+        session.flush()
+    return row
 
 
 def _carry_out_key(bucket: nc_leave_balance_bucket, to_year: int) -> str:

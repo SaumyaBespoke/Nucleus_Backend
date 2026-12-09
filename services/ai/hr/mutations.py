@@ -20,6 +20,7 @@ from services.employee.hr_updates import hr_update_employee
 ADD_HOLIDAY = "add_company_holiday"
 CORRECT_HOLIDAY = "correct_company_holiday"
 ADJUST_LEAVE_BALANCE = "adjust_leave_balance"
+MARK_ENCASHED = "mark_leave_encashed"
 CREATE_EMPLOYEE = "create_employee_profile"
 UPDATE_EMPLOYEE = "update_employee_details"
 REQUEST_REMOVAL = "request_employee_removal"
@@ -221,6 +222,56 @@ def adjust_leave_balance(session, member_id, arguments: dict) -> dict:
     }
 
 
+def mark_leave_encashed(session, member_id, arguments: dict) -> dict:
+    """Record that pending EL days were encashed (paid outside Nucleus). HR Admin only.
+
+    On Confirm: the HR Admin is re-checked, the employee must be the one the card named, and
+    the pending quantity must still be what the card showed (409 otherwise). The service
+    locks the balances, writes the ``encashment`` ledger rows and the history record.
+    """
+    import security
+    from services.employee.hr_updates import employee_by_job_code
+    from services.leave.encashment_service import EncashmentError, employee_name, mark_encashed
+
+    try:
+        job_code = uuid.UUID(str(arguments["job_code"]))
+        quantity = Decimal(str(arguments["quantity"]))
+        expected = Decimal(str(arguments["expected_pending"]))
+        request_key = str(arguments["request_key"])
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        _invalid(exc)
+    security.require_roles({"member_id": str(member_id)}, session, (security.HR_ADMIN,))
+    employee = employee_by_job_code(session, job_code)
+    shown_name = _text(arguments.get("employee_name"))
+    if shown_name is None or shown_name != employee_name(employee):
+        raise HTTPException(status_code=409, detail="The employee record changed after the card was shown. Ask again.")
+    try:
+        result = mark_encashed(
+            session, actor_user_id=member_id, job_code=job_code, quantity=quantity,
+            expected_pending=expected, request_key=f"chat:{request_key}",
+        )
+    except EncashmentError as exc:
+        raise HTTPException(status_code=getattr(exc, "status_code", 422), detail=str(exc)) from exc
+    record = result.record
+    return {
+        "hr_action": "leave_encashment_marked",
+        "summary": (
+            f"{shown_name}: {record.quantity} EL days marked as encashed; pending encashment is now "
+            f"{record.pending_after}. Payment is handled outside Nucleus."
+        ),
+        "details": {
+            "employee_name": shown_name,
+            "employee_code": employee.employee_code,
+            "encashed": str(record.quantity),
+            "el_position_before": str(record.position_before),
+            "el_position_after": str(record.position_after),
+            "pending_before": str(record.pending_before),
+            "pending_after": str(record.pending_after),
+            "recorded_at": record.created_at.isoformat() if record.created_at else None,
+        },
+    }
+
+
 def create_employee(session, member_id, arguments: dict) -> dict:
     """Create the login and profile. The initial password is random and never shown."""
     from services.people_admin import create_employee_profile, require_profile_creator
@@ -346,6 +397,7 @@ HR_HANDLERS = {
     ADD_HOLIDAY: add_company_holiday,
     CORRECT_HOLIDAY: correct_company_holiday,
     ADJUST_LEAVE_BALANCE: adjust_leave_balance,
+    MARK_ENCASHED: mark_leave_encashed,
     CREATE_EMPLOYEE: create_employee,
     UPDATE_EMPLOYEE: update_employee_details,
 }

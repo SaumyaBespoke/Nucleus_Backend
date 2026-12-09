@@ -31,11 +31,18 @@ from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_notification import nc_leave_outbox
 from models.leave_policy import nc_leave_policy, nc_leave_type
 from services.leave.ledger import ZERO, LedgerPost, post_transaction
+from models.leave_encashment import nc_leave_accrual_assessment
+from services.leave.el_position import el_position
 from services.leave.quantities import (
     EL_ANNUAL_ENTITLEMENT,
+    EL_MAX_BALANCE,
+    EL_POLICY_2026_09_EFFECTIVE,
     MAX_LEAVE_YEAR,
     MIN_LEAVE_YEAR,
+    capped_credit,
     earned_leave_credit,
+    employed_days_in_month,
+    prorated_monthly_credit,
 )
 
 _ENTRY_FOR_SOURCE = {
@@ -105,10 +112,15 @@ def accrue_month(
 ) -> AccrualOutcome:
     """Post the earned-leave credit for one month that has ended.
 
-    ``accrual_period`` is that month's last day. The credit is
-    ``earned_leave_credit`` for that calendar month. A null joining date,
-    a join after month-end, or a last working date before month-end posts
-    nothing.
+    ``accrual_period`` is that month's last day.
+
+    Periods before September 2026 keep the original rule: the credit is
+    ``earned_leave_credit`` for that calendar month; a null joining date, a join after
+    month-end, or a last working date before month-end posts nothing.
+
+    From September 2026 (HR policy effective 1 September 2026) the joining and leaving
+    months are pro rata and the credit never raises the EL position above 60; see
+    ``_accrue_under_current_policy``.
     """
 
     employee = _employee(session, job_code)
@@ -123,6 +135,15 @@ def accrue_month(
     _require_employment_order(joining, last_working)
     if joining > period:
         return _skipped(employee, "EL", year, period, "joined after the accrual period")
+    if period >= EL_POLICY_2026_09_EFFECTIVE:
+        leave_type = _leave_type(
+            session, year, "EL", credit_method="monthly", credit_timing="month_end"
+        )
+        if _entitlement(leave_type) != EL_ANNUAL_ENTITLEMENT:
+            raise AccrualError("earned leave entitlement must be 24.0000")
+        return _accrue_under_current_policy(
+            session, employee, leave_type, year, period, joining, last_working
+        )
     if last_working is not None and last_working < period:
         return _skipped(employee, "EL", year, period, "left before month-end")
     leave_type = _leave_type(
@@ -143,6 +164,98 @@ def accrue_month(
         credit_date=period,
         quantity=earned_leave_credit(period.month),
         source="monthly_accrual",
+    )
+
+
+def _accrue_under_current_policy(
+    session: Session,
+    employee: nc_EmployeeDetails,
+    leave_type: nc_leave_type,
+    year: int,
+    period: date,
+    joining: date,
+    last_working: date | None,
+) -> AccrualOutcome:
+    """Pro-rata first/last month, 60-day maximum, one recorded decision per month.
+
+    The employee's EL balances are locked first, so leave use and encashment cannot change
+    the position while it is read. A month already assessed is replayed exactly as decided,
+    including a month assessed at the maximum: credits resume only for later months.
+    """
+    position = el_position(session, employee.job_code, lock=True)
+    decided = _assessment(session, employee.job_code, period)
+    if decided is not None:
+        return _replay_assessment(employee, year, period, decided)
+    employed = employed_days_in_month(period, joining, last_working)
+    if employed == 0:
+        return _skipped(employee, "EL", year, period, "not employed during the accrual period")
+    prorated = prorated_monthly_credit(employed, period.day)
+    credit = capped_credit(prorated, position.position)
+    assessment = nc_leave_accrual_assessment(
+        job_code=employee.job_code,
+        type_code="EL",
+        leave_year=year,
+        accrual_period=period,
+        employed_days=employed,
+        days_in_month=period.day,
+        prorated_quantity=prorated,
+        position_before=position.position,
+        maximum_balance=EL_MAX_BALANCE,
+        credited_quantity=credit,
+        status="credited" if credit > ZERO else "at_maximum",
+    )
+    if credit > ZERO:
+        outcome = _post_credit(
+            session,
+            employee=employee,
+            leave_type=leave_type,
+            leave_year=year,
+            accrual_period=period,
+            credit_date=period,
+            quantity=credit,
+            source="monthly_accrual",
+        )
+        assessment.leave_balance_bucket_id = outcome.leave_balance_bucket_id
+    else:
+        outcome = _skipped(employee, "EL", year, period, "earned leave is at the 60-day maximum")
+    try:
+        with session.begin_nested():
+            session.add(assessment)
+            session.flush()
+    except IntegrityError:
+        _discard(session, assessment)
+        decided = _assessment(session, employee.job_code, period)
+        if decided is None:
+            raise
+        return _replay_assessment(employee, year, period, decided)
+    return outcome
+
+
+def _assessment(
+    session: Session, job_code: uuid.UUID, period: date
+) -> nc_leave_accrual_assessment | None:
+    return session.scalars(
+        select(nc_leave_accrual_assessment).where(
+            nc_leave_accrual_assessment.job_code == job_code,
+            nc_leave_accrual_assessment.type_code == "EL",
+            nc_leave_accrual_assessment.accrual_period == period,
+        )
+    ).one_or_none()
+
+
+def _replay_assessment(
+    employee: nc_EmployeeDetails, year: int, period: date, decided: nc_leave_accrual_assessment
+) -> AccrualOutcome:
+    if decided.status == "at_maximum":
+        return _skipped(employee, "EL", year, period, "earned leave is at the 60-day maximum")
+    return AccrualOutcome(
+        job_code=employee.job_code,
+        type_code="EL",
+        leave_year=year,
+        accrual_period=period,
+        quantity=_quantity(decided.credited_quantity),
+        status="replayed",
+        leave_balance_bucket_id=decided.leave_balance_bucket_id,
     )
 
 

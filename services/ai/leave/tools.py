@@ -35,6 +35,12 @@ from services.ai.leave.mutations import (
 from services.leave.team_service import list_direct_reports, list_team, require_direct_report
 from services.workspace import direct_report_count
 from services.leave.balance_service import list_balances
+from services.leave.encashment_service import (
+    POLICY_NOTE as ENCASHMENT_POLICY_NOTE,
+    employee_encashment,
+    own_encashment,
+    pending_encashments,
+)
 from services.leave.policy_sync_service import synchronize_master_leave_policy
 from services.leave.decision_service import list_approvals
 from services.leave.employment_service import read_own_employment
@@ -182,6 +188,62 @@ class HolidayYearArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     year: int = Field(ge=1, le=9999)
+
+
+class PendingEncashmentArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    include_settled: bool = Field(
+        default=False, description="Also list employees whose pending encashment was already marked as encashed"
+    )
+
+
+class EmployeeEncashmentArguments(BaseModel):
+    """One employee, by the job_code from find_employee. Names come from the database."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_code: UUID
+
+
+# Earned Leave rules under the HR policy effective 1 September 2026, returned with encashment
+# reads so the assistant explains them from backend data rather than memory.
+EL_POLICY_FACTS = {
+    "annual_entitlement_days": "24",
+    "monthly_credit_days": "2",
+    "first_and_last_month": "Pro rata: 2 x days employed in the month / days in the month",
+    "maximum_balance_days": "60",
+    "above_maximum": "Days above 60 are pending encashment; monthly credits stop at 60 and resume below it",
+    "expiry": "Earned Leave does not expire; unused days carry into the next year",
+    "encashment": ENCASHMENT_POLICY_NOTE,
+    "nucleus_role": "Nucleus tracks pending encashment and records when HR marks it encashed; it does not "
+                    "calculate or make payments",
+}
+
+
+def _encashment_view(summary, *, history: bool = True) -> dict:
+    view = {
+        "employee_name": summary.employee_name,
+        "employee_code": summary.employee_code,
+        "el_position": format_quantity(summary.position),
+        "available": format_quantity(summary.available),
+        "held_by_pending_requests": format_quantity(summary.reserved),
+        "maximum_balance": format_quantity(summary.maximum),
+        "pending_encashment": format_quantity(summary.pending_encashment),
+        "encashed_so_far": format_quantity(summary.encashed_total),
+    }
+    if history:
+        view["encashment_history"] = [
+            {
+                "encashed": format_quantity(item.quantity),
+                "pending_before": format_quantity(item.pending_before),
+                "pending_after": format_quantity(item.pending_after),
+                "marked_by": item.actor_name,
+                "marked_on": item.created_at.date().isoformat() if item.created_at else None,
+            }
+            for item in summary.history
+        ]
+    return view
 
 
 class HrBalanceArguments(BaseModel):
@@ -925,8 +987,20 @@ def leave_tools(current_user: dict, db) -> list:
 
         return tool_result(db, _propose, "The leave rejection could not be prepared.")
 
+    @tool("read_my_leave_encashment", args_schema=EmptyArguments)
+    def read_my_leave_encashment() -> str:
+        """Read the signed-in employee's Earned Leave position, the 60-day maximum, pending
+        encashment (days above 60) and encashment history, plus the EL accrual rules."""
+
+        def _read():
+            employee = resolve_active_employee(db, member_id)
+            return {**_encashment_view(own_encashment(db, employee.job_code)), "policy": EL_POLICY_FACTS}
+
+        return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
     tools = [
         list_leave_balances,
+        read_my_leave_encashment,
         list_leave_requests,
         get_leave_request,
         read_employment_facts,
@@ -1142,7 +1216,32 @@ def leave_tools(current_user: dict, db) -> list:
                 _sync,
                 "The leave policy synchronization could not be completed.",
             )
+        @tool("list_pending_leave_encashments", args_schema=PendingEncashmentArguments)
+        def list_pending_leave_encashments(include_settled: bool = False) -> str:
+            """List employees with Earned Leave above the 60-day maximum (pending encashment). HR Admin only."""
+
+            def _read():
+                security.require_roles(current_user, db, (security.HR_ADMIN,))
+                rows = pending_encashments(db, actor_user_id=member_id, include_settled=include_settled)
+                return {**_bounded(rows, lambda row: _encashment_view(row, history=False)),
+                        "policy": EL_POLICY_FACTS}
+
+            return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
+        @tool("read_employee_leave_encashment", args_schema=EmployeeEncashmentArguments)
+        def read_employee_leave_encashment(job_code: UUID) -> str:
+            """Read one employee's EL position, pending encashment and encashment history. HR Admin only."""
+
+            def _read():
+                security.require_roles(current_user, db, (security.HR_ADMIN,))
+                summary = employee_encashment(db, actor_user_id=member_id, job_code=job_code)
+                return {**_encashment_view(summary), "policy": EL_POLICY_FACTS}
+
+            return tool_result(db, _read, LEAVE_UNAVAILABLE)
+
         tools.extend([
+            list_pending_leave_encashments,
+            read_employee_leave_encashment,
             list_company_holidays,
             list_hr_leave_balances,
             list_hr_leave_requests,

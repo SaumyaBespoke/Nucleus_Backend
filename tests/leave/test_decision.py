@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
+from models.leave_encashment import nc_leave_accrual_assessment
 from models.employeeDetails import nc_EmployeeDetails
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
 from models.leave_ledger import nc_leave_allocation, nc_leave_transaction
@@ -1351,6 +1352,8 @@ def _delete_seed(engine, identity: dict) -> None:
             delete(nc_leave_request_day).where(nc_leave_request_day.job_code == job)
         )
         session.execute(delete(nc_leave_request).where(nc_leave_request.job_code == job))
+        # Accrual decisions reference the buckets they credited (migration 20261210_33).
+        session.execute(delete(nc_leave_accrual_assessment).where(nc_leave_accrual_assessment.job_code == job))
         session.execute(
             delete(nc_leave_balance_bucket).where(nc_leave_balance_bucket.job_code == job)
         )

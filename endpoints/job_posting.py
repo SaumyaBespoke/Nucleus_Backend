@@ -12,6 +12,7 @@ from database import get_db
 from models.job_posting import nc_job_posting
 from models.user import nc_user
 from schemas.job_posting import jobPosting, inactivatePosting, activatePosting
+from services.uploads import DOCUMENT_MAX_BYTES, JOB_DESCRIPTIONS_FOLDER, discard_file, read_upload, save_recruitment_pdf
 import uuid        
 from sqlalchemy import func
 import os
@@ -60,9 +61,12 @@ def create_job(
     db: Session = Depends(get_db)
 ):
     
+    saved = None
     try:
         # recruiter/admin can create job postings
         user = security.require_roles(current_user, db, (2, 3))
+        # The job description must be a PDF (checked by content, not by file name), up to 10 MB.
+        data, _kind, _content_type = read_upload(document, DOCUMENT_MAX_BYTES, {"pdf"})
 
         # 1. Generate the Job ID (or get it from your DB insert)
         job_id = str(uuid.uuid4())
@@ -84,15 +88,8 @@ def create_job(
             created_by=user_id
         )
             
-        if document:
-            # 2. Rename the file using the job_id
-            file_extension = document.filename.split(".")[-1]
-            final_filename = f"{job_id}.{file_extension}"
-            
-            # 3. Save the file to your uploads folder
-            save_path = f"./JD/{final_filename}"
-            with open(save_path, "wb") as buffer:
-                shutil.copyfileobj(document.file, buffer)
+        # 2. Save it as <FILE_STORAGE_ROOT>/JD/<job_id>.pdf (the reference above is unchanged).
+        saved = save_recruitment_pdf(JOB_DESCRIPTIONS_FOLDER, job_id, data)
 
         # inserting into the database.
         db.add(new_job)
@@ -110,6 +107,7 @@ def create_job(
         raise
     except Exception as e:
         db.rollback()
+        discard_file(saved)
         raise internal_error("Error creating job posting", e) from e
 
 

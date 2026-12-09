@@ -1,6 +1,5 @@
 
 from contextlib import asynccontextmanager
-import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -35,12 +34,18 @@ from endpoints import (
 from endpoints import health
 from endpoints.ai import assistant as nucleus_assistant
 from endpoints.payroll import employee_payslips
+import app_settings
 from error_handling import register_exception_handlers
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Start and stop the application. Schema changes are not applied here."""
+    # Create the upload folders under FILE_STORAGE_ROOT now, so an unwritable or
+    # unmounted volume stops startup instead of failing the first upload.
+    from services import uploads
+
+    uploads.ensure_storage_dirs()
     yield
     # Close pooled database connections cleanly on shutdown.
     import database
@@ -48,7 +53,11 @@ async def lifespan(app: FastAPI):
     database.engine.dispose()
 
 
-app = FastAPI(lifespan=lifespan)
+# Phase 4.1: with APP_ENV=production, refuse to start on unsafe settings (weak or
+# placeholder JWT_SECRET, missing or localhost-only CORS origins).
+app_settings.validate_settings()
+
+app = FastAPI(lifespan=lifespan, **app_settings.fastapi_docs_options())
 register_exception_handlers(app)
 
 # Browser clients (Next.js on localhost:3000) call the API with JSON bodies and
@@ -60,13 +69,7 @@ app.add_middleware(
     CORSMiddleware,
     # CORS_ALLOW_ORIGINS (comma-separated) overrides the local defaults, e.g.
     # to run a second frontend on another port.
-    allow_origins=[
-        origin.strip()
-        for origin in os.environ.get(
-            "CORS_ALLOW_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
-        ).split(",")
-        if origin.strip()
-    ],
+    allow_origins=app_settings.cors_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept"],

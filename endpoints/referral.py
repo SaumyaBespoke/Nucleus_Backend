@@ -10,6 +10,7 @@ import uuid
 from database import get_db
 import shutil
 from schemas.referral import jobDetails, job_id
+from services.uploads import DOCUMENT_MAX_BYTES, RESUMES_FOLDER, discard_file, read_upload, save_recruitment_pdf
 import security
 from error_handling import internal_error
 from PyPDF2 import PdfReader
@@ -35,8 +36,13 @@ def get_referred(
     ):
 
 
+    saved = None
     try:
         ref_id = str(uuid.uuid4())
+        # The resume is optional; when given it must be a PDF (checked by content), up to 10 MB.
+        resume = None
+        if document is not None and document.filename:
+            resume, _kind, _content_type = read_upload(document, DOCUMENT_MAX_BYTES, {"pdf"})
 
         newRefer = nc_referral(
             job_id = job_id,
@@ -53,15 +59,9 @@ def get_referred(
             referred_byEmail = current_user["member_email"],
         )
 
-        if document:
-            # 2. Rename the file using the job_id
-            file_extension = document.filename.split(".")[-1]
-            final_filename = f"{ref_id}.{file_extension}"
-            
-            # 3. Save the file to your uploads folder
-            save_path = f"./resumes/{final_filename}"
-            with open(save_path, "wb") as buffer:
-                shutil.copyfileobj(document.file, buffer)
+        if resume is not None:
+            # Saved as <FILE_STORAGE_ROOT>/resumes/<ref_id>.pdf
+            saved = save_recruitment_pdf(RESUMES_FOLDER, ref_id, resume)
 
 
         db.add(newRefer)
@@ -82,6 +82,7 @@ def get_referred(
     except Exception as e:
         # rollback to be done if there is any exception...
         db.rollback()
+        discard_file(saved)
         raise internal_error("Error referring member", e) from e
     
 

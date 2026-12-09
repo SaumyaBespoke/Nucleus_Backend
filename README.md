@@ -117,7 +117,7 @@ The reset leaves an empty database. Apply migrations before starting the API. St
 
 Leave is part of this API. The supported category is earned leave: 24 days a year, credited as 2 days after each month ends. Casual leave and sick leave are not accepted. Version 1 is effective on 1 January 2026.
 
-The API does not accrue leave, send email, or apply migrations when it starts. After `alembic upgrade head`, schedule `python -m workers.leave_monthly_accrual` once a month with `DATABASE_URL` set. A late or missed run credits each missing month back to January 2026 and does not credit a month twice. Architecture, authorization, the remaining operator commands, and the decisions still awaiting confirmation are in `LEAVE_MANAGEMENT_PROJECT_ROADMAP.md`.
+The API does not accrue leave, send email, or apply migrations when it starts. Earned Leave follows the HR policy effective 1 September 2026: 2 days a month (joining and leaving months pro rata), a 60-day maximum with the excess tracked as pending encashment (marked as encashed by HR Admins; Nucleus makes no payment), no expiry, and daily 11:00 IST approval reminders after 2 days. The scheduler's `accrual` job runs from the go-live month set in `LEAVE_ACCRUAL_START_PERIOD` and never credits a month twice; see `DEPLOYMENT.md`, "Scheduled jobs". Architecture, authorization, the remaining operator commands, and the decisions still awaiting confirmation are in `LEAVE_MANAGEMENT_PROJECT_ROADMAP.md`.
 
 ## Tests
 
@@ -173,3 +173,16 @@ check that external consumers use the registration contract above. Existing
 payslip owners, file locators and shared application tables are preserved.
 Legacy Payroll Admin accounts become Employee accounts. Any independent team
 management permissions continue to come from reporting relationships.
+
+## CI and container images
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the tests against a throwaway PostgreSQL and
+builds the Docker image on every pull request and push to `main`. Pushes to `main` and `vX.Y.Z`
+tags also publish `ghcr.io/bespoketechnology-co/nucleus-api`. Deployment stays manual. Details,
+tagging, releases and rollback: `DEPLOYMENT.md`, "CI/CD and container images".
+
+## Production operations
+
+- [`DEPLOYMENT.md`](DEPLOYMENT.md): configuration, Docker images, production Compose, scheduled jobs, CI/CD.
+- [`deploy/RUNBOOK.md`](deploy/RUNBOOK.md): first deployment, updates, rollback, logs and failure response.
+- [`deploy/BACKUP_AND_RESTORE.md`](deploy/BACKUP_AND_RESTORE.md): backups, restore and the restore drill.

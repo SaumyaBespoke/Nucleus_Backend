@@ -51,6 +51,7 @@ _ENTRY_TYPES = (
     "expiry",
     "hr_adjustment",
     "reversal",
+    "encashment",
 )
 _CREDIT_SOURCES = {
     "upfront_credit": "upfront",
@@ -233,6 +234,8 @@ def _validate_shape(post: LedgerPost) -> None:
     _validate_entry_deltas(post.entry_type, deltas)
     if post.entry_type == "hr_adjustment" and post.actor_kind != "hr":
         raise LedgerError("an HR adjustment requires actor_kind hr")
+    if post.entry_type == "encashment" and post.actor_kind != "hr":
+        raise LedgerError("an encashment requires actor_kind hr")
     for name in (
         "leave_allocation_id",
         "leave_request_action_id",
@@ -252,7 +255,7 @@ def _validate_shape(post: LedgerPost) -> None:
 
 
 def _validate_reason(post: LedgerPost) -> None:
-    required = post.entry_type == "hr_adjustment" or (
+    required = post.entry_type in ("hr_adjustment", "encashment") or (
         post.entry_type == "reversal" and post.actor_kind == "hr"
     )
     if post.reason is None:
@@ -311,6 +314,12 @@ def _validate_entry_deltas(entry_type: str, deltas: dict[str, Decimal]) -> None:
             raise LedgerError(
                 "restoration expired_delta must be zero or the restored magnitude"
             )
+        return
+    if entry_type == "encashment":
+        # Pending encashment marked as encashed by an HR Admin: the days leave the balance.
+        _only(deltas, written_off_delta=written_off)
+        if written_off <= ZERO:
+            raise LedgerError("encashment requires a positive written_off_delta")
         return
     if entry_type == "expiry":
         _only(deltas, expired_delta=expired)
@@ -393,14 +402,14 @@ def _validate_references(
         _require_expiry_pairing(
             post.expired_delta,
             -post.reserved_delta,
-            bucket.expiry_processed_at is not None,
+            releases_expire(session, bucket),
             "reservation_release",
         )
     if post.entry_type == "restoration":
         _require_expiry_pairing(
             post.expired_delta,
             -post.used_delta,
-            bucket.expiry_processed_at is not None,
+            releases_expire(session, bucket),
             "restoration",
         )
     if post.entry_type != "reversal":
@@ -487,6 +496,30 @@ def _validate_reference_chain(
     if cancellation_day is not None and allocation is not None:
         if cancellation_day.leave_request_day_id != allocation.leave_request_day_id:
             raise LedgerError("cancellation day does not match the allocation")
+
+
+def closed_bucket_carries_forward(session: Session, bucket: nc_leave_balance_bucket) -> bool:
+    """A bucket whose leave year is closed and whose type carries everything forward.
+
+    Under the HR policy effective 1 September 2026 Earned Leave never expires: days released
+    or restored on such a bucket after year-end are carried into the next leave year (see
+    ``services.leave.year_end_service.carry_released_quantity``) instead of expiring.
+    """
+    if bucket.expiry_processed_at is None:
+        return False
+    from models.leave_policy import nc_leave_type
+
+    leave_type = session.get(nc_leave_type, bucket.leave_type_id)
+    return (
+        leave_type is not None
+        and leave_type.allow_carry_forward is True
+        and leave_type.expires_at_leave_year_end is False
+    )
+
+
+def releases_expire(session: Session, bucket: nc_leave_balance_bucket) -> bool:
+    """Whether a release or restoration on ``bucket`` must expire the released quantity."""
+    return bucket.expiry_processed_at is not None and not closed_bucket_carries_forward(session, bucket)
 
 
 def _require_expiry_pairing(

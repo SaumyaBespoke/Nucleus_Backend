@@ -40,7 +40,18 @@ from schemas.leave_requests import (
     DecisionResponse,
     SubmittedRequestResponse,
 )
+from schemas.leave_encashment import (
+    EncashmentSummaryResponse,
+    MarkEncashedBody,
+    MarkEncashedResponse,
+)
 from services.leave.adjustment_service import adjust_balance
+from services.leave.encashment_service import (
+    POLICY_NOTE,
+    employee_encashment,
+    mark_encashed,
+    pending_encashments,
+)
 from services.leave.decision_service import decide, reverse_approval
 from services.leave.policy_service import (
     add_holiday,
@@ -320,6 +331,60 @@ def set_employee_employment_dates(
             **supplied,
         ),
     )
+
+
+# --- Earned-leave encashment tracking (HR Admin only; no payroll processing) ------------------
+
+
+@router.get("/leaves/encashments", response_model=list[EncashmentSummaryResponse])
+def list_pending_encashments(
+    include_settled: bool = Query(default=False),
+    current_user: dict = Depends(_hr_user),
+    db: Session = Depends(get_db),
+):
+    """Employees whose EL is above the 60-day maximum (optionally also those encashed before)."""
+    member_id = actor_id(current_user)
+    rows = invoke(db, lambda: pending_encashments(db, actor_user_id=member_id, include_settled=include_settled))
+    return [EncashmentSummaryResponse.model_validate(row).model_copy(update={"policy_note": POLICY_NOTE})
+            for row in rows]
+
+
+@router.get("/leaves/encashments/{job_code}", response_model=EncashmentSummaryResponse)
+def get_employee_encashment(
+    job_code: uuid.UUID,
+    current_user: dict = Depends(_hr_user),
+    db: Session = Depends(get_db),
+):
+    member_id = actor_id(current_user)
+    summary = invoke(db, lambda: employee_encashment(db, actor_user_id=member_id, job_code=job_code))
+    return EncashmentSummaryResponse.model_validate(summary).model_copy(update={"policy_note": POLICY_NOTE})
+
+
+@router.post("/leaves/encashments/{job_code}", response_model=MarkEncashedResponse)
+def mark_employee_encashed(
+    job_code: uuid.UUID,
+    body: MarkEncashedBody,
+    current_user: dict = Depends(_hr_user),
+    db: Session = Depends(get_db),
+):
+    """Record that pending days were encashed (paid outside Nucleus). Refused if stale."""
+    member_id = actor_id(current_user)
+    result = invoke(
+        db,
+        lambda: mark_encashed(
+            db,
+            actor_user_id=member_id,
+            job_code=job_code,
+            quantity=body.quantity,
+            expected_pending=body.expected_pending,
+            request_key=body.request_key,
+            note=body.note,
+        ),
+    )
+    summary = EncashmentSummaryResponse.model_validate(result.summary).model_copy(
+        update={"policy_note": POLICY_NOTE}
+    )
+    return MarkEncashedResponse(status=result.status, record=result.record, summary=summary)
 
 
 @router.post("/leaves/adjustments", response_model=AdjustmentResponse)

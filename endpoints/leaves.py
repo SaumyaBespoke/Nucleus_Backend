@@ -33,7 +33,9 @@ from schemas.leave_requests import (
     RequestDetailResponse,
     SubmittedRequestResponse,
 )
+from schemas.leave_encashment import EncashmentSummaryResponse
 from services.leave.balance_service import list_balances
+from services.leave.encashment_service import POLICY_NOTE, own_encashment
 from services.leave.employment_service import read_own_employment
 from services.leave.policy_document_service import (
     PolicyDocumentError,
@@ -71,6 +73,22 @@ def list_leave_balances(
         return list_balances(db, job_code=employee.job_code, leave_year=year)
 
     return list(invoke(db, _load))
+
+
+@router.get("/leaves/encashment", response_model=EncashmentSummaryResponse)
+def my_leave_encashment(
+    current_user: dict = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The signed-in employee's EL position, the 60-day maximum and pending encashment."""
+    member_id = actor_id(current_user)
+
+    def _load():
+        employee = resolve_active_employee(db, member_id)
+        return own_encashment(db, employee.job_code)
+
+    summary = invoke(db, _load)
+    return EncashmentSummaryResponse.model_validate(summary).model_copy(update={"policy_note": POLICY_NOTE})
 
 
 @router.post("/leaves/requests", response_model=SubmittedRequestResponse)

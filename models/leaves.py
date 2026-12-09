@@ -7,6 +7,7 @@ tables on ``Base.metadata``.
 """
 
 from models.leave_balance import nc_leave_balance, nc_leave_balance_bucket
+from models.leave_encashment import nc_leave_accrual_assessment, nc_leave_encashment
 from models.leave_ledger import nc_leave_allocation, nc_leave_transaction
 from models.leave_notification import nc_leave_outbox, nc_notification
 from models.leave_policy_document import (
@@ -24,6 +25,8 @@ from models.leave_request import (
 
 __all__ = (
     "nc_company_holiday",
+    "nc_leave_accrual_assessment",
+    "nc_leave_encashment",
     "nc_leave_allocation",
     "nc_leave_balance",
     "nc_leave_balance_bucket",

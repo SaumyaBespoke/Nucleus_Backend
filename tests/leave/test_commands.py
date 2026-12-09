@@ -673,7 +673,7 @@ def test_empty_notice_plan_does_not_insert(monkeypatch):
     monkeypatch.setattr("services.leave.commands.plan_expiry_notices", lambda session, on: ())
     monkeypatch.setattr(
         "services.leave.commands.plan_approval_reminders",
-        lambda session, on: (),
+        lambda session, on, at=None: (),
     )
     monkeypatch.setattr("services.leave.commands.insert_expiry_notice", refuse_insert)
     monkeypatch.setattr("services.leave.commands.insert_approval_reminder", refuse_insert)

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from services.leave.adjustment_service import AdjustmentError
 from services.leave.balance_service import BalanceError
 from services.leave.decision_service import DecisionError
+from services.leave.encashment_service import EncashmentError
 from services.leave.identity import IdentityError
 from services.notifications import NotificationError
 from services.leave.policy_document_service import PolicyDocumentError
@@ -30,6 +31,7 @@ _SERVICE_ERRORS = (
     NotificationError,
     IdentityError,
     BalanceError,
+    EncashmentError,
 )
 
 

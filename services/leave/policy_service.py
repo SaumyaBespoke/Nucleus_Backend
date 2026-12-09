@@ -227,6 +227,112 @@ def open_next_policy(
     return _policy_record(session, opened)
 
 
+@dataclass(frozen=True)
+class PolicyRollover:
+    leave_year: int
+    leave_policy_id: uuid.UUID
+    version_number: int
+    status: str  # "existing" (HR-published or already rolled over) or "created"
+
+
+def _el_type(session: Session, policy: nc_leave_policy) -> nc_leave_type | None:
+    return next((row for row in _type_rows(session, policy) if row.type_code == "EL"), None)
+
+
+def _require_no_expiry(session: Session, policy: nc_leave_policy, label: str) -> None:
+    earned = _el_type(session, policy)
+    if earned is None:
+        raise PolicyConflict(f"{label} leave policy has no Earned Leave type")
+    if earned.allow_carry_forward is not True or earned.expires_at_leave_year_end is not False:
+        raise PolicyConflict(
+            f"{label} leave policy would expire or forfeit Earned Leave; it must carry forward without expiry"
+        )
+
+
+def ensure_year_policy(session: Session, leave_year: int) -> PolicyRollover:
+    """Make sure a policy version starts on 1 January ``leave_year`` (year-end, system actor).
+
+    * A version that already starts that day (published by HR, or created by an earlier run)
+      is used unchanged; nothing is overwritten.
+    * Otherwise the open version for the previous year is copied exactly (all policy and
+      leave-type rules, including entitlements, reminder and outbox settings), the previous
+      version is closed on 31 December, and the copy is recorded with ``created_by`` null
+      (system). Earlier versions and all balances and ledger rows are untouched.
+    * Either way, a version whose Earned Leave would expire or not carry forward is refused
+      (``PolicyConflict``) rather than silently accepted, so the caller stops before year-end.
+
+    Idempotent: the open version is locked, and a second run finds the version it created.
+    The caller owns the transaction.
+    """
+    year = _year_value(leave_year)
+    start = date(year, 1, 1)
+    with session.begin_nested():
+        current = _current_policy(session, lock=True)
+        existing = session.scalars(
+            select(nc_leave_policy)
+            .where(nc_leave_policy.effective_from == start)
+            .execution_options(populate_existing=True)
+        ).all()
+        if len(existing) > 1:
+            raise PolicyConflict(f"more than one leave policy starts on {start.isoformat()}")
+        if existing:
+            found = existing[0]
+            _require_no_expiry(session, found, f"The {year}")
+            return PolicyRollover(year, found.leave_policy_id, found.version_number, "existing")
+        if current is None:
+            raise PolicyNotFound("open leave policy does not exist")
+        if current.effective_from != date(year - 1, 1, 1):
+            raise PolicyConflict(
+                f"the open leave policy does not start on 1 January {year - 1}; open {year} manually"
+            )
+        _require_no_expiry(session, current, f"The {year - 1}")
+        _reject_overlap(session, current, start)
+        current.effective_to = start - timedelta(days=1)
+        session.flush()
+        opened = nc_leave_policy(
+            version_number=_next_version(session),
+            effective_from=start,
+            effective_to=None,
+            leave_year_start_month=current.leave_year_start_month,
+            leave_year_start_day=current.leave_year_start_day,
+            saturday_is_weekend=current.saturday_is_weekend,
+            sunday_is_weekend=current.sunday_is_weekend,
+            retroactive_window_days=current.retroactive_window_days,
+            expiry_notice_lead_days=current.expiry_notice_lead_days,
+            approval_reminder_after_days=current.approval_reminder_after_days,
+            outbox_max_attempts=current.outbox_max_attempts,
+            outbox_backoff_seconds=current.outbox_backoff_seconds,
+            created_by=None,
+        )
+        session.add(opened)
+        session.flush()
+        for current_type in _type_rows(session, current):
+            session.add(
+                nc_leave_type(
+                    leave_policy_id=opened.leave_policy_id,
+                    type_code=current_type.type_code,
+                    display_name=current_type.display_name,
+                    annual_entitlement=current_type.annual_entitlement,
+                    credit_method=current_type.credit_method,
+                    prorate_for_new_joiner=current_type.prorate_for_new_joiner,
+                    credit_timing=current_type.credit_timing,
+                    allow_carry_forward=current_type.allow_carry_forward,
+                    carry_forward_cap=current_type.carry_forward_cap,
+                    expires_at_leave_year_end=current_type.expires_at_leave_year_end,
+                    is_paid=current_type.is_paid,
+                    sort_order=current_type.sort_order,
+                )
+            )
+        session.flush()
+    return PolicyRollover(year, opened.leave_policy_id, opened.version_number, "created")
+
+
+def _year_value(value: object) -> int:
+    if type(value) is not int or not 2001 <= value <= 9999:
+        raise PolicyError("leave_year must be an integer from 2001 to 9999")
+    return value
+
+
 def update_current_policy(
     session: Session,
     *,

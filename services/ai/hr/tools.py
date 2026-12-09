@@ -30,6 +30,7 @@ from services.ai.hr.mutations import (
     ADD_HOLIDAY,
     ADJUST_LEAVE_BALANCE,
     CORRECT_HOLIDAY,
+    MARK_ENCASHED,
     APPROVE_REMOVAL,
     CREATE_EMPLOYEE,
     REJECT_REMOVAL,
@@ -80,6 +81,16 @@ class AdjustBalanceArguments(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
     leave_year: Optional[int] = Field(default=None, ge=2000, le=9999)
     type_code: str = Field(default="EL", max_length=10)
+
+
+class MarkEncashmentArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_code: uuid.UUID = Field(description="From find_employee")
+    employee_name: str = Field(min_length=1, max_length=200)
+    quantity: Optional[Decimal] = Field(
+        default=None, gt=0, description="Days to mark as encashed; omit for all currently pending days"
+    )
 
 
 class CreateEmployeeArguments(BaseModel):
@@ -597,5 +608,62 @@ def hr_tools(current_user: dict, db) -> list:
 
         return tool_result(db, _check, HR_UNAVAILABLE)
 
-    tools.extend([propose_add_holiday, propose_correct_holiday, propose_leave_balance_adjustment])
+    @tool("propose_leave_encashment", args_schema=MarkEncashmentArguments)
+    def propose_leave_encashment(
+        job_code: uuid.UUID, employee_name: str, quantity: Optional[Decimal] = None
+    ) -> str:
+        """Prepare marking an employee's pending Earned Leave encashment as encashed (HR Admin only).
+        Pending encashment is the EL above the 60-day maximum. This only shows a Confirm card; nothing
+        changes until the HR Admin presses Confirm. Nucleus records the encashment; it does not pay."""
+
+        def _check():
+            from services.employee.hr_updates import employee_by_job_code
+            from services.leave.encashment_service import employee_encashment
+            from services.leave.encashment_service import employee_name as stored_name
+
+            security.require_roles(current_user, db, hr_only)
+            try:
+                employee = employee_by_job_code(db, job_code)
+            except HTTPException as exc:
+                return _reason_or_raise(exc)
+            actual = stored_name(employee)
+            if not names_match(employee_name, employee):
+                return _mismatch(actual, employee_name)
+            summary = employee_encashment(db, actor_user_id=member_id, job_code=job_code)
+            pending = summary.pending_encashment
+            if pending <= 0:
+                return {"error": f"{actual} has no pending encashment (EL position {summary.position} of a "
+                                 f"{summary.maximum}-day maximum)."}
+            amount = summary.encashable if quantity is None else Decimal(quantity)
+            if amount <= 0:
+                return {"error": "The pending days are held by a pending leave request; decide that request first."}
+            if amount > pending:
+                return {"error": f"{actual} has only {pending} days pending encashment."}
+            if amount > summary.encashable:
+                return {"error": f"Only {summary.encashable} of the pending days are not held by a pending leave request."}
+            arguments = {
+                "job_code": str(job_code),
+                "employee_name": actual,
+                "quantity": str(amount),
+                "expected_pending": str(pending),
+                "request_key": uuid.uuid4().hex,
+            }
+            preview = {
+                "employee_name": actual,
+                "employee_code": employee.employee_code,
+                "el_position_now": str(summary.position),
+                "maximum_balance": str(summary.maximum),
+                "pending_encashment_now": str(pending),
+                "mark_as_encashed": str(amount),
+                "pending_after": str(pending - amount),
+                "el_position_after": str(summary.position - amount),
+                "note": "Records that these days were encashed and paid outside Nucleus. "
+                        "Nucleus does not calculate or make any payment.",
+            }
+            return _propose(db, member_id, MARK_ENCASHED, arguments, preview, hr_only)()
+
+        return tool_result(db, _check, HR_UNAVAILABLE)
+
+    tools.extend([propose_add_holiday, propose_correct_holiday, propose_leave_balance_adjustment,
+                  propose_leave_encashment])
     return tools

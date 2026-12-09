@@ -31,3 +31,10 @@ testing/output/
 # Local environment files (secrets, DB URLs). Only the example is shared.
 .env.*
 !.env.example
+
+# Production deployment settings and credentials (Phase 4.5). Only the examples are shared.
+deploy/.env
+deploy/*.env
+!deploy/*.env.example
+deploy/secrets/*
+!deploy/secrets/README.md

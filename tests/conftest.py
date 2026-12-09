@@ -31,6 +31,8 @@ LEDGER_TABLES = (
     "nc_leave_cancellation_day",
     "nc_leave_allocation",
     "nc_leave_transaction",
+    "nc_leave_accrual_assessment",
+    "nc_leave_encashment",
 )
 _TEST_SCHEMA = "leave_ledger_it"
 
@@ -67,6 +69,25 @@ def scratch_database_url() -> str:
             pytrace=False,
         )
     return url.strip()
+
+
+def _ensure_encashment_entry_type(connection) -> None:
+    """A test schema created before the encashment entry type existed keeps the old check.
+
+    Mirrors migration 20261210_33 on the reused ``leave_ledger_it`` schema only.
+    """
+    from models.leave_ledger import _ENTRY_TYPES
+
+    _require_current_database(connection)
+    allowed = ", ".join(f"'{name}'" for name in _ENTRY_TYPES)
+    connection.execute(text(
+        f"ALTER TABLE {_TEST_SCHEMA}.nc_leave_transaction "
+        "DROP CONSTRAINT IF EXISTS ck_nc_leave_transaction_entry_type"
+    ))
+    connection.execute(text(
+        f"ALTER TABLE {_TEST_SCHEMA}.nc_leave_transaction ADD CONSTRAINT ck_nc_leave_transaction_entry_type "
+        f"CHECK (entry_type IN ({allowed}))"
+    ))
 
 
 def _ensure_employee_employment_columns(connection) -> None:
@@ -221,6 +242,7 @@ def postgres_engine():
         import models.leave_ledger  # noqa: F401
         import models.leave_policy  # noqa: F401
         import models.leave_request  # noqa: F401
+        import models.leave_encashment  # noqa: F401
         from database import Base
 
         translated = database.execution_options(
@@ -235,6 +257,7 @@ def postgres_engine():
         with translated.begin() as connection:
             _require_current_database(connection)
             _ensure_employee_employment_columns(connection)
+            _ensure_encashment_entry_type(connection)
         yield translated
     finally:
         if created_schema:

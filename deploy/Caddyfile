@@ -1,0 +1,66 @@
+# Nucleus reverse proxy. SITE_ADDRESS (deploy/.env) selects the mode:
+#   hr.example.com      real domain: automatic HTTPS (Let's Encrypt), HTTP redirects to HTTPS
+#   http://localhost    local testing only: plain HTTP, no certificates
+
+{
+	email {$ACME_EMAIL}
+	# Let in-flight requests finish on shutdown (AI turns take up to 60 s).
+	grace_period 75s
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 2m
+			idle 2m
+		}
+	}
+}
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	# Largest upload the API accepts is a 15 MB policy file; allow multipart overhead.
+	request_body {
+		max_size 20MB
+	}
+
+	# Backend API (FastAPI). Every backend route is under /api/1.0.
+	handle /api/1.0/* {
+		reverse_proxy api:8000 {
+			# Readiness: stop sending traffic while the database is unreachable.
+			health_uri /readyz
+			health_interval 15s
+			health_timeout 5s
+			transport http {
+				dial_timeout 5s
+				# Must exceed the 60 s AI turn deadline.
+				response_header_timeout 90s
+			}
+		}
+	}
+
+	# NextAuth (sign-in, session) lives in Next.js.
+	handle /api/auth/* {
+		reverse_proxy web:3000 {
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 30s
+			}
+		}
+	}
+
+	# Health checks and API documentation stay internal.
+	@internal path /healthz /readyz /docs /docs/* /redoc /openapi.json
+	handle @internal {
+		respond 404
+	}
+
+	# Everything else: the Next.js app.
+	handle {
+		reverse_proxy web:3000 {
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+			}
+		}
+	}
+}
