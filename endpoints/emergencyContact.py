@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.emergencyContact import nc_EmergencyContact
 from schemas.emergencyContact import EmergencyCreate, EmergencyListResponse, EmergencyUpdate, EmergencyWriteResponse
@@ -85,7 +86,7 @@ def addEmergencyContact(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error adding emergency contact: {exc}")
+        raise internal_error("Error adding emergency contact", exc) from exc
 
 
 @router.get("/getEmergencyContacts", response_model=EmergencyListResponse)
@@ -104,7 +105,7 @@ def getEmergencyContacts(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error fetching emergency contacts: {exc}")
+        raise internal_error("Error fetching emergency contacts", exc) from exc
 
 
 @router.put("/updateEmergencyContact", response_model=EmergencyWriteResponse)
@@ -148,7 +149,7 @@ def updateEmergencyContact(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating emergency contact: {exc}")
+        raise internal_error("Error updating emergency contact", exc) from exc
 
 
 @router.delete("/emergencyContact", response_model=EmergencyWriteResponse)
@@ -182,4 +183,4 @@ def deleteEmergencyContact(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error deleting emergency contact: {exc}")
+        raise internal_error("Error deleting emergency contact", exc) from exc

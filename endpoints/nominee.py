@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.familyDetails import nc_FamilyDetails
 from models.nominee import nc_Nominee
@@ -98,7 +99,7 @@ def addNominee(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error adding nominee: {exc}")
+        raise internal_error("Error adding nominee", exc) from exc
 
 
 @router.get("/getNominees", response_model=NomineeListResponse)
@@ -122,7 +123,7 @@ def getNominees(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error fetching nominees: {exc}")
+        raise internal_error("Error fetching nominees", exc) from exc
 
 
 @router.put("/updateNominee", response_model=NomineeWriteResponse)
@@ -161,7 +162,7 @@ def updateNominee(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating nominee: {exc}")
+        raise internal_error("Error updating nominee", exc) from exc
 
 
 @router.delete("/nominee", response_model=NomineeWriteResponse)
@@ -188,4 +189,4 @@ def deleteNominee(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error deleting nominee: {exc}")
+        raise internal_error("Error deleting nominee", exc) from exc

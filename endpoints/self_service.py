@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from schemas.contactinfo import ContactResponse
 from schemas.name_change import (
@@ -66,7 +67,7 @@ def update_my_contact(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating contact information: {exc}")
+        raise internal_error("Error updating contact information", exc) from exc
 
 
 @router.put("/me/demographics", response_model=DemographicsResponse)
@@ -94,7 +95,7 @@ def update_my_demographics(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating demographics: {exc}")
+        raise internal_error("Error updating demographics", exc) from exc
 
 
 @router.post("/me/name-change-requests", response_model=NameChangeResponse)
@@ -123,7 +124,7 @@ def create_my_name_change_request(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error submitting name-change request: {exc}")
+        raise internal_error("Error submitting name-change request", exc) from exc
 
 
 @router.get("/me/name-change-requests", response_model=NameChangeListResponse)
@@ -181,7 +182,7 @@ def approve_name_change_request(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error approving name-change request: {exc}")
+        raise internal_error("Error approving name-change request", exc) from exc
 
 
 @router.post(
@@ -212,4 +213,4 @@ def reject_name_change_request(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error rejecting name-change request: {exc}")
+        raise internal_error("Error rejecting name-change request", exc) from exc

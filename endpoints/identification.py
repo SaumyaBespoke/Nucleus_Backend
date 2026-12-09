@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.identificationDetails import nc_Identification
 from schemas.identification import (
@@ -88,7 +89,7 @@ def addIdentification(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error adding identification: {exc}")
+        raise internal_error("Error adding identification", exc) from exc
 
 
 @router.get("/getIdentification", response_model=IdentificationListResponse)
@@ -112,7 +113,7 @@ def getIdentification(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error fetching identification: {exc}")
+        raise internal_error("Error fetching identification", exc) from exc
 
 
 @router.put("/updateIdentification", response_model=IdentificationWriteResponse)
@@ -151,7 +152,7 @@ def updateIdentification(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating identification: {exc}")
+        raise internal_error("Error updating identification", exc) from exc
 
 
 @router.delete("/identification", response_model=IdentificationWriteResponse)
@@ -178,4 +179,4 @@ def deleteIdentification(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error deleting identification: {exc}")
+        raise internal_error("Error deleting identification", exc) from exc

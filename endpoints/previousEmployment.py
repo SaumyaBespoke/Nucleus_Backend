@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.previousEmployment import nc_PreviousEmployment
 from schemas.previousEmployment import (
@@ -90,7 +91,7 @@ def addPreviousEmployment(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error adding previous employment: {exc}")
+        raise internal_error("Error adding previous employment", exc) from exc
 
 
 @router.get("/getPreviousEmployment", response_model=ExperienceListResponse)
@@ -117,7 +118,7 @@ def getPreviousEmployment(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error fetching previous employment: {exc}")
+        raise internal_error("Error fetching previous employment", exc) from exc
 
 
 @router.put("/updatePreviousEmployment", response_model=ExperienceWriteResponse)
@@ -156,7 +157,7 @@ def updatePreviousEmployment(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating previous employment: {exc}")
+        raise internal_error("Error updating previous employment", exc) from exc
 
 
 @router.delete("/previousEmployment", response_model=ExperienceWriteResponse)
@@ -183,4 +184,4 @@ def deletePreviousEmployment(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error deleting previous employment: {exc}")
+        raise internal_error("Error deleting previous employment", exc) from exc

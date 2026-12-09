@@ -1,3 +1,4 @@
+import logging
 import os
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -9,6 +10,15 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 import security
+
+logger = logging.getLogger(__name__)
+
+# Who may read or change another employee's profile records, including bank,
+# identification and documents. One rule for the REST API and the AI tools.
+# Recruiters are deliberately excluded; every employee reaches only their own records.
+EMPLOYEE_RECORD_EDITORS = (security.HR_ADMIN, security.ORGANIZATION_ADMIN)
+# Identification numbers shown masked (last 4 characters) unless the full value is essential.
+MASKED_ID_TYPES = ("AADHAAR", "PAN")
 from models.bankDetails import nc_BankDetails
 from models.contactinfo import nc_ContactDetails
 from models.employeeDetails import nc_EmployeeDetails
@@ -61,12 +71,15 @@ def mask_identifier(value: Optional[str]) -> Optional[str]:
 
 def _fernet() -> Fernet:
     key = os.getenv("DATA_ENCRYPTION_KEY")
+    # The setting's name and state are logged, never sent to the client.
     if not key:
-        raise HTTPException(status_code=500, detail="DATA_ENCRYPTION_KEY is not configured")
+        logger.error("DATA_ENCRYPTION_KEY is not configured")
+        raise HTTPException(status_code=500, detail="Secure data storage is unavailable")
     try:
         return Fernet(key.strip().encode())
     except Exception:
-        raise HTTPException(status_code=500, detail="DATA_ENCRYPTION_KEY is invalid")
+        logger.error("DATA_ENCRYPTION_KEY is invalid")
+        raise HTTPException(status_code=500, detail="Secure data storage is unavailable")
 
 
 def is_encrypted(value: str) -> bool:
@@ -122,7 +135,7 @@ def record_change(db: Session, entity: str, record_id, fields: list, actor: UUID
 
 def resolve_employee(current_user: dict, db: Session, employee_code: Optional[int] = None) -> nc_EmployeeDetails:
     if employee_code is not None:
-        security.require_roles(current_user, db, (2, 3))
+        security.require_roles(current_user, db, EMPLOYEE_RECORD_EDITORS)
         employee = (
             db.query(nc_EmployeeDetails)
             .filter(
@@ -148,7 +161,7 @@ def resolve_employee(current_user: dict, db: Session, employee_code: Optional[in
 def assert_can_access_employee(current_user: dict, db: Session, employee: nc_EmployeeDetails) -> None:
     if str(employee.user_id) == str(current_user["member_id"]):
         return
-    security.require_roles(current_user, db, (2, 3))
+    security.require_roles(current_user, db, EMPLOYEE_RECORD_EDITORS)
 
 
 def owned_row(db: Session, model, tid: UUID, employee: nc_EmployeeDetails, label: str):
@@ -259,7 +272,8 @@ def _has_row(db: Session, kind: str, employee: nc_EmployeeDetails) -> bool:
     ).first() is not None
 
 
-def bank_to_dict(bank: nc_BankDetails, mask: bool) -> dict:
+def bank_to_dict(bank: nc_BankDetails, mask: bool = True) -> dict:
+    """Bank details for an API response; account, PAN and UAN are masked by default."""
     account = decrypt_secret(bank.accountNumber)
     pan = bank.pan_number
     uan = bank.uan_number
@@ -286,6 +300,8 @@ def identification_to_dict(row: nc_Identification) -> dict:
     number = row.id_number
     if row.id_type == "AADHAAR":
         number = decrypt_secret(number)
+    if row.id_type in MASKED_ID_TYPES:
+        number = mask_identifier(number)
     return {
         "tid": str(row.tid),
         "employee_code": row.employee_code,

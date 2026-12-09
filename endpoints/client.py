@@ -6,6 +6,7 @@ from datetime import datetime
 from fastapi.encoders import jsonable_encoder
 from typing import Optional
 import security
+from error_handling import internal_error
 from database import get_db
 from models.employeeDetails import nc_EmployeeDetails
 from models.bankDetails import nc_BankDetails
@@ -64,10 +65,7 @@ def addClientDetails(
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error adding client details: {str(e)}"
-        )
+        raise internal_error("Error adding client details", e) from e
     
 
 
@@ -123,10 +121,7 @@ def updateClientStatus(
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error uupdating client status: {str(e)}"
-        )
+        raise internal_error("Error updating client status", e) from e
     
 
 
@@ -155,10 +150,7 @@ def getClient(
     except Exception as e:
 
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error getting client details: {str(e)}"
-        )
+        raise internal_error("Error getting client details", e) from e
 
 
 
@@ -187,10 +179,7 @@ def getAllClientDetails(
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error getting client details: {str(e)}"
-        )
+        raise internal_error("Error getting client details", e) from e
 
 
 

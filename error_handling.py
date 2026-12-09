@@ -10,6 +10,17 @@ from fastapi.responses import JSONResponse
 logger = logging.getLogger("nucleus.api")
 
 
+def internal_error(message: str, exc: BaseException) -> HTTPException:
+    """A safe 500 for an unexpected exception.
+
+    The traceback is logged server-side; the client gets only ``message``,
+    never the exception text (which can contain SQL, parameters or paths).
+    Use as ``raise internal_error("Error updating X", exc) from exc``.
+    """
+    logger.error(message, exc_info=(type(exc), exc, exc.__traceback__))
+    return HTTPException(status_code=500, detail=message)
+
+
 def _extract_message(detail: Any, fallback: str) -> str:
     if isinstance(detail, str):
         return detail

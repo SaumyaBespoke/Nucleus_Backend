@@ -21,6 +21,7 @@ from security import (
     require_roles,
     verify_password,
 )
+from error_handling import internal_error
 
 router = APIRouter()
 
@@ -139,7 +140,7 @@ def createUser(member: createUser,current_user: dict = Depends(get_current_user)
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Error creating user", e) from e
 
 
 @router.put("/users/{user_id}/access-level")
@@ -175,6 +176,6 @@ def update_access_level(
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Error updating access level", e) from e
 
 

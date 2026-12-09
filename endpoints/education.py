@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.education import nc_Education
 from schemas.education import EducationCreate, EducationListResponse, EducationUpdate, EducationWriteResponse
@@ -89,7 +90,7 @@ def addEducation(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error adding education: {exc}")
+        raise internal_error("Error adding education", exc) from exc
 
 
 @router.get("/getEducation", response_model=EducationListResponse)
@@ -113,7 +114,7 @@ def getEducation(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error fetching education: {exc}")
+        raise internal_error("Error fetching education", exc) from exc
 
 
 @router.put("/updateEducation", response_model=EducationWriteResponse)
@@ -150,7 +151,7 @@ def updateEducation(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating education: {exc}")
+        raise internal_error("Error updating education", exc) from exc
 
 
 @router.delete("/education", response_model=EducationWriteResponse)
@@ -177,4 +178,4 @@ def deleteEducation(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error deleting education: {exc}")
+        raise internal_error("Error deleting education", exc) from exc

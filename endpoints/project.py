@@ -6,6 +6,7 @@ from datetime import datetime
 from fastapi.encoders import jsonable_encoder
 from typing import Optional
 import security
+from error_handling import internal_error
 from database import get_db
 from models.employeeDetails import nc_EmployeeDetails
 from models.project import nc_project
@@ -61,10 +62,7 @@ def addClientDetails(
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error adding project details: {str(e)}"
-        )
+        raise internal_error("Error adding project details", e) from e
     
 
 
@@ -102,10 +100,7 @@ def updateProjectStatus(
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error uupdating client status: {str(e)}"
-        )
+        raise internal_error("Error updating project status", e) from e
     
 
 
@@ -134,10 +129,7 @@ def getProject(
     except Exception as e:
 
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error getting project details: {str(e)}"
-        )
+        raise internal_error("Error getting project details", e) from e
 
 
 
@@ -166,10 +158,7 @@ def getAllProjectDetails(
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error getting project details: {str(e)}"
-        )
+        raise internal_error("Error getting project details", e) from e
 
 
 

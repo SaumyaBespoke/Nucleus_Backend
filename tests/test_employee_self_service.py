@@ -56,15 +56,22 @@ def test_employee_blocked_from_broad_personal_update(monkeypatch):
     assert exc.value.status_code == 403
 
 
-def test_recruiter_may_use_broad_personal_update_for_non_name(monkeypatch):
+@pytest.mark.parametrize("level, allowed", [(1, False), (2, False), (3, True), (5, True)])
+def test_only_hr_admin_and_super_admin_may_use_broad_personal_update(monkeypatch, level, allowed):
+    # C-01: HR Admin (5) and Super Admin (3) only; Recruiter (2) and Employee (1) use self-service.
     class _User:
-        accessLevel = 2
+        accessLevel = level
 
     monkeypatch.setattr(
         "services.employee.self_service.security.get_request_user",
         lambda current_user, db: _User(),
     )
-    assert_employee_cannot_use_personal_update({"member_id": str(uuid.uuid4())}, object())
+    if allowed:
+        assert_employee_cannot_use_personal_update({"member_id": str(uuid.uuid4())}, object())
+    else:
+        with pytest.raises(HTTPException) as refused:
+            assert_employee_cannot_use_personal_update({"member_id": str(uuid.uuid4())}, object())
+        assert refused.value.status_code == 403
 
 
 def test_update_own_contact_rejects_unexpected_fields(monkeypatch):

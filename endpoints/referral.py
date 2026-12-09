@@ -11,6 +11,7 @@ from database import get_db
 import shutil
 from schemas.referral import jobDetails, job_id
 import security
+from error_handling import internal_error
 from PyPDF2 import PdfReader
 
 
@@ -81,10 +82,7 @@ def get_referred(
     except Exception as e:
         # rollback to be done if there is any exception...
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error referring member: {str(e)}"
-        )
+        raise internal_error("Error referring member", e) from e
     
 
 
@@ -125,10 +123,7 @@ def getReferred(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error referring member: {str(e)}"
-        )
+        raise internal_error("Error fetching referred members", e) from e
 
 
 
@@ -189,9 +184,6 @@ def updateReferralStatus(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error referring member: {str(e)}"
-        )
+        raise internal_error("Error updating referral status", e) from e
 
 

@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.employeeDetails import nc_EmployeeDetails
 from schemas.employeeDetails import (
@@ -145,7 +146,7 @@ def addEmployeeDetails(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error adding employee profile: {exc}")
+        raise internal_error("Error adding employee profile", exc) from exc
 
 
 @router.get("/viewPersonalDetails", response_model=ViewPersonalDetailsResponse)
@@ -163,7 +164,7 @@ def viewPersonalDetails(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error retrieving employee profile: {exc}")
+        raise internal_error("Error retrieving employee profile", exc) from exc
 
 
 @router.put("/updatePersonalDetails", response_model=EmployeeUpsertResponse)
@@ -233,42 +234,29 @@ def updatePersonalDetails(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating employee profile: {exc}")
+        raise internal_error("Error updating employee profile", exc) from exc
 
 
-@router.delete("/personalDetails", response_model=EmployeeUpsertResponse)
+@router.delete("/personalDetails", status_code=410)
 def deletePersonalDetails(
     employee_code: int = Query(...),
     current_user: dict = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
 ):
-    try:
-        security.require_roles(current_user, db, (2, 3))
-        employee = (
-            db.query(nc_EmployeeDetails)
-            .filter(
-                nc_EmployeeDetails.employee_code == employee_code,
-                not_deleted(nc_EmployeeDetails.deleted),
-            )
-            .first()
-        )
-        if employee is None:
-            raise HTTPException(status_code=404, detail="Employee profile not found")
-        changed = []
-        track(employee, "deleted", True, changed)
-        finalize_update(employee, changed, actor_id(current_user), "employee", employee.job_code, db)
-        db.commit()
-        return {
-            "status": "success",
-            "message": "Member details deleted successfully",
-            "member_id": str(current_user["member_id"]),
-            "job_code": str(employee.job_code),
-        }
-    except HTTPException:
-        raise
-    except Exception as exc:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error deleting employee profile: {exc}")
+    """Retired: direct deletion of an employee profile is not allowed for any role.
+
+    Removing someone goes through the removal workflow (services/people_removal.py):
+    an HR Admin raises POST /hr/employees/{user_id}/removal-requests and a Super Admin
+    approves it (or a Super Admin's own request applies at once). That workflow also
+    deactivates the login, keeps history and refuses while direct reports remain.
+    Nothing is changed here.
+    """
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "Employee profiles cannot be deleted directly. "
+            "Raise a removal request for Super Admin approval instead."
+        ),
+    )
 
 
 @router.post("/uploadProfilePhoto", response_model=PhotoUploadResponse)
@@ -297,7 +285,7 @@ def uploadProfilePhoto(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error uploading profile photograph: {exc}")
+        raise internal_error("Error uploading profile photograph", exc) from exc
 
 
 @router.get("/profilePhoto")
@@ -315,4 +303,4 @@ def profilePhoto(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error retrieving profile photograph: {exc}")
+        raise internal_error("Error retrieving profile photograph", exc) from exc

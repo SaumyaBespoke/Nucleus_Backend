@@ -2384,6 +2384,7 @@ def test_profile_completeness_follows_employee_ownership():
     from models.identificationDetails import nc_Identification
 
     employee = user(security.EMPLOYEE)
+    hr_admin = user(security.HR_ADMIN)  # C-01: HR Admin / Super Admin read others; Recruiter does not
     recruiter = user(security.RECRUITER)
     subject = _filled_employee()
     present = SimpleNamespace()
@@ -2395,16 +2396,21 @@ def test_profile_completeness_follows_employee_ownership():
         nc_Identification: present,
     }
     employee_db = MappedDatabase({nc_user: employee, **sections})
+    hr_db = MappedDatabase({nc_user: hr_admin, **sections})
     recruiter_db = MappedDatabase({nc_user: recruiter, **sections})
     own_tools = {item.name: item for item in employee_tools(principal(employee), employee_db)}
+    hr_tools_ = {item.name: item for item in employee_tools(principal(hr_admin), hr_db)}
     recruiter_tools = {item.name: item for item in employee_tools(principal(recruiter), recruiter_db)}
 
     own = json.loads(own_tools["read_profile_completeness"].invoke({}))
-    other = json.loads(recruiter_tools["read_profile_completeness"].invoke({"employee_code": 42}))
+    other = json.loads(hr_tools_["read_profile_completeness"].invoke({"employee_code": 42}))
     denied = json.loads(own_tools["read_profile_completeness"].invoke({"employee_code": 42}))
+    recruiter_denied = json.loads(recruiter_tools["read_profile_completeness"].invoke({"employee_code": 42}))
 
-    assert 42 in bound_values(recruiter_db.seen)
+    assert 42 in bound_values(hr_db.seen)
     assert 42 not in bound_values(employee_db.seen)
+    assert 42 not in bound_values(recruiter_db.seen)
+    assert recruiter_denied == {"error": "Access denied"}
     assert set(own) == {"percent", "missing"}
     assert own["percent"] == 100
     assert own["missing"] == []

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 import security
 from models.contactinfo import nc_ContactDetails
 from services.personal_info import (
+    EMPLOYEE_RECORD_EDITORS,
     ADDRESS_FIELDS,
     actor_id,
     addresses_match,
@@ -127,9 +128,9 @@ def assert_no_hr_approval_personal_fields(provided: dict) -> None:
 
 
 def assert_employee_cannot_use_personal_update(current_user: dict, db: Session) -> None:
-    """Employees (and non 2/3 roles) cannot use broad personal-details updates."""
+    """Only HR Admin and Super Admin may use broad personal-details updates."""
     user = security.get_request_user(current_user, db)
-    if user.accessLevel in (security.RECRUITER, security.ORGANIZATION_ADMIN):
+    if user.accessLevel in EMPLOYEE_RECORD_EDITORS:
         return
     raise HTTPException(
         status_code=403,

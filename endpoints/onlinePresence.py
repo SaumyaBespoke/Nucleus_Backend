@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.onlinePresence import nc_OnlinePresence
 from schemas.onlinePresence import OnlinePresenceResponse, OnlinePresenceWrite
@@ -71,7 +72,7 @@ def upsertOnlinePresence(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error saving online presence: {exc}")
+        raise internal_error("Error saving online presence", exc) from exc
 
 
 @router.get("/onlinePresence", response_model=OnlinePresenceResponse)
@@ -91,4 +92,4 @@ def getOnlinePresence(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error fetching online presence: {exc}")
+        raise internal_error("Error fetching online presence", exc) from exc

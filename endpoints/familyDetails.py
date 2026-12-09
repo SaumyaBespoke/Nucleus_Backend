@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.familyDetails import nc_FamilyDetails
 from models.nominee import nc_Nominee
@@ -90,7 +91,7 @@ def addFamilyDetails(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error adding family details: {exc}")
+        raise internal_error("Error adding family details", exc) from exc
 
 
 @router.get("/getFamilyDetails", response_model=FamilyListResponse)
@@ -114,7 +115,7 @@ def getFamilyDetails(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error fetching family details: {exc}")
+        raise internal_error("Error fetching family details", exc) from exc
 
 
 @router.put("/updateFamilyDetails", response_model=FamilyWriteResponse)
@@ -145,7 +146,7 @@ def updateFamilyDetails(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating family details: {exc}")
+        raise internal_error("Error updating family details", exc) from exc
 
 
 @router.delete("/familyDetails", response_model=FamilyWriteResponse)
@@ -179,4 +180,4 @@ def deleteFamilyDetails(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error deleting family details: {exc}")
+        raise internal_error("Error deleting family details", exc) from exc

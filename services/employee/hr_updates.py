@@ -28,9 +28,10 @@ from services.employee.self_service import (
     contact_payload_dict,
     demographics_payload_dict,
 )
-from services.personal_info import finalize_update, not_deleted, track
+from services.personal_info import EMPLOYEE_RECORD_EDITORS, finalize_update, not_deleted, track
 
-HR_EDITOR_LEVELS = (security.HR_ADMIN, security.ORGANIZATION_ADMIN)
+# Same rule as the REST profile endpoints (services/personal_info.py).
+HR_EDITOR_LEVELS = EMPLOYEE_RECORD_EDITORS
 EDITABLE_CONTACT_FIELDS = SELF_SERVICE_CONTACT_FIELDS
 EDITABLE_PERSONAL_FIELDS = SELF_SERVICE_DEMOGRAPHICS_FIELDS
 

@@ -167,7 +167,12 @@ def test_hr_bank_list_masks_account():
         uan_number="123456789012",
         deleted=False,
     )
-    user = SimpleNamespace(user_id=uuid.uuid4(), accessLevel=2, deleted=False)
+    recruiter = SimpleNamespace(user_id=uuid.uuid4(), accessLevel=2, deleted=False)
+    with pytest.raises(HTTPException) as refused:  # C-01: Recruiter has no access
+        getAllBankDetails(current_user={"member_id": str(recruiter.user_id)},
+                          db=FakeSession({nc_user: recruiter, nc_BankDetails: [bank]}))
+    assert refused.value.status_code == 403
+    user = SimpleNamespace(user_id=uuid.uuid4(), accessLevel=5, deleted=False)
     db = FakeSession({nc_user: user, nc_BankDetails: [bank]})
     result = getAllBankDetails(current_user={"member_id": str(user.user_id)}, db=db)
     account = result["bankDetails"][0]["accountNumber"]

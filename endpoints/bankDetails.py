@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.bankDetails import nc_BankDetails
 from models.employeeDetails import nc_EmployeeDetails
@@ -11,6 +12,7 @@ from schemas.bankDetails import BankCreate, BankListResponse, BankUpdate, BankWr
 from services.personal_info import (
     actor_id,
     assign_secret,
+    EMPLOYEE_RECORD_EDITORS,
     bank_to_dict,
     finalize_update,
     not_deleted,
@@ -64,7 +66,7 @@ def addBankDetails(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error adding bank details: {exc}")
+        raise internal_error("Error adding bank details", exc) from exc
 
 
 def assign_account(account_number: str) -> str:
@@ -103,7 +105,7 @@ def updateBankDetails(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating bank details: {exc}")
+        raise internal_error("Error updating bank details", exc) from exc
 
 
 @router.get("/getBankDetails", response_model=BankListResponse)
@@ -115,12 +117,12 @@ def getBankDetails(
     try:
         employee = resolve_employee(current_user, db, employee_code)
         current = _active_bank(db, employee.job_code)
-        rows = [bank_to_dict(current, mask=False)] if current else []
+        rows = [bank_to_dict(current)] if current else []
         return {"status": "success", "message": "Bank details fetched successfully", "bankDetails": rows}
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error getting bank details: {exc}")
+        raise internal_error("Error getting bank details", exc) from exc
 
 
 @router.get("/getAllBankDetails", response_model=BankListResponse)
@@ -129,7 +131,7 @@ def getAllBankDetails(
     db: Session = Depends(get_db),
 ):
     try:
-        security.require_roles(current_user, db, (2, 3))
+        security.require_roles(current_user, db, EMPLOYEE_RECORD_EDITORS)
         rows = (
             db.query(nc_BankDetails)
             .join(nc_EmployeeDetails, nc_BankDetails.employee_code == nc_EmployeeDetails.employee_code)
@@ -148,4 +150,4 @@ def getAllBankDetails(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error getting bank details: {exc}")
+        raise internal_error("Error getting bank details", exc) from exc

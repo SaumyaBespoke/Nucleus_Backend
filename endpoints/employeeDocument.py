@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.employeeDetails import nc_EmployeeDetails
 from models.employeeDocument import nc_EmployeeDocument
@@ -75,7 +76,7 @@ def uploadEmployeeDocument(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error uploading document: {exc}")
+        raise internal_error("Error uploading document", exc) from exc
 
 
 @router.get("/employeeDocuments", response_model=DocumentListResponse)
@@ -102,7 +103,7 @@ def listEmployeeDocuments(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error fetching documents: {exc}")
+        raise internal_error("Error fetching documents", exc) from exc
 
 
 @router.get("/employeeDocuments/{document_id}")
@@ -139,7 +140,7 @@ def downloadEmployeeDocument(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error downloading document: {exc}")
+        raise internal_error("Error downloading document", exc) from exc
 
 
 @router.delete("/employeeDocuments", response_model=DocumentWriteResponse)
@@ -165,4 +166,4 @@ def deleteEmployeeDocument(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error deleting document: {exc}")
+        raise internal_error("Error deleting document", exc) from exc

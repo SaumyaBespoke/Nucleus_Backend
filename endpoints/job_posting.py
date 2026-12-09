@@ -7,6 +7,7 @@ from sqlalchemy import cast, String, literal
 from fastapi.encoders import jsonable_encoder
 from typing import Optional
 import security
+from error_handling import internal_error
 from database import get_db
 from models.job_posting import nc_job_posting
 from models.user import nc_user
@@ -41,10 +42,7 @@ def getJobPosting(
     except Exception as e:
 
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error getting job postings: {str(e)}"
-        )
+        raise internal_error("Error getting job postings", e) from e
 
 
 
@@ -112,10 +110,7 @@ async def create_job(
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error creating job posting: {str(e)}"
-        )
+        raise internal_error("Error creating job posting", e) from e
 
 
 
@@ -177,10 +172,7 @@ def inactivePosting(
     except Exception as e:
         # rollback to be done if there is any exception...
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error inactivating job posting: {str(e)}"
-        )
+        raise internal_error("Error inactivating job posting", e) from e
     
 
 
@@ -233,9 +225,6 @@ def activatePosting(
     except Exception as e:
         # bd rollback to be done incase of any exception.
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error activating job posting: {str(e)}"
-        )
+        raise internal_error("Error activating job posting", e) from e
     
 

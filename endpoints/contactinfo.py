@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import security
+from error_handling import internal_error
 from database import get_db
 from models.contactinfo import nc_ContactDetails
 from schemas.contactinfo import ContactCreate, ContactResponse, ContactUpdate
@@ -113,7 +114,7 @@ def addcontactInfo(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error adding contact information: {exc}")
+        raise internal_error("Error adding contact information", exc) from exc
 
 
 @router.put("/updatecontactInfo", response_model=ContactResponse)
@@ -159,7 +160,7 @@ def updatecontactInfo(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error updating contact information: {exc}")
+        raise internal_error("Error updating contact information", exc) from exc
 
 
 @router.get("/getcontactInfo", response_model=ContactResponse)
@@ -183,4 +184,4 @@ def getcontactInfo(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error fetching contact information: {exc}")
+        raise internal_error("Error fetching contact information", exc) from exc
