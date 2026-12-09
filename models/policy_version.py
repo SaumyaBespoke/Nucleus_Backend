@@ -1,6 +1,9 @@
 """Versions of the company policy document managed inside Nucleus.
 
 Each upload, text edit or restore adds a row; exactly one row is current.
+An uploaded file is kept in the storage provider recorded on its row
+(``google_drive`` or ``s3``); older rows and edited text keep their bytes in
+``content`` (provider ``database``).
 The current version is also written to ``nc_leave_policy_document`` (the
 record the assistant reads), so answers use the newest wording at once.
 """
@@ -8,6 +11,7 @@ record the assistant reads), so answers use the newest wording at once.
 import uuid
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -31,6 +35,15 @@ class nc_policy_version(Base):
     __table_args__ = (
         CheckConstraint("source IN ('upload', 'edit', 'restore')", name="ck_nc_policy_version_source"),
         CheckConstraint("version_number > 0", name="ck_nc_policy_version_number"),
+        CheckConstraint(
+            "storage_provider IN ('database', 'google_drive', 's3')",
+            name="ck_nc_policy_version_storage_provider",
+        ),
+        CheckConstraint(
+            "(storage_provider = 'database' AND content IS NOT NULL) OR "
+            "(storage_provider <> 'database' AND nullif(btrim(storage_object_id), '') IS NOT NULL)",
+            name="ck_nc_policy_version_storage_locator",
+        ),
         Index("uq_nc_policy_version_number", "version_number", unique=True),
         Index(
             "uq_nc_policy_version_current",
@@ -48,7 +61,11 @@ class nc_policy_version(Base):
     restored_from = Column(UUID(as_uuid=True), ForeignKey("nc_policy_version.version_id"))
     file_name = Column(String(255), nullable=False)
     mime_type = Column(String(150), nullable=False)
-    content = Column(LargeBinary, nullable=False)
+    content = Column(LargeBinary)  # only for storage_provider = 'database'
+    storage_provider = Column(String(20), nullable=False, default="database", server_default=text("'database'"))
+    storage_object_id = Column(String(1024))  # Drive file id or S3 object key
+    file_size = Column(BigInteger)
+    file_checksum_sha256 = Column(String(64))
     content_hash = Column(String(64), nullable=False)
     extracted_text = Column(Text, nullable=False)
     passages = Column(JSONB, nullable=False)

@@ -5,6 +5,7 @@ GET  /policies/current/file?download=1      the current file
 GET  /policies/versions                     version history            (manager)
 GET  /policies/versions/{id}                one version with its text  (manager)
 GET  /policies/versions/{id}/file           that version's file        (manager)
+GET  /policies/storage-providers            where uploads can be kept  (manager)
 POST /policies/upload                       replace with a PDF/Word    (manager)
 PUT  /policies/text                         save edited text           (manager)
 POST /policies/versions/{id}/restore        restore an earlier version (manager)
@@ -45,7 +46,7 @@ def file_response(version, *, download: bool) -> Response:
     disposition = "attachment" if download else "inline"
     media = "text/markdown; charset=utf-8" if version.mime_type == library.MARKDOWN else version.mime_type
     return Response(
-        content=version.content,
+        content=library.version_content(version),
         media_type=media,
         headers={
             "Content-Disposition": f"{disposition}; filename=\"{quote(name)}\"; filename*=UTF-8''{quote(name)}",
@@ -106,20 +107,33 @@ def policy_version_file(
     return file_response(library.get_version(db, version_id), download=download)
 
 
+@router.get("/policies/storage-providers")
+def policy_storage_providers(current_user: dict = Depends(security.get_current_user), db: Session = Depends(get_db)):
+    """Configured storage providers for policy uploads (no settings or credentials are returned)."""
+    library.require_manager(current_user, db)
+    return library.storage_options()
+
+
 @router.post("/policies/upload", status_code=201)
 async def upload_policy(
     file: UploadFile = File(...),
     title: str | None = Form(default=None),
     note: str | None = Form(default=None),
+    storage_provider: str | None = Form(default=None),
     current_user: dict = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     actor = library.require_manager(current_user, db)
     content = await file.read(library.MAX_POLICY_FILE_BYTES + 1)
-    version = _commit(db, lambda: library.upload_policy(
-        db, actor=actor, file_name=file.filename or "policy", mime_type=file.content_type or "",
-        content=content, title=title, note=note,
-    ))
+    try:
+        # Commits itself, so a failed commit can also remove the file it stored.
+        version = library.upload_policy_and_commit(
+            db, actor=actor, file_name=file.filename or "policy", mime_type=file.content_type or "",
+            content=content, title=title, note=note, storage_provider=storage_provider,
+        )
+    except Exception:
+        db.rollback()
+        raise
     return library.version_view(db, version)
 
 
