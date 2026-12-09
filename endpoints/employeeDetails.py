@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
 import security
@@ -297,7 +297,9 @@ def profilePhoto(
     try:
         employee = resolve_employee(current_user, db, employee_code)
         if not employee.profile_photograph:
-            raise HTTPException(status_code=404, detail="Profile photograph not found")
+            # No photo yet is a normal state, not an error: 204 lets the page show initials
+            # without a failed request in the browser console. A missing employee is still 404.
+            return Response(status_code=204)
         path = resolve_stored_file(employee.employee_code, employee.profile_photograph)
         return FileResponse(path=str(path), filename=path.name)
     except HTTPException:

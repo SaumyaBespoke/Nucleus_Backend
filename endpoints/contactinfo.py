@@ -172,14 +172,14 @@ def getcontactInfo(
     try:
         employee = resolve_employee(current_user, db, employee_code)
         current = _active_contact(db, employee.job_code)
-        if current is None:
-            raise HTTPException(status_code=404, detail="contact details do not exist")
+        # An employee who has not saved contact details yet gets contactInfo: null (200), not a
+        # 404: the profile page treats it as empty. A missing employee is still 404.
         return {
             "status": "success",
-            "message": "Contact information fetched successfully",
+            "message": "Contact information fetched successfully" if current else "No contact information saved yet",
             "member_id": str(current_user["member_id"]),
             "job_code": str(employee.job_code),
-            "contactInfo": _contact_data(current),
+            "contactInfo": _contact_data(current) if current is not None else None,
         }
     except HTTPException:
         raise
