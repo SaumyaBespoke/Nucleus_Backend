@@ -24,6 +24,7 @@ from security import (
 )
 from error_handling import internal_error
 from services.rate_limit import limiter
+from pydantic import BaseModel, ConfigDict, Field
 
 router = APIRouter()
 
@@ -116,6 +117,49 @@ def getUserDetails(member: LoginWithPassword, request: Request, db: Session = De
         raise
     except Exception:
         _LOGIN_LOGGER.exception("password sign-in failed")
+        raise HTTPException(status_code=500, detail="Sign-in is temporarily unavailable.")
+
+
+class GoogleLogin(BaseModel):
+    """Only Google's signed ID token; identity, role and access are never accepted from the client."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id_token: str = Field(min_length=20, max_length=8192)
+
+
+@router.post("/userlogin/google")
+def google_login(body: GoogleLogin, request: Request, db: Session = Depends(get_db)):
+    """Sign an existing Nucleus user in with a verified Google identity (audit H-12).
+
+    Called server-to-server by the frontend's NextAuth after Google sign-in. The token's
+    signature, issuer, audience and ``email_verified`` are checked, the email is mapped to
+    exactly one active Nucleus login, and the same JWT and access label as password login are
+    returned. Unknown, ambiguous and inactive accounts all get the same refusal; no account is
+    created.
+    """
+    from services.google_signin import (
+        GoogleSignInRefused,
+        matching_account,
+        verify_google_id_token,
+    )
+
+    source = request.client.host if request.client else None
+    flood = limiter.check_login_source(source)
+    if not flood.allowed:
+        raise HTTPException(status_code=429, detail=_TOO_MANY_SIGN_INS,
+                            headers={"Retry-After": str(flood.retry_after)})
+    try:
+        identity = verify_google_id_token(body.id_token)
+        account = matching_account(db, identity)
+        return _login_response(account)
+    except GoogleSignInRefused as refused:
+        _LOGIN_LOGGER.info("Google sign-in refused: %s", refused.reason)
+        raise HTTPException(status_code=refused.status_code, detail=refused.detail)
+    except HTTPException:
+        raise
+    except Exception:
+        _LOGIN_LOGGER.exception("Google sign-in failed")
         raise HTTPException(status_code=500, detail="Sign-in is temporarily unavailable.")
 
 

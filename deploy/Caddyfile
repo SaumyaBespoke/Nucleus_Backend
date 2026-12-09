@@ -18,6 +18,26 @@
 {$SITE_ADDRESS} {
 	encode zstd gzip
 
+	# Security headers (audit H-13), set once here for every response (defer: they replace any
+	# upstream value, so nothing is duplicated). The page Content-Security-Policy comes from
+	# Next.js (proxy.ts, per-request nonce); the API's JSON responses get a deny-all policy below.
+	header {
+		defer
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()"
+		-Server
+		-X-Powered-By
+	}
+	# HSTS only when the request arrived over HTTPS (a real domain with Caddy's certificate).
+	# One year, no includeSubDomains or preload until every subdomain is confirmed HTTPS-only.
+	@https protocol https
+	header @https {
+		defer
+		Strict-Transport-Security "max-age=31536000"
+	}
+
 	# Largest upload the API accepts is a 15 MB policy file; allow multipart overhead.
 	request_body {
 		max_size 20MB
@@ -25,6 +45,11 @@
 
 	# Backend API (FastAPI). Every backend route is under /api/1.0.
 	handle /api/1.0/* {
+		# JSON and file downloads only: nothing may run or be framed from these responses.
+		header {
+			defer
+			Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		}
 		reverse_proxy api:8000 {
 			# Readiness: stop sending traffic while the database is unreachable.
 			health_uri /readyz

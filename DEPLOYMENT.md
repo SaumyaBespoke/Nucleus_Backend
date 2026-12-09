@@ -721,3 +721,25 @@ CREATE DATABASE nucleus;
 
 - Verify username and password in `DATABASE_URL`
 - Check PostgreSQL user permissions
+
+## Sign-in and security headers (audit H-12, H-13)
+
+**Google sign-in.** Set `GOOGLE_OAUTH_CLIENT_IDS` in `deploy/api.env` to the OAuth web client id
+the frontend uses (`GOOGLE_CLIENT_ID` in `deploy/web.env`), and optionally
+`GOOGLE_OAUTH_ALLOWED_DOMAINS` to the company's Google Workspace domain(s). The frontend sends
+only Google's signed ID token to `POST /api/1.0/userlogin/google`; the API verifies signature,
+issuer, audience and `email_verified` (it needs outbound HTTPS to Google for the public keys),
+maps the email (case-insensitive) to exactly one non-deleted Nucleus login and returns the same
+token and role as password login. Unknown, ambiguous and deleted accounts all get the same 401;
+no account is ever created. Without `GOOGLE_OAUTH_CLIENT_IDS`, Google sign-in is refused.
+Register `https://<site>/api/auth/callback/google` as the redirect URI in the Google console.
+
+**Security headers.** Caddy adds `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, a
+`Permissions-Policy` that denies camera, microphone, location, payment and sensors, removes
+`Server`/`X-Powered-By`, sets `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
+on API responses and, on HTTPS only, `Strict-Transport-Security: max-age=31536000` (add
+`includeSubDomains` or `preload` only after confirming every subdomain is HTTPS-only). Pages get
+a nonce-based Content-Security-Policy from the web app; see the frontend README ("Security
+headers and Content Security Policy") for the policy, its exceptions, report-only rollout
+(`CSP_REPORT_ONLY=true` in `deploy/web.env`) and how to read violation reports.
