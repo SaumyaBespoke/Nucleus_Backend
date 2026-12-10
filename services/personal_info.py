@@ -158,6 +158,21 @@ def resolve_employee(current_user: dict, db: Session, employee_code: Optional[in
     return employee
 
 
+OWN_SENSITIVE_RECORD = (
+    "Your own {what} cannot be changed by self-service. Another HR Admin or Super Admin "
+    "updates it through the HR records process."
+)
+
+
+def require_editor_for_other(current_user: dict, db: Session, employee: nc_EmployeeDetails, what: str) -> None:
+    """Sensitive writes (bank, government IDs, broad personal details): an HR Admin or Super
+    Admin acting on ANOTHER employee. Holding the role grants no extra rights on one's own record.
+    """
+    if employee.user_id is not None and str(employee.user_id) == str(current_user.get("member_id")):
+        raise HTTPException(status_code=403, detail=OWN_SENSITIVE_RECORD.format(what=what))
+    security.require_roles(current_user, db, EMPLOYEE_RECORD_EDITORS)
+
+
 def assert_can_access_employee(current_user: dict, db: Session, employee: nc_EmployeeDetails) -> None:
     if str(employee.user_id) == str(current_user["member_id"]):
         return

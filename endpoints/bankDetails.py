@@ -16,6 +16,7 @@ from services.personal_info import (
     bank_to_dict,
     finalize_update,
     not_deleted,
+    require_editor_for_other,
     resolve_employee,
     track,
 )
@@ -40,6 +41,7 @@ def addBankDetails(
 ):
     try:
         employee = resolve_employee(current_user, db, employee_code)
+        require_editor_for_other(current_user, db, employee, "bank details")
         if _active_bank(db, employee.job_code):
             raise HTTPException(status_code=409, detail="bank details already exist")
         created = nc_BankDetails(
@@ -83,6 +85,7 @@ def updateBankDetails(
 ):
     try:
         employee = resolve_employee(current_user, db, employee_code)
+        require_editor_for_other(current_user, db, employee, "bank details")
         current = _active_bank(db, employee.job_code)
         if current is None:
             raise HTTPException(status_code=404, detail="bank details do not exist")

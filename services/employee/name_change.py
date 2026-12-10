@@ -237,6 +237,15 @@ def _lock_pending(session: Session, request_id: uuid.UUID) -> nc_employee_name_c
     return row
 
 
+OWN_NAME_CHANGE = "Your own name-change request must be decided by another HR Admin."
+
+
+def _refuse_own_decision(row: nc_employee_name_change_request, actor) -> None:
+    """An HR Admin never approves or rejects their own legal-name change (no self-approval)."""
+    if str(row.employee_user_id) == str(actor):
+        raise HTTPException(status_code=403, detail=OWN_NAME_CHANGE)
+
+
 def approve_name_change(
     session: Session,
     *,
@@ -247,6 +256,7 @@ def approve_name_change(
     security.require_roles(current_user, session, (security.HR_ADMIN,))
     actor = actor_id(current_user)
     row = _lock_pending(session, request_id)
+    _refuse_own_decision(row, actor)
     employee = session.scalars(
         select(nc_EmployeeDetails).where(
             nc_EmployeeDetails.job_code == row.job_code,
@@ -299,6 +309,7 @@ def reject_name_change(
     security.require_roles(current_user, session, (security.HR_ADMIN,))
     actor = actor_id(current_user)
     row = _lock_pending(session, request_id)
+    _refuse_own_decision(row, actor)
     row.status = "rejected"
     row.decided_by = actor
     row.decided_at = datetime.now(timezone.utc)

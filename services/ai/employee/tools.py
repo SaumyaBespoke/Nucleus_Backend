@@ -7,7 +7,7 @@ during the proposal.
 """
 
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -80,6 +80,14 @@ class ReportingManagerArguments(BaseModel):
 
     job_code: UUID
     reporting_manager_user_id: Optional[UUID]
+
+
+class PermissionScopeArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: Literal["own", "other"] = Field(
+        description="'own' for the signed-in user's own profile; 'other' for another employee's record"
+    )
 
 
 class EmptyArguments(BaseModel):
@@ -248,6 +256,11 @@ def _propose_employment(db, member_id, tool_name, arguments, field, unavailable)
             employee = employee_by_job_code(db, arguments["job_code"])
         except HTTPException as exc:
             return {"error": exc.detail}
+        owner = getattr(employee, "user_id", None)
+        if owner is not None and str(owner) == str(member_id):
+            from services.leave.policy_service import OWN_EMPLOYMENT
+
+            return {"error": f"{OWN_EMPLOYMENT} No change was prepared.", "refused": True}
         current = getattr(employee, field)
         new_value = arguments[field]
         preview = {
@@ -433,9 +446,23 @@ def employee_tools(current_user: dict, db) -> list:
         record_photo_action()
         return tool_result(db, lambda: {"upload_button_shown": True, "accepted_types": ["jpg", "png", "webp"]}, PROFILE_UNAVAILABLE)
 
+    @tool("read_profile_edit_permissions", args_schema=PermissionScopeArguments)
+    def read_profile_edit_permissions(scope: Literal["own", "other"]) -> str:
+        """Which profile fields can be changed, and how: Editable directly, through a dedicated HR
+        workflow, requires approval, or not currently supported.
+
+        Use scope='own' for "which fields can I edit in my profile" (same rules for every role,
+        HR Admin included) and scope='other' for editing ANOTHER employee's record. Answer from
+        this result only; it lists where each field IS supported even without a chat action.
+        """
+        from services.employee.profile_permissions import profile_edit_permissions
+
+        return tool_result(db, lambda: profile_edit_permissions(db, member_id, scope), PROFILE_UNAVAILABLE)
+
     tools = [
         view_employee_profile,
         read_my_full_profile,
+        read_profile_edit_permissions,
         offer_profile_photo_upload,
         read_profile_completeness,
         read_job_role,

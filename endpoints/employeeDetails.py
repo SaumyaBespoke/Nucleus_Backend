@@ -182,13 +182,15 @@ def updatePersonalDetails(
             assert_no_direct_name_update,
             assert_no_hr_approval_personal_fields,
         )
+        from services.personal_info import require_editor_for_other
 
-        # Employees must use contact/demographics/photo/section/name-change APIs.
-        # Legal name goes through name-change requests. DOB and nationality are
-        # never writable here for any role; a dedicated authorized HR workflow
-        # is required and is not available in this release.
+        # Everyone (HR Admin included) uses contact/demographics/photo/section/name-change APIs
+        # for their OWN profile; this broad update is HR Admin / Super Admin on ANOTHER employee.
+        # Legal name goes through name-change requests. DOB and nationality are never writable
+        # here for any role; a dedicated authorized HR workflow is not available in this release.
         if employee_code is None:
             assert_employee_cannot_use_personal_update(current_user, db)
+        require_editor_for_other(current_user, db, employee, "personal details")
         assert_no_direct_name_update(provided)
         assert_no_hr_approval_personal_fields(provided)
         provided = {

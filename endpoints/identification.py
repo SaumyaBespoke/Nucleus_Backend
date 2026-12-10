@@ -24,6 +24,7 @@ from services.personal_info import (
     not_deleted,
     owned_row,
     require_expiry,
+    require_editor_for_other,
     resolve_employee,
     track,
 )
@@ -53,6 +54,7 @@ def addIdentification(
 ):
     try:
         employee = resolve_employee(current_user, db, employee_code)
+        require_editor_for_other(current_user, db, employee, "government ID details")
         existing = (
             db.query(nc_Identification)
             .filter(
@@ -125,6 +127,7 @@ def updateIdentification(
 ):
     try:
         employee = resolve_employee(current_user, db, employee_code)
+        require_editor_for_other(current_user, db, employee, "government ID details")
         current = owned_row(db, nc_Identification, payload.tid, employee, "Identification record")
         provided = payload.model_dump(exclude_unset=True)
         expiry = provided["expiry_date"] if "expiry_date" in provided else current.expiry_date
@@ -164,6 +167,7 @@ def deleteIdentification(
 ):
     try:
         employee = resolve_employee(current_user, db, employee_code)
+        require_editor_for_other(current_user, db, employee, "government ID details")
         current = owned_row(db, nc_Identification, tid, employee, "Identification record")
         changed = []
         track(current, "deleted", True, changed)

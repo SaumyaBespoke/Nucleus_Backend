@@ -29,6 +29,8 @@ _PUBLIC_MESSAGES = frozenset({
     "policy document does not exist",
     "actor is not the assigned approver",
     "a manager cannot decide a request routed to HR",
+    "Your own employment details must be changed by another HR Admin.",
+    "Your own name-change request must be decided by another HR Admin.",
 })
 
 

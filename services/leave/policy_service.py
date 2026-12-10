@@ -509,6 +509,15 @@ def remove_holiday(
     return _holiday_record(original)
 
 
+OWN_EMPLOYMENT = "Your own employment details must be changed by another HR Admin."
+
+
+def _refuse_own_employment(employee, actor_user_id) -> None:
+    """An HR Admin never changes their own joining date, last working date or manager."""
+    if employee.user_id is not None and str(employee.user_id) == str(actor_user_id):
+        raise PolicyForbidden(OWN_EMPLOYMENT)
+
+
 def set_joining_date(
     session: Session,
     *,
@@ -528,6 +537,7 @@ def set_joining_date(
     joining = _optional_date(date_of_joining, "date_of_joining")
     with session.begin_nested():
         employee = _lock_employee(session, job_code)
+        _refuse_own_employment(employee, actor_user_id)
         previous = employee.date_of_joining
         _require_employment_order(joining, employee.last_working_date)
         employee.date_of_joining = joining
@@ -575,6 +585,7 @@ def set_employment_dates(
         _eligible_user(session, manager_id)
     with session.begin_nested():
         employee = _lock_employee(session, job_code)
+        _refuse_own_employment(employee, actor_user_id)
         previous_last = employee.last_working_date
         previous_manager = employee.reporting_manager_user_id
         stored_last = (

@@ -264,6 +264,34 @@ COLLEAGUE_HINT = (
 )
 
 
+PERMISSION_QUESTION = re.compile(
+    r"\b(which|what)\b[^?]{0,40}\b(fields?|details|information|parts|sections)\b[^?]{0,60}"
+    r"\b(edit|change|update|modify|manage)\b"
+    r"|\b(can|may)\s+i\s+(edit|change|update|modify|manage)\b[^?]{0,40}\b(profile|record|details)\b"
+    r"|\bwhat\s+can\b[^?]{0,40}\b(edit|change|update|modify|manage)\b[^?]{0,40}\b(profile|record|details)\b"
+    r"|\b(edit|editing|change|update|manage)\b[^?]{0,30}\bpermissions?\b",
+    re.IGNORECASE,
+)
+ABOUT_OTHERS = re.compile(
+    r"\b(another|other|an?\s+employee'?s?|employees'?|someone(\s+else)?|staff|team\s?member|colleague)\b",
+    re.IGNORECASE,
+)
+
+
+def profile_permissions_hint(text: str) -> str | None:
+    """'Which fields can I edit?' -> the permission table, own or another employee's record."""
+    if not PERMISSION_QUESTION.search(text):
+        return None
+    about_others = ABOUT_OTHERS.search(text) or _OTHER_PERSON.search(text)
+    scope = "other" if about_others and not re.search(r"\bmy\s+own\b", text, re.IGNORECASE) else "own"
+    return (
+        f"Routing: this asks which profile fields can be changed. Call read_profile_edit_permissions with "
+        f"scope='{scope}' and answer with ONE Markdown table (Field, Category, How) from its result, then one "
+        f"line from its note. Do not add, drop or re-categorise fields, and never say a field is impossible "
+        f"because there is no chat action."
+    )
+
+
 def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | None:
     """Return a routing reminder for employee self-service requests, if any."""
 
@@ -274,6 +302,9 @@ def self_service_routing_hint(message: str, hr_editor: bool = True) -> str | Non
 
     if wants_photo_upload(text):
         return PHOTO_HINT
+    permissions = profile_permissions_hint(text)
+    if permissions:
+        return permissions
     if LEAVE_DECISION_QUESTION.search(text):
         return LEAVE_DECISION_HINT
     if PAYSLIP_OPEN_QUESTION.search(text) and OWN_PAYSLIP.search(text) and not about_another_person(text):
