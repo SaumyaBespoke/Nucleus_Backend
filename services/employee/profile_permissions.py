@@ -22,35 +22,33 @@ HR_WORKFLOW = "Editable through a dedicated HR workflow"
 APPROVAL = "Requires approval"
 UNSUPPORTED = "Not currently supported"
 
+# Own profile. One table: the self-service rows are what the user can change; the other rows are
+# only NAMED to the user as "not editable through self-service" (``short``), with no HR steps.
 _OWN = [
+    # (field, category, how, short label used in the "not editable" sentence)
     ("Contact details (phone, alternate number, personal email, addresses)", EDITABLE,
-     "Profile page (Edit contact) or ask the assistant; you confirm the change."),
+     "Profile page (Edit contact) or ask the assistant; you confirm the change.", None),
     ("Personal details (gender, blood group, marital status, spouse name, marriage date)", EDITABLE,
-     "Profile page (Edit demographics) or ask the assistant; you confirm the change."),
-    ("Emergency contacts", EDITABLE, "Profile page or ask the assistant (add, update, delete)."),
-    ("Family members", EDITABLE, "Profile page or ask the assistant (add, update, delete)."),
-    ("Education", EDITABLE, "Profile page or ask the assistant (add, update, delete)."),
-    ("Previous employment", EDITABLE, "Profile page or ask the assistant (add, update, delete)."),
-    ("Nominees", EDITABLE, "Profile page or ask the assistant (add, update, delete)."),
-    ("Profile photo", EDITABLE, "Profile page (Update photo), or ask the assistant for the upload button."),
+     "Profile page (Edit demographics) or ask the assistant; you confirm the change.", None),
+    ("Emergency contacts", EDITABLE, "Profile page or ask the assistant (add, update, delete).", None),
+    ("Family members", EDITABLE, "Profile page or ask the assistant (add, update, delete).", None),
+    ("Education", EDITABLE, "Profile page or ask the assistant (add, update, delete).", None),
+    ("Previous employment", EDITABLE, "Profile page or ask the assistant (add, update, delete).", None),
+    ("Nominees", EDITABLE, "Profile page or ask the assistant (add, update, delete).", None),
+    ("Profile photo", EDITABLE, "Profile page (Update photo), or ask the assistant for the upload button.", None),
     ("Legal name (first, middle, last)", APPROVAL,
-     "Submit a name-change request (profile page or assistant). An HR Admin approves it; "
-     "an HR Admin's own request is decided by another HR Admin."),
-    ("Father's name, mother's name, disability details, consent", HR_WORKFLOW,
-     "Updated by an HR Admin or Super Admin on your record (another HR Admin or Super Admin for "
-     "their own record). Not self-service."),
-    ("Bank details", HR_WORKFLOW,
-     "Updated by an HR Admin or Super Admin through the HR records process (another HR Admin or "
-     "Super Admin for their own record). Never through the assistant."),
-    ("Government and statutory IDs (Aadhaar, PAN, passport, driving licence, voter ID, UAN, PF, ESI, PRAN)", HR_WORKFLOW,
-     "Updated by an HR Admin or Super Admin through the HR records process (another HR Admin or "
-     "Super Admin for their own record). Never through the assistant."),
-    ("Joining date, last working date, reporting manager", HR_WORKFLOW,
-     "Changed by an HR Admin through the employment workflow (another HR Admin for an HR Admin's "
-     "own record)."),
-    ("Date of birth, nationality", UNSUPPORTED,
-     "No role can change these in Nucleus yet; a secure HR correction process is still to be built."),
+     "Submit a name-change request (profile page or assistant); your name changes after HR approves it.", None),
+    ("Date of birth", UNSUPPORTED, "", "date of birth"),
+    ("Nationality", UNSUPPORTED, "", "nationality"),
+    ("Bank details", HR_WORKFLOW, "", "bank details"),
+    ("Government and statutory IDs (Aadhaar, PAN, passport, driving licence, voter ID, UAN, PF, ESI, PRAN)",
+     HR_WORKFLOW, "", "government and statutory IDs (Aadhaar, PAN, passport, UAN and similar)"),
+    ("Joining date, last working date, reporting manager", HR_WORKFLOW, "",
+     "employment details (joining date, last working date, reporting manager)"),
+    ("Father's name, mother's name, disability details, consent", HR_WORKFLOW, "",
+     "father's and mother's names, disability and consent details"),
 ]
+SELF_SERVICE = (EDITABLE, APPROVAL)
 
 _OTHER = [
     ("Contact details and personal details (phone, emails, addresses, gender, blood group, "
@@ -86,17 +84,45 @@ def _rows(entries) -> list[dict]:
     return [{"field": field, "category": category, "how": how} for field, category, how in entries]
 
 
+def _own_answer(recruiter: bool) -> dict:
+    """The own-profile answer: what the user can change, then what is not self-service (named only)."""
+    mine = [row for row in _OWN if row[1] in SELF_SERVICE]
+    not_mine = [row[3] for row in _OWN if row[1] not in SELF_SERVICE]
+    table = ["| What you can change | How |", "|---|---|"]
+    table += [f"| {field} | {how} |" for field, _category, how, _short in mine]
+    listed = ", ".join(not_mine[:-1]) + f" and {not_mine[-1]}"
+    lines = [
+        "Here is what you can update in your own profile:",
+        "",
+        *table,
+        "",
+        f"These are not editable through self-service: {listed}. If one of them is wrong, contact HR.",
+    ]
+    if recruiter:
+        lines += ["", RECRUITER_NOTE]
+    return {
+        "scope": "your own profile",
+        "answer": "\n".join(lines),
+        "fields": [{"field": f, "category": c, "how": h} for f, c, h, _s in mine],
+        "not_self_service": not_mine,
+    }
+
+
+RECRUITER_NOTE = (
+    "Your Recruiter role also lets you manage job postings and referred candidates. "
+    "It does not give access to other employees' profiles."
+)
+
+
 def profile_edit_permissions(db, member_id, scope: str) -> dict:
     """The permission table for ``scope`` ("own" or "other") as seen by the signed-in user."""
     user = security.get_request_user({"member_id": str(member_id)}, db)
     level = security.effective_access_level(user.accessLevel)
     editor = level in EMPLOYEE_RECORD_EDITORS
     if scope == "own":
-        return {
-            "scope": "your own profile",
-            "note": "Same rules for every role: HR Admin and Super Admin get no extra rights on their own profile.",
-            "fields": _rows(_OWN),
-        }
+        # Identical for every role (HR Admin and Super Admin get no extra rights on their own
+        # profile); a Recruiter also gets one line about their recruitment work.
+        return _own_answer(recruiter=level == security.RECRUITER)
     if not editor:
         return {
             "scope": "another employee's profile",

@@ -284,11 +284,17 @@ def profile_permissions_hint(text: str) -> str | None:
         return None
     about_others = ABOUT_OTHERS.search(text) or _OTHER_PERSON.search(text)
     scope = "other" if about_others and not re.search(r"\bmy\s+own\b", text, re.IGNORECASE) else "own"
+    if scope == "own":
+        return (
+            "Routing: this asks what the user can change in their OWN profile. Call "
+            "read_profile_edit_permissions with scope='own' and reply with its answer text exactly as given. "
+            "Do not add HR Admin or Super Admin editing steps."
+        )
     return (
-        f"Routing: this asks which profile fields can be changed. Call read_profile_edit_permissions with "
-        f"scope='{scope}' and answer with ONE Markdown table (Field, Category, How) from its result, then one "
-        f"line from its note. Do not add, drop or re-categorise fields, and never say a field is impossible "
-        f"because there is no chat action."
+        "Routing: this asks which fields of ANOTHER employee's record can be changed. Call "
+        "read_profile_edit_permissions with scope='other' and answer with ONE Markdown table (Field, Category, "
+        "How) from its result, then one line from its note. Do not add, drop or re-categorise fields, and never "
+        "say a field is impossible because there is no chat action."
     )
 
 

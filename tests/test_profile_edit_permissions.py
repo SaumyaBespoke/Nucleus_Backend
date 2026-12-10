@@ -173,17 +173,90 @@ def _table(db, level, scope):
     return profile_edit_permissions(db, login.user_id, scope)
 
 
-@pytest.mark.parametrize("level", [security.EMPLOYEE, security.HR_ADMIN, security.ORGANIZATION_ADMIN, security.RECRUITER])
-def test_own_profile_rules_are_identical_for_every_role(db, level):
-    table = _table(db, level, "own")
-    assert table == _table(db, security.EMPLOYEE, "own")
-    by_field = {row["field"]: row["category"] for row in table["fields"]}
-    for editable in ("Emergency contacts", "Family members", "Education", "Previous employment", "Nominees", "Profile photo"):
-        assert by_field[editable] == EDITABLE
-    assert by_field["Legal name (first, middle, last)"] == APPROVAL
-    assert by_field["Bank details"] == HR_WORKFLOW
-    assert by_field["Joining date, last working date, reporting manager"] == HR_WORKFLOW
-    assert by_field["Date of birth, nationality"] == UNSUPPORTED
+SELF_SERVICE_FIELDS = [
+    "Contact details (phone, alternate number, personal email, addresses)",
+    "Personal details (gender, blood group, marital status, spouse name, marriage date)",
+    "Emergency contacts", "Family members", "Education", "Previous employment", "Nominees",
+    "Profile photo", "Legal name (first, middle, last)",
+]
+HR_ONLY_WORDING = ("HR Admin", "Super Admin", "Updated by", "HR records", "employment workflow", "employee code")
+
+
+@pytest.mark.parametrize("level", [security.EMPLOYEE, security.HR_ADMIN, security.ORGANIZATION_ADMIN])
+def test_own_profile_answer_is_self_service_only_and_identical_for_every_role(db, level):
+    """Reported: an employee asking "Which fields can I edit?" got HR Admin editing steps."""
+    own = _table(db, level, "own")
+    assert own == _table(db, security.EMPLOYEE, "own")
+    assert [row["field"] for row in own["fields"]] == SELF_SERVICE_FIELDS
+    assert {row["category"] for row in own["fields"]} == {EDITABLE, APPROVAL}
+    for wording in HR_ONLY_WORDING:
+        assert wording not in own["answer"], wording
+    for field in SELF_SERVICE_FIELDS:
+        assert field in own["answer"]
+    assert "your name changes after HR approves it" in own["answer"]
+    named = own["answer"].split("not editable through self-service:")[1]
+    for item in ("date of birth", "nationality", "bank details", "government and statutory IDs", "employment details"):
+        assert item in named
+
+
+def test_recruiter_own_answer_adds_only_their_recruitment_line(db):
+    recruiter = _table(db, security.RECRUITER, "own")
+    employee = _table(db, security.EMPLOYEE, "own")
+    assert recruiter["fields"] == employee["fields"]
+    assert recruiter["answer"].startswith(employee["answer"])
+    assert recruiter["answer"].endswith("It does not give access to other employees' profiles.")
+
+
+def test_own_and_other_tables_come_from_the_same_definitions():
+    from services.employee import profile_permissions as pp
+
+    own_rows = {row[0]: row[1] for row in pp._OWN}
+    assert own_rows["Bank details"] == HR_WORKFLOW and own_rows["Date of birth"] == UNSUPPORTED
+    assert [row[0] for row in pp._OWN if row[1] in pp.SELF_SERVICE] == SELF_SERVICE_FIELDS
+
+
+# ---- the reply for an own-profile question is the prepared answer, word for word ------------
+
+
+def _turn(scope, model_reply, extra_call=False):
+    import json
+
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+
+    from services.employee.profile_permissions import _own_answer, _rows, _OTHER
+
+    payload = _own_answer(False) if scope == "own" else {"fields": _rows(_OTHER), "allowed": True}
+    calls = [{"name": "read_profile_edit_permissions", "args": {"scope": scope}, "id": "c1"}]
+    if extra_call:
+        calls.append({"name": "list_leave_balances", "args": {}, "id": "c2"})
+    messages = [
+        SystemMessage(content="system"),
+        HumanMessage(content="Which fields can I edit?"),
+        AIMessage(content="", tool_calls=calls),
+        ToolMessage(content=json.dumps(payload), tool_call_id="c1"),
+    ]
+    if extra_call:
+        messages.append(ToolMessage(content="[]", tool_call_id="c2"))
+    messages.append(AIMessage(content=model_reply))
+    return messages, payload
+
+
+def test_own_profile_reply_is_the_prepared_answer_even_if_the_model_expands_it():
+    from services.ai.graph import final_text
+
+    messages, payload = _turn("own", "| Bank details | Updated by an HR Admin or Super Admin |")
+    reply = final_text(messages)
+    assert reply == payload["answer"]
+    assert "HR Admin" not in reply
+
+
+def test_other_employee_and_mixed_questions_keep_the_model_reply():
+    from services.ai.graph import final_text
+
+    other, _ = _turn("other", "HR table answer")
+    assert final_text(other) == "HR table answer"
+    mixed, _ = _turn("own", "Fields and your leave balance", extra_call=True)
+    assert final_text(mixed) == "Fields and your leave balance"
 
 
 @pytest.mark.parametrize("level", [security.HR_ADMIN, security.ORGANIZATION_ADMIN])
@@ -217,6 +290,10 @@ def test_permission_tool_is_bound_and_contains_no_employee_data(db):
     "question,scope",
     [
         ("Which fields can I edit in my own profile?", "own"),
+        ("Which fields can I edit?", "own"),
+        ("What can I update in my profile?", "own"),
+        ("Can I change my personal details?", "own"),
+        ("What information can I modify myself?", "own"),
         ("What details can I change in my profile?", "own"),
         ("Which fields can I edit for another employee?", "other"),
         ("What can HR Admin change in an employee's profile?", "other"),

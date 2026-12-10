@@ -96,12 +96,13 @@ SYSTEM_PROMPT = (
     "Fields that are NOT employee-editable in chat: date of birth, nationality, bank details, "
     "PAN/Aadhaar/identification, joining date, last working date, and reporting manager "
     "(HR employment tools are separate and only for authorized HR). "
-    "For those restricted fields, explain the permission limit and the HR path; do not invent a chat write. "
-    "When the user asks which profile fields they can edit or change, or how a field can be changed, call "
-    "read_profile_edit_permissions (scope='own' for their own profile: the same rules apply to every role, "
-    "HR Admin and Super Admin included; scope='other' for another employee's record) and answer with ONE "
-    "Markdown table: Field, Category, How. Use its categories exactly (Editable directly, Editable through a "
-    "dedicated HR workflow, Requires approval, Not currently supported) and never call a field impossible "
+    "For those restricted fields on the user's OWN profile, say they are not editable through self-service; "
+    "do not describe HR Admin or Super Admin steps; do not invent a chat write. "
+    "When the user asks which fields they can edit in their own profile (any role, HR Admin and Super Admin "
+    "included), call read_profile_edit_permissions with scope='own' and reply with its answer text exactly "
+    "as given. When they ask about another employee's record, call it with scope='other' and answer with ONE "
+    "Markdown table: Field, Category, How, using its categories exactly (Editable directly, Editable through "
+    "a dedicated HR workflow, Requires approval, Not currently supported); never call a field impossible "
     "just because there is no chat action for it. "
     "A name-change request does not change the live name until HR approves it. "
     "HR Admin decides name-change requests only with the Approve and Reject buttons on the request cards: "
@@ -626,8 +627,37 @@ def drop_unsourced_policy_quotes(content: str, messages) -> str:
     return "\n".join(kept).strip() or content
 
 
+def own_permissions_answer(messages) -> str | None:
+    """'Which fields can I edit?' about one's OWN profile: the permission tool's prepared answer.
+
+    When the only tool used this turn was read_profile_edit_permissions(scope='own'), the reply is
+    that answer word for word, so the model cannot add HR-only editing steps or drop fields.
+    Any other turn (another employee, mixed questions) keeps the model's own reply.
+    """
+    last_human = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
+    turn = messages[last_human + 1:]
+    calls = [call for m in turn if isinstance(m, AIMessage) for call in (getattr(m, "tool_calls", None) or [])]
+    if len(calls) != 1:
+        return None
+    call = calls[0]
+    if call.get("name") != "read_profile_edit_permissions" or (call.get("args") or {}).get("scope") != "own":
+        return None
+    for m in turn:
+        if isinstance(m, ToolMessage) and m.tool_call_id == call.get("id"):
+            try:
+                payload = json.loads(message_text(m.content))
+            except (TypeError, ValueError):
+                return None
+            answer = payload.get("answer") if isinstance(payload, dict) else None
+            return answer if isinstance(answer, str) and answer.strip() else None
+    return None
+
+
 def final_text(messages) -> str:
-    """Use the last completed assistant answer."""
+    """Use the last completed assistant answer (or the prepared own-profile permissions answer)."""
+    prepared = own_permissions_answer(messages)
+    if prepared:
+        return prepared
     for message in reversed(messages):
         if isinstance(message, AIMessage) and not (getattr(message, "tool_calls", None) or []):
             content = message_text(message.content)

@@ -452,8 +452,9 @@ def employee_tools(current_user: dict, db) -> list:
         workflow, requires approval, or not currently supported.
 
         Use scope='own' for "which fields can I edit in my profile" (same rules for every role,
-        HR Admin included) and scope='other' for editing ANOTHER employee's record. Answer from
-        this result only; it lists where each field IS supported even without a chat action.
+        HR Admin included): reply with its answer text exactly. Use scope='other' for editing ANOTHER
+        employee's record; answer from that result only (it lists where each field IS supported even
+        without a chat action).
         """
         from services.employee.profile_permissions import profile_edit_permissions
 
