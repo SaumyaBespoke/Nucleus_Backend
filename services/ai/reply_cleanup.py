@@ -98,6 +98,40 @@ def strip_internal_ids(text: str) -> str:
     return "\n".join(kept)
 
 
+_POLICY_PATH = r"/api/1\.0/leaves/policy-documents/[^\s\"'<>()\[\]]+"
+_POLICY_LINK = re.compile(rf"\[[^\]\n]*\]\(\s*<?({_POLICY_PATH})>?\s*\)|<({_POLICY_PATH})>|({_POLICY_PATH})", re.IGNORECASE)
+# What is left on a line that only carried a link: bullets, a label such as "View:", punctuation.
+_LINK_LABEL_ONLY = re.compile(r"^[\s>*•|:\-]*(?:(?:view|open|download)\b[A-Za-z ]{0,30})?[\s:.\-]*$", re.IGNORECASE)
+POLICY_CARD_SENTENCE = (
+    "Here is the company HR policy document. You can view the original policy or download a copy."
+)
+
+
+def normalize_policy_links(text: str) -> str:
+    """Write policy-document links as plain paths, each on its own line, after the prose.
+
+    The chat turns those paths into the View and Download buttons of the policy card and
+    hides them from the text. A Markdown link around a path ("[View policy](/api/...)") showed up
+    as broken text, so it is reduced to the path; a line that held only a link and its label is
+    dropped. A reply that is only links gets one plain sentence.
+    """
+    if not isinstance(text, str) or "/policy-documents/" not in text:
+        return text
+    paths: list[str] = []
+    prose: list[str] = []
+    for line in text.split("\n"):
+        found = [next(g for g in m.groups() if g) for m in _POLICY_LINK.finditer(line)]
+        if not found:
+            prose.append(line)
+            continue
+        paths.extend(found)
+        rest = re.sub(r"[ \t]{2,}", " ", _POLICY_LINK.sub("", line))
+        if not _LINK_LABEL_ONLY.match(rest):
+            prose.append(rest.rstrip())
+    body = re.sub(r"\n{3,}", "\n\n", "\n".join(prose)).strip() or POLICY_CARD_SENTENCE
+    return body + "\n\n" + "\n".join(dict.fromkeys(paths))
+
+
 def strip_fake_buttons(text: str) -> str:
     """Remove button-like payslip links the model wrote into its text."""
     cleaned = _FAKE_BUTTON.sub("", text)
@@ -111,6 +145,7 @@ def strip_closing_offer(text: str) -> str:
         return text
     text = strip_fake_buttons(text) or text
     text = strip_internal_ids(text) or text
+    text = normalize_policy_links(text) or text
     paragraphs = re.split(r"\n\s*\n", text.strip())
     for _ in range(3):
         if len(paragraphs) == 0:

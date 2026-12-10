@@ -60,3 +60,36 @@ def test_internal_ids_are_removed_from_replies():
     assert "7592f9ab" not in cleaned and "1d308363" not in cleaned and "Code" not in cleaned
     assert "| Start Date | Status |" in cleaned and "| 9 Dec 2026 | Approved |" in cleaned
     assert "- **Status:** Approved" in cleaned
+
+
+# ---- policy document links (the chat turns plain paths into the policy card's buttons) -------
+
+_POLICY = "/api/1.0/leaves/policy-documents/nucleus-3613a648-adc6-40d2-9c30-028241566979"
+
+
+def test_markdown_policy_links_become_plain_paths_with_a_sentence():
+    """Reported reply: only Markdown links, which rendered as "[View policy document](".
+    """
+    reply = f"[View policy document]({_POLICY}/file)\n[Download policy document]({_POLICY}/download)"
+    cleaned = strip_closing_offer(reply)
+    assert "[" not in cleaned and "](" not in cleaned
+    assert cleaned.startswith("Here is the company HR policy document. You can view the original policy")
+    assert cleaned.endswith(f"{_POLICY}/file\n{_POLICY}/download")
+
+
+def test_label_lines_and_autolinks_are_tidied_and_prose_is_kept():
+    reply = f"Here is the HR policy.\n- View: [open]({_POLICY}/file)\n- Download: <{_POLICY}/download>"
+    assert strip_closing_offer(reply) == f"Here is the HR policy.\n\n{_POLICY}/file\n{_POLICY}/download"
+
+
+def test_plain_policy_paths_and_other_replies_are_unchanged():
+    plain = f"Here is the company HR policy.\n\n{_POLICY}/file\n{_POLICY}/download"
+    assert strip_closing_offer(plain) == plain
+    assert strip_closing_offer("Your leave balance is 12 days.") == "Your leave balance is 12 days."
+
+
+def test_prompt_asks_for_plain_paths_and_no_path_on_error():
+    from services.ai.graph import SYSTEM_PROMPT
+
+    assert "never inside a Markdown link" in SYSTEM_PROMPT
+    assert "write no path" in SYSTEM_PROMPT
