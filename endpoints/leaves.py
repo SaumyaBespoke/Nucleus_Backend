@@ -316,13 +316,30 @@ def _nucleus_version(current_user: dict, db, file_id: str):
 
     Everyone may open the current version; only Super Admin and HR Admin may
     open earlier versions. Other ids return None (Google Drive files).
+
+    A bare ``nucleus-`` (no id) means the current policy: chat replies saved before the reply
+    clean-up stopped removing the id from policy links still carry that form, and a chat answer
+    only ever links to the current policy.
     """
     if not str(file_id).startswith(library.FILE_ID_PREFIX):
         return None
     viewer = library.require_reader(current_user, db)
+    if str(file_id) == library.FILE_ID_PREFIX:
+        version = library.current_version(db)
+        if version is None:
+            raise HTTPException(status_code=404, detail="No policy file has been published in Nucleus yet.")
+        return version
     version = library.version_for_file_id(db, file_id)
-    if version is None or (not version.is_current and not library.can_manage(viewer)):
-        raise HTTPException(status_code=404, detail="policy document does not exist")
+    if version is None:
+        raise HTTPException(
+            status_code=404,
+            detail="This policy link is not valid. Open the current policy from the HR Policies page.",
+        )
+    if not version.is_current and not library.can_manage(viewer):
+        raise HTTPException(
+            status_code=404,
+            detail="This policy version has been replaced. Open the current policy from the HR Policies page.",
+        )
     return version
 
 

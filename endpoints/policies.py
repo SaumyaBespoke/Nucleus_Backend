@@ -49,7 +49,12 @@ def file_response(version, *, download: bool) -> Response:
         content=library.version_content(version),
         media_type=media,
         headers={
-            "Content-Disposition": f"{disposition}; filename=\"{quote(name)}\"; filename*=UTF-8''{quote(name)}",
+            # Plain ASCII name for `filename` (a percent-encoded one was saved as "HR20Policy.pdf"),
+            # the exact name for `filename*`.
+            "Content-Disposition": (
+                f"{disposition}; filename=\"{name.encode('ascii', 'ignore').decode('ascii').replace(chr(34), '') or 'policy'}\"; "
+                f"filename*=UTF-8''{quote(name)}"
+            ),
             "Cache-Control": "no-store, private, max-age=0",
         },
     )

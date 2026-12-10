@@ -45,7 +45,12 @@ def _is_offer(sentence: str) -> bool:
 _FAKE_BUTTON = re.compile(r"\[\s*(download|view|open)\s+(the\s+)?payslip\s*\](\([^)]*\))?", re.IGNORECASE)
 
 
-_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
+# A UUID inside a policy-document link (/leaves/policy-documents/nucleus-<uuid>/file) is part of
+# the link, not an internal ID shown to the user: removing it broke "View/Download original policy".
+_UUID = re.compile(
+    r"(?<!/policy-documents/nucleus-)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    re.IGNORECASE,
+)
 _ID_HEADER = re.compile(r"\b(code|id|uuid)s?\b", re.IGNORECASE)
 _TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 
