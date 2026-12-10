@@ -17,12 +17,15 @@ import services.ai.hr.tools as hr_module
 from models.leave_policy import nc_company_holiday
 from models.user import nc_user
 from schemas.ai.assistant import validate_confirmation_result
+from services.ai.confirmation import ConfirmationRejected
 from services.ai.hr.mutations import (
     ADD_HOLIDAY,
+    ADD_HOLIDAYS,
     CORRECT_HOLIDAY,
     HR_HANDLERS,
     REMOVE_HOLIDAY,
     add_company_holiday,
+    add_company_holidays,
     correct_company_holiday,
     remove_company_holiday,
 )
@@ -86,12 +89,12 @@ def _confirm(db, user, captured):
 @pytest.mark.parametrize("level", [security.EMPLOYEE, security.ORGANIZATION_ADMIN, security.RECRUITER, security.PAYROLL_ADMIN])
 def test_only_hr_admin_gets_holiday_change_tools(db, level):
     names = {t.name for t in hr_tools({"member_id": str(_login(db, level).user_id)}, db)}
-    assert not names & {"propose_add_holiday", "propose_correct_holiday", "propose_remove_holiday"}
+    assert not names & {"propose_add_holiday", "propose_add_holidays", "propose_correct_holiday", "propose_remove_holiday"}
 
 
 def test_hr_admin_gets_all_three_holiday_tools(db, hr):
     names = {t.name for t in hr_tools({"member_id": str(hr.user_id)}, db)}
-    assert {"propose_add_holiday", "propose_correct_holiday", "propose_remove_holiday"} <= names
+    assert {"propose_add_holiday", "propose_add_holidays", "propose_correct_holiday", "propose_remove_holiday"} <= names
 
 
 def test_confirm_handlers_recheck_hr_admin_access(db, hr):
@@ -276,3 +279,111 @@ def test_chat_and_page_share_the_same_records(db, hr):
     add_holiday(db, actor_user_id=hr.user_id, holiday_date=date(2087, 8, 15), holiday_name="Independence Day")
     card, _ = _propose(db, hr, "propose_remove_holiday", {"holiday_name": "Independence Day"})
     assert card["preview"]["holiday_date"] == "2087-08-15"
+
+
+# ---- several holidays in one message (one Confirm card) -------------------------------------
+
+SIX = [
+    {"holiday_date": "2087-05-01", "holiday_name": "May Day"},
+    {"holiday_date": "2087-09-14", "holiday_name": "Ganesh Chaturthi"},
+    {"holiday_date": "2087-10-02", "holiday_name": "Gandhi Jayanti"},
+    {"holiday_date": "2087-10-21", "holiday_name": "Dussehra"},
+    {"holiday_date": "2087-11-09", "holiday_name": "Diwali"},
+    {"holiday_date": "2087-12-25", "holiday_name": "Christmas"},
+]
+
+
+def test_several_holidays_go_on_one_card_and_a_registered_date_is_named(db, hr):
+    add_holiday(db, actor_user_id=hr.user_id, holiday_date=date(2087, 12, 25), holiday_name="Crishtmas")
+    card, captured = _propose(db, hr, "propose_add_holidays", {"holidays": SIX})
+    assert card["confirmation_required"] is True
+    assert captured["tool_name"] == ADD_HOLIDAYS
+    assert [h["holiday_name"] for h in card["preview"]["holidays"]] == [
+        "May Day", "Ganesh Chaturthi", "Gandhi Jayanti", "Dussehra", "Diwali",
+    ]
+    assert card["preview"]["holidays"][0] == {"holiday_name": "May Day", "holiday_date": "2087-05-01", "day": "Thursday"}
+    assert card["not_on_card"] == [{
+        "holiday_name": "Christmas", "holiday_date": "2087-12-25",
+        "reason": "already a company holiday (Crishtmas); no duplicate added",
+    }]
+    assert card["preview"]["not_added"] == card["not_on_card"]
+    assert _holidays(db, 2087) == [("2087-12-25", "Crishtmas")]  # nothing saved before Confirm
+
+    done = _confirm(db, hr, captured)
+    assert done["hr_action"] == "holidays_added"
+    assert done["summary"] == "5 of 5 holidays added"
+    assert done["details"]["2087-11-09"] == "Diwali: added"
+    assert _holidays(db, 2087) == [
+        ("2087-05-01", "May Day"), ("2087-09-14", "Ganesh Chaturthi"), ("2087-10-02", "Gandhi Jayanti"),
+        ("2087-10-21", "Dussehra"), ("2087-11-09", "Diwali"), ("2087-12-25", "Crishtmas"),
+    ]
+
+
+def test_confirm_reports_a_date_taken_after_the_card_was_shown(db, hr):
+    _, captured = _propose(db, hr, "propose_add_holidays", {"holidays": SIX[:3]})
+    add_holiday(db, actor_user_id=hr.user_id, holiday_date=date(2087, 9, 14), holiday_name="Added on the page")
+    done = _confirm(db, hr, captured)
+    assert done["summary"] == "2 of 3 holidays added"
+    assert done["details"] == {
+        "2087-05-01": "May Day: added",
+        "2087-09-14": "Ganesh Chaturthi: not added, already a company holiday (Added on the page)",
+        "2087-10-02": "Gandhi Jayanti: added",
+    }
+    assert ("2087-09-14", "Added on the page") in _holidays(db, 2087)
+
+
+def test_cancelled_multi_holiday_card_saves_nothing(db, hr):
+    _propose(db, hr, "propose_add_holidays", {"holidays": SIX})
+    assert _holidays(db, 2087) == []
+
+
+def test_repeated_invalid_and_all_registered_dates_are_not_carded(db, hr):
+    card, captured = _propose(db, hr, "propose_add_holidays", {"holidays": [
+        {"holiday_date": "2087-05-01", "holiday_name": "May Day"},
+        {"holiday_date": "2087-05-01", "holiday_name": "Labour Day"},
+        {"holiday_date": "2101-01-01", "holiday_name": "Too far"},
+    ]})
+    assert [h["holiday_name"] for h in card["preview"]["holidays"]] == ["May Day"]
+    assert [x["reason"] for x in card["not_on_card"]] == [
+        "this date is listed twice in the request", "Holiday dates must be between 2000 and 2100.",
+    ]
+    add_holiday(db, actor_user_id=hr.user_id, holiday_date=date(2088, 1, 1), holiday_name="New Year")
+    none, captured = _propose(db, hr, "propose_add_holidays", {"holidays": [{"holiday_date": "2088-01-01", "holiday_name": "New Year"}]})
+    assert none["error"] == "None of these holidays can be added." and not captured
+
+
+def test_multi_holiday_confirm_rechecks_hr_access_and_saves_nothing_when_refused(db, hr):
+    _, captured = _propose(db, hr, "propose_add_holidays", {"holidays": SIX[:2]})
+    hr.accessLevel = security.EMPLOYEE
+    db.flush()
+    with pytest.raises(HTTPException) as refused:
+        _confirm(db, hr, captured)
+    assert refused.value.status_code == 403
+    hr.accessLevel = security.HR_ADMIN
+    db.flush()
+    assert _holidays(db, 2087) == []
+
+
+def test_multi_holiday_handler_refuses_malformed_arguments(db, hr):
+    from services.ai.confirmation import ConfirmationInvalid
+
+    for bad in ({}, {"holidays": []}, {"holidays": "May Day"}, {"holidays": [{"holiday_name": "x"}]}):
+        with pytest.raises(ConfirmationInvalid):
+            add_company_holidays(db, hr.user_id, bad)
+
+
+def test_a_second_card_in_the_same_message_gets_a_clear_reason(db, hr):
+    def already_used(**_kwargs):
+        raise ConfirmationRejected()
+
+    tools = {t.name: t for t in hr_tools({"member_id": str(hr.user_id)}, db)}
+    original = (hr_module.propose_confirmation, hr_module.require_conversation_id)
+    hr_module.propose_confirmation = already_used
+    hr_module.require_conversation_id = lambda: uuid.uuid4()
+    try:
+        second = json.loads(tools["propose_add_holiday"].invoke({"holiday_date": "2087-09-14", "holiday_name": "Ganesh Chaturthi"}))
+    finally:
+        hr_module.propose_confirmation, hr_module.require_conversation_id = original
+    assert second["nothing_prepared"] is True
+    assert "only one card can be prepared per message" in second["error"]
+    assert "propose_add_holidays" in second["error"]

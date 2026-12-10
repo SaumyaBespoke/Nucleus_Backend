@@ -164,6 +164,7 @@ class ConfirmedHrAction(BaseModel):
 
     hr_action: Literal[
         "holiday_added",
+        "holidays_added",
         "holiday_corrected",
         "holiday_removed",
         "leave_balance_adjusted",

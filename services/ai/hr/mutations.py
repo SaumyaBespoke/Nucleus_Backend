@@ -18,6 +18,8 @@ from fastapi import HTTPException
 from services.employee.hr_updates import hr_update_employee
 
 ADD_HOLIDAY = "add_company_holiday"
+ADD_HOLIDAYS = "add_company_holidays"
+MAX_HOLIDAYS_PER_CARD = 31
 CORRECT_HOLIDAY = "correct_company_holiday"
 REMOVE_HOLIDAY = "remove_company_holiday"
 ADJUST_LEAVE_BALANCE = "adjust_leave_balance"
@@ -107,6 +109,52 @@ def add_company_holiday(session, member_id, arguments: dict) -> dict:
             "holiday_name": record.holiday_name,
             "holiday_date": record.holiday_date.isoformat(),
         },
+    }
+
+
+def add_company_holidays(session, member_id, arguments: dict) -> dict:
+    """Add every holiday the card listed; report each one as added or not added.
+
+    Each date is checked again here (the Holidays page or another card may have used it since
+    the card was shown): a date that is now taken is reported, not duplicated. HR Admin access is
+    re-checked by the service; a refusal there stops the whole card and nothing is saved.
+    """
+    from models.leave_policy import nc_company_holiday
+    from services.leave.policy_service import PolicyConflict, PolicyError, PolicyForbidden, add_holiday
+
+    items = arguments.get("holidays")
+    if not isinstance(items, list) or not 1 <= len(items) <= MAX_HOLIDAYS_PER_CARD:
+        _invalid()
+    outcomes: dict[str, str] = {}
+    added = 0
+    for item in items:
+        if not isinstance(item, dict):
+            _invalid()
+        holiday_date = _date(item, "holiday_date")
+        name = str(item.get("holiday_name") or "")
+        key = holiday_date.isoformat()
+        try:
+            record = add_holiday(session, actor_user_id=member_id, holiday_date=holiday_date, holiday_name=name)
+        except PolicyForbidden as exc:
+            raise HTTPException(status_code=403, detail="Only an HR Admin can change company holidays.") from exc
+        except PolicyConflict:
+            existing = (
+                session.query(nc_company_holiday)
+                .filter(nc_company_holiday.holiday_date == holiday_date, nc_company_holiday.is_current.is_(True))
+                .first()
+            )
+            taken_by = f" ({existing.holiday_name})" if existing is not None else ""
+            outcomes[key] = f"{name.strip()}: not added, already a company holiday{taken_by}"
+            continue
+        except PolicyError as exc:
+            outcomes[key] = f"{name.strip()}: not added, {exc}"
+            continue
+        added += 1
+        outcomes[key] = f"{record.holiday_name}: added"
+    return {
+        "hr_action": "holidays_added",
+        "summary": f"{added} of {len(items)} holiday{'s' if len(items) != 1 else ''} added",
+        "details": outcomes,
     }
 
 
@@ -460,6 +508,7 @@ HR_HANDLERS = {
     APPROVE_REMOVAL: approve_employee_removal,
     REJECT_REMOVAL: reject_employee_removal,
     ADD_HOLIDAY: add_company_holiday,
+    ADD_HOLIDAYS: add_company_holidays,
     CORRECT_HOLIDAY: correct_company_holiday,
     REMOVE_HOLIDAY: remove_company_holiday,
     ADJUST_LEAVE_BALANCE: adjust_leave_balance,

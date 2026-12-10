@@ -23,11 +23,13 @@ from langchain_core.tools import tool
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 import security
-from services.ai.confirmation import propose_confirmation, require_conversation_id
+from services.ai.confirmation import ConfirmationRejected, propose_confirmation, require_conversation_id
 from services.ai.errors import rollback_session, tool_result
 from services.ai.identity_check import display_name, names_match
 from services.ai.hr.mutations import (
     ADD_HOLIDAY,
+    ADD_HOLIDAYS,
+    MAX_HOLIDAYS_PER_CARD,
     ADJUST_LEAVE_BALANCE,
     CORRECT_HOLIDAY,
     REMOVE_HOLIDAY,
@@ -58,6 +60,22 @@ class AddHolidayArguments(BaseModel):
 
     holiday_date: date = Field(description="The holiday date the HR Admin gave (YYYY-MM-DD). Never guess it.")
     holiday_name: str = Field(min_length=1, max_length=100)
+
+
+class HolidayItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    holiday_date: date = Field(description="The date the HR Admin gave (YYYY-MM-DD). Never guess it.")
+    holiday_name: str = Field(min_length=1, max_length=100)
+
+
+class AddHolidaysArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    holidays: list[HolidayItem] = Field(
+        min_length=1, max_length=MAX_HOLIDAYS_PER_CARD,
+        description="Every holiday the user asked to add in this message",
+    )
 
 
 class CorrectHolidayArguments(BaseModel):
@@ -215,16 +233,26 @@ def _mismatch(actual: str, given: str) -> dict:
     }
 
 
+ONE_CARD_PER_MESSAGE = (
+    "A Confirm card was already prepared in this message, and only one card can be prepared per "
+    "message. Tell the user to confirm or cancel that card first. To add several holidays, use "
+    "propose_add_holidays once with all of them."
+)
+
+
 def _propose(db, member_id, action: str, arguments: dict, preview: dict, levels: tuple[int, ...]):
     def _run():
         security.require_roles({"member_id": str(member_id)}, db, levels)
-        propose_confirmation(
-            member_id=member_id,
-            conversation_id=require_conversation_id(),
-            tool_name=action,
-            arguments=arguments,
-            preview={"action": action, **preview},
-        )
+        try:
+            propose_confirmation(
+                member_id=member_id,
+                conversation_id=require_conversation_id(),
+                tool_name=action,
+                arguments=arguments,
+                preview={"action": action, **preview},
+            )
+        except ConfirmationRejected:
+            return {"error": ONE_CARD_PER_MESSAGE, "nothing_prepared": True}
         return {"confirmation_required": True, "preview": {"action": action, **preview}}
 
     return _run
@@ -574,6 +602,48 @@ def hr_tools(current_user: dict, db) -> list:
 
         return tool_result(db, _check, HR_UNAVAILABLE)
 
+    @tool("propose_add_holidays", args_schema=AddHolidaysArguments)
+    def propose_add_holidays(holidays: list[HolidayItem]) -> str:
+        """Prepare adding several company holidays at once. Shows ONE Confirm card listing them all.
+
+        Dates that already have a holiday, repeated dates and dates outside 2000-2100 are left off
+        the card and returned under not_on_card, so they can be named to the user.
+        """
+
+        def _check():
+            on_card: list[dict] = []
+            not_on_card: list[dict] = []
+            seen: set[date] = set()
+            for item in holidays:
+                day, name = item.holiday_date, item.holiday_name.strip()
+                problem = None
+                if not name:
+                    problem = "no holiday name given"
+                elif (invalid := _holiday_date_error(day)) is not None:
+                    problem = invalid["error"]
+                elif day in seen:
+                    problem = "this date is listed twice in the request"
+                elif (existing := _current_holiday_on(db, day)) is not None:
+                    problem = f"already a company holiday ({existing.holiday_name}); no duplicate added"
+                if problem:
+                    not_on_card.append({"holiday_name": name, "holiday_date": day.isoformat(), "reason": problem})
+                    continue
+                seen.add(day)
+                on_card.append({"holiday_name": name, "holiday_date": day.isoformat(), "day": day.strftime("%A")})
+            if not on_card:
+                return {"error": "None of these holidays can be added.", "not_on_card": not_on_card}
+            arguments = {"holidays": [{"holiday_date": h["holiday_date"], "holiday_name": h["holiday_name"]}
+                                      for h in on_card]}
+            preview = {"holidays": on_card}
+            if not_on_card:
+                preview["not_added"] = not_on_card
+            result = _propose(db, member_id, ADD_HOLIDAYS, arguments, preview, hr_only)()
+            if not_on_card and isinstance(result, dict) and "error" not in result:
+                result["not_on_card"] = not_on_card
+            return result
+
+        return tool_result(db, _check, HR_UNAVAILABLE)
+
     @tool("propose_correct_holiday", args_schema=CorrectHolidayArguments)
     def propose_correct_holiday(
         current_holiday_date: Optional[date] = None,
@@ -779,6 +849,7 @@ def hr_tools(current_user: dict, db) -> list:
 
         return tool_result(db, _check, HR_UNAVAILABLE)
 
-    tools.extend([propose_add_holiday, propose_correct_holiday, propose_remove_holiday, propose_leave_balance_adjustment,
+    tools.extend([propose_add_holiday, propose_add_holidays, propose_correct_holiday, propose_remove_holiday,
+                  propose_leave_balance_adjustment,
                   propose_leave_encashment])
     return tools
