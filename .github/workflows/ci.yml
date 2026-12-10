@@ -1,10 +1,4 @@
-# Backend CI and image publishing. See DEPLOYMENT.md, "CI/CD and container images".
-#
-#   pull_request        -> tests + Docker build (nothing is published)
-#   push to main        -> tests + Docker build + publish ghcr.io/<owner>/nucleus-api:sha-<commit>
-#   push tag vX.Y.Z     -> tests + Docker build + publish :vX.Y.Z (never overwrites a release tag)
-#
-# No deployment happens here: servers are updated manually (DEPLOYMENT.md).
+# Pull requests test and build. Main pushes and version tags also publish to ECR.
 name: backend-ci
 
 on:
@@ -131,95 +125,74 @@ jobs:
             python -c "import app_settings, workers.scheduler; print(\"imports ok\")"'
 
   publish:
-    name: Publish to GHCR
-    # Only trusted events: pushes to main and version tags. Never pull requests.
+    name: Publish and scan in Amazon ECR
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [tests, docker]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
-      packages: write
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      IMAGE_PLATFORM: ${{ vars.AWS_IMAGE_PLATFORM || 'linux/arm64' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      - name: Work out image name and tags
-        id: tags
-        run: |
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
-          image="ghcr.io/${owner}/${IMAGE_NAME}"
-          sha_tag="sha-${GITHUB_SHA::12}"
-          release=""
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            release="${GITHUB_REF_NAME}"
-            if ! [[ "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-              echo "::error::Release tags must look like v1.2.3 or v1.2.3-rc.1 (got $release)"
-              exit 1
-            fi
-          fi
-          {
-            echo "image=$image"
-            echo "sha_tag=$sha_tag"
-            echo "release=$release"
-          } >> "$GITHUB_OUTPUT"
-          echo "Image: $image  commit tag: $sha_tag  release tag: ${release:-none}"
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          role-to-assume: ${{ vars.AWS_ECR_PUBLISH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
 
-      - name: Refuse to overwrite a release tag; reuse an existing commit image
-        id: existing
+      - name: Sign in to ECR and choose an immutable candidate tag
+        id: image
         env:
-          IMAGE: ${{ steps.tags.outputs.image }}
-          SHA_TAG: ${{ steps.tags.outputs.sha_tag }}
-          RELEASE: ${{ steps.tags.outputs.release }}
+          SUFFIX: ''
         run: |
-          exists() { docker buildx imagetools inspect "$1" > /dev/null 2>&1; }
-          if [ -n "$RELEASE" ] && exists "$IMAGE:$RELEASE"; then
-            echo "::error::$IMAGE:$RELEASE already exists. Release tags are never overwritten; create a new version tag."
-            exit 1
-          fi
-          if exists "$IMAGE:$SHA_TAG"; then
-            echo "commit_image=true" >> "$GITHUB_OUTPUT"
-            echo "$IMAGE:$SHA_TAG already exists (built from this commit); it will not be rebuilt."
-          else
-            echo "commit_image=false" >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          tag="sha-${GITHUB_SHA::12}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT$SUFFIX"
+          echo "reference=$registry/$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=$registry/$IMAGE_NAME:$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push commit image
-        if: steps.existing.outputs.commit_image == 'false'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
+        if: env.IMAGE_PLATFORM == 'linux/arm64'
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Build and push the tested commit to ECR
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
           file: Dockerfile
+          platforms: ${{ env.IMAGE_PLATFORM }}
           push: true
-          tags: ${{ steps.tags.outputs.image }}:${{ steps.tags.outputs.sha_tag }}
+          tags: ${{ steps.image.outputs.tag }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.title=nucleus-api
-          cache-from: type=gha,scope=backend
+          cache-from: type=gha,scope=backend-ecr
+          cache-to: type=gha,mode=max,scope=backend-ecr
 
-      - name: Tag the release (same image as the commit tag)
-        if: steps.tags.outputs.release != ''
+      - name: Scan the published candidate
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         env:
-          IMAGE: ${{ steps.tags.outputs.image }}
-          SHA_TAG: ${{ steps.tags.outputs.sha_tag }}
-          RELEASE: ${{ steps.tags.outputs.release }}
-        run: |
-          docker buildx imagetools create --tag "$IMAGE:$RELEASE" "$IMAGE:$SHA_TAG"
-          echo "Published $IMAGE:$RELEASE -> $IMAGE:$SHA_TAG" >> "$GITHUB_STEP_SUMMARY"
+          TRIVY_PLATFORM: ${{ env.IMAGE_PLATFORM }}
+        with:
+          image-ref: ${{ steps.image.outputs.reference }}@${{ steps.build.outputs.digest }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: '1'
 
-      - name: Summary
+      - name: Record the scanned release digest
         env:
-          IMAGE: ${{ steps.tags.outputs.image }}
-          SHA_TAG: ${{ steps.tags.outputs.sha_tag }}
-        run: |
-          echo "Image available: \`$IMAGE:$SHA_TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          IMAGE_REF: ${{ steps.image.outputs.reference }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: printf '%s@%s\n' "$IMAGE_REF" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"

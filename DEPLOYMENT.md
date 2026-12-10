@@ -1,5 +1,8 @@
 # Deployment Guide
 
+For the EC2 layout with separate Dev and Prod stacks sharing Caddy and
+PostgreSQL, use the [AWS deployment runbook](deploy/AWS.md).
+
 Operations documents: [`deploy/RUNBOOK.md`](deploy/RUNBOOK.md) (first deployment, updates,
 rollback, logs, failures) and [`deploy/BACKUP_AND_RESTORE.md`](deploy/BACKUP_AND_RESTORE.md)
 (backups, restore, restore drill). This file describes the configuration they rely on.
@@ -486,129 +489,16 @@ or make payments. APIs: `GET /api/1.0/leaves/encashment` (own),
 
 ## CI/CD and container images
 
-GitHub Actions runs one workflow per repository (`.github/workflows/ci.yml`). Nothing is
-deployed automatically: production updates stay manual until the AWS hosting and its
-credentials have been reviewed.
+GitHub Actions runs PR tests and Docker builds. Trusted main pushes and release
+tags publish the API and frontend candidates to private Amazon ECR repositories.
+Both publish jobs scan candidates and report their digests after the scans pass.
+See [the AWS runbook](deploy/AWS.md) for repository variables, OIDC, ECR and
+the separate Dev and Prod deployment workflow.
 
-### What runs when
-
-| Event | Backend (`nucleus_be`) | Frontend (`nucleus_fen`) |
-| --- | --- | --- |
-| Pull request (any branch) | tests, Docker build | Vitest, TypeScript, ESLint (report), production build, Docker build |
-| Push to `main` | the same + publish `nucleus-api:sha-<commit>` | the same + publish `nucleus-web:sha-<commit>` |
-| Push tag `vX.Y.Z` | the same + publish `nucleus-api:vX.Y.Z` | the same + publish `nucleus-web:vX.Y.Z` |
-
-Images are published only after every check of that run has passed, and only for pushes to
-`main` and version tags, never for pull requests (whose code is not trusted with the
-registry token).
-
-**Backend checks.** Python 3.12 (as in the image), `pip install -r requirements.txt`, then the
-whole pytest suite against a throwaway PostgreSQL 16 service container: the job creates
-`nucleus_alembic_scratch` and `nucleus_payroll_validation`, migrates the application and
-payroll-validation databases with `alembic upgrade head`, and runs `python -m pytest`. That
-includes the production-settings, file-storage, scheduler, leave, AI and security tests.
-`JWT_SECRET` and `DATA_ENCRYPTION_KEY` are generated per run and masked; the CI database
-password is a fixed throwaway value for that container only. The Docker job builds the image,
-checks it runs as uid 10001 and contains no `.env`, `.git`, `tests` or `deploy` files.
-No linter is configured for the backend yet.
-
-**Frontend checks.** Node 26, `npm ci`, `npx vitest run`, `npx tsc --noEmit`, ESLint and
-`npm run build` with the placeholder API URL `https://api.ci.example.invalid`, then the Docker
-build (checks: non-root user, no `.env`/`.git`/tests, API URL embedded). ESLint currently
-reports existing errors, so that step is shown as a warning and does not fail the run; make it
-blocking (remove `continue-on-error`) once they are fixed.
-
-### Image names and tags
-
-| Image | Built from |
-| --- | --- |
-| `ghcr.io/bespoketechnology-co/nucleus-api` | `nucleus_be` `Dockerfile` (context: repository root) |
-| `ghcr.io/bespoketechnology-co/nucleus-web` | `nucleus_fen` `Dockerfile` (context: repository root) |
-
-- `sha-<first 12 hex of the commit>`: every push to `main`. Immutable: an existing commit tag is
-  never rebuilt.
-- `vX.Y.Z` (or `vX.Y.Z-rc.N`): a Git tag pushed to the repository. It points at the same image
-  as that commit's `sha-` tag (built first if missing). The workflow fails instead of
-  overwriting an existing release tag.
-- There is no `latest` tag; deployments always name an exact version.
-- No secrets are build arguments or image contents. The only build argument is the
-  frontend's public `NEXT_PUBLIC_API_URL`, taken from the frontend repository's Actions
-  **variable** `NEXT_PUBLIC_API_URL` (publishing fails if it is not set). A frontend image is
-  therefore tied to one public address; a different address needs a different build.
-
-### Creating a release
-
-Each repository is released separately, with the same version number when they ship together:
-
-```bash
-git checkout main && git pull
-git tag -a v1.0.0 -m "Nucleus 1.0.0"
-git push origin v1.0.0          # in nucleus_be and in nucleus_fen
-```
-
-Wait for both `ci` runs to finish (Actions tab). The versions deployed together are recorded in
-the server's `deploy/.env` (`API_VERSION`, `WEB_VERSION`). If only one side changes, release
-only that repository and keep the other version as it is. API changes that the current
-frontend cannot use must be released backend-first (or together).
-
-### One-time GitHub setup (repository/organization admin)
-
-1. **Actions permissions** (both repositories, Settings > Actions > General): allow GitHub
-   Actions, and keep "Workflow permissions" at read-only; the publish job asks for
-   `packages: write` itself.
-2. **Frontend variable**: Settings > Secrets and variables > Actions > **Variables** >
-   `NEXT_PUBLIC_API_URL` = the production URL (e.g. `https://hr.example.com`).
-3. **Package visibility**: after the first publish, check both packages under the
-   organization's Packages tab are **private**, and that each is linked to its repository
-   (the images carry `org.opencontainers.image.source`). Publishing never makes them public.
-4. Optional: protect `main` (require the `ci` checks before merging) and restrict who can push
-   `v*` tags (tag protection / rulesets).
-
-### Pulling images on the server
-
-Create a GitHub **fine-grained or classic personal access token with only `read:packages`**
-for a dedicated machine user (or a member's account), and log in once on the server:
-
-```bash
-docker login ghcr.io -u <github-user>    # paste the token when prompted; never put it in files under git
-```
-
-Docker stores the credential in `~/.docker/config.json` of the deploying user (protect that
-account). Then set in `deploy/.env`:
-
-```env
-API_IMAGE=ghcr.io/bespoketechnology-co/nucleus-api
-API_VERSION=v1.0.0
-WEB_IMAGE=ghcr.io/bespoketechnology-co/nucleus-web
-WEB_VERSION=v1.0.0
-```
-
-Without these, Compose keeps building `nucleus-api:<NUCLEUS_VERSION>` and
-`nucleus-web:<NUCLEUS_VERSION>` locally, exactly as before.
-
-### Manual deployment (until automation is approved)
-
-```bash
-cd /opt/nucleus/nucleus_upt_be && git pull                 # compose file, Caddyfile, docs
-# back up first: bash deploy/backup.sh  (see deploy/BACKUP_AND_RESTORE.md)
-# edit deploy/.env: API_VERSION / WEB_VERSION
-docker compose -f deploy/compose.prod.yml pull api web migrate scheduler
-docker compose -f deploy/compose.prod.yml up -d --no-build --wait
-docker compose -f deploy/compose.prod.yml ps
-```
-
-`up` runs the `migrate` service first (Alembic `upgrade head`), and only starts the new `api`
-and `scheduler` after it succeeds; `web` and `caddy` follow their health checks. Check
-`/login`, sign-in and the logs afterwards.
-
-**Roll back** by setting the previous `API_VERSION` / `WEB_VERSION` in `deploy/.env` and running
-the same `pull` and `up -d --no-build --wait`. Migrations are not reversed automatically: if
-the release you are leaving added migrations, the older image runs against the newer schema
-(Nucleus migrations are additive, but check the release notes), or restore the pre-release
-database backup. Never run `alembic downgrade` on production without a reviewed plan.
-
-Still manual by design: creating AWS resources, server access, `docker login`, editing
-`deploy/.env`, running the commands above and verifying the result.
+The single-environment Compose stack can still run locally built images or
+pull explicitly configured registry images. Set API_IMAGE and WEB_IMAGE with
+their corresponding API_VERSION and WEB_VERSION, and ensure the frontend image
+was built for the site's API origin.
 
 ## Database schema
 

@@ -1,0 +1,122 @@
+name: Deploy Nucleus to EC2
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: AWS environment
+        type: choice
+        options: [dev, prod]
+        required: true
+      api_digest:
+        description: API image digest from the ECR publishing workflow
+        type: string
+        required: true
+      web_digest:
+        description: Web image digest built for the selected environment
+        type: string
+        required: true
+      recovery_point:
+        description: Verified backup timestamp (required for Prod)
+        type: string
+        required: false
+
+concurrency:
+  group: nucleus-ec2-deployment
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    environment: ${{ inputs.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TARGET: ${{ inputs.target }}
+      API_DIGEST: ${{ inputs.api_digest }}
+      WEB_DIGEST: ${{ inputs.web_digest }}
+      RECOVERY_POINT: ${{ inputs.recovery_point }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      INSTANCE_ID: ${{ vars.AWS_EC2_INSTANCE_ID }}
+      TRIVY_PLATFORM: ${{ vars.AWS_IMAGE_PLATFORM || 'linux/arm64' }}
+    steps:
+      - name: Validate release inputs
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" == dev || "$TARGET" == prod ]]
+          [[ "$API_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$WEB_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]+$ ]]
+          if [[ "$TARGET" == prod && ! "$RECOVERY_POINT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
+            echo "::error::Prod requires a verified backup timestamp."
+            exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Sign in to ECR
+        id: registry
+        run: |
+          set -euo pipefail
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          echo "name=$registry" >> "$GITHUB_OUTPUT"
+
+      - name: Scan selected backend image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          image-ref: ${{ steps.registry.outputs.name }}/nucleus-api@${{ env.API_DIGEST }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+
+      - name: Scan selected frontend image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          image-ref: ${{ steps.registry.outputs.name }}/nucleus-web@${{ env.WEB_DIGEST }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+
+      - name: Deploy through Systems Manager and wait for verification
+        run: |
+          set -euo pipefail
+          params=$(jq -cn --arg api "$API_DIGEST" --arg web "$WEB_DIGEST" \
+            '{ApiDigest:[$api],WebDigest:[$web]}')
+          document=NucleusDeployDev
+          if [[ "$TARGET" == prod ]]; then
+            document=NucleusDeployProd
+            params=$(jq -c --arg point "$RECOVERY_POINT" '. + {RecoveryPoint:[$point]}' <<< "$params")
+          fi
+          id=$(aws ssm send-command --document-name "$document" --instance-ids "$INSTANCE_ID" \
+            --parameters "$params" --query 'Command.CommandId' --output text)
+          echo "SSM command: $id" >> "$GITHUB_STEP_SUMMARY"
+          for ((attempt=0; attempt<110; attempt++)); do
+            if ! result=$(aws ssm get-command-invocation --command-id "$id" \
+              --instance-id "$INSTANCE_ID" --output json 2>&1); then
+              if [[ "$result" == *InvocationDoesNotExist* ]]; then
+                sleep 10
+                continue
+              fi
+              printf '%s\n' "$result" >&2
+              exit 1
+            fi
+            status=$(jq -r '.Status' <<< "$result")
+            case "$status" in
+              Success) exit 0 ;;
+              Pending|InProgress|Delayed|Cancelling) sleep 10 ;;
+              *) printf 'SSM command %s ended with %s\n' "$id" "$status" >&2; exit 1 ;;
+            esac
+          done
+          echo "::error::Timed out waiting for SSM command $id. Check AWS before retrying."
+          exit 1

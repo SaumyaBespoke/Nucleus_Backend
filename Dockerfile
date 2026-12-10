@@ -58,6 +58,7 @@ COPY schemas ./schemas
 COPY services ./services
 COPY utils ./utils
 COPY workers ./workers
+COPY scripts/create_first_admin.py ./scripts/create_first_admin.py
 
 USER nucleus:nucleus
 EXPOSE 8000

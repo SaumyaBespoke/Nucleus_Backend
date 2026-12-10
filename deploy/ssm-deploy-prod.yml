@@ -1,0 +1,22 @@
+schemaVersion: '2.2'
+description: Deploy a scanned Nucleus release to Prod after approval.
+parameters:
+  ApiDigest:
+    type: String
+    allowedPattern: '^sha256:[0-9a-f]{64}$'
+    interpolationType: ENV_VAR
+  WebDigest:
+    type: String
+    allowedPattern: '^sha256:[0-9a-f]{64}$'
+    interpolationType: ENV_VAR
+  RecoveryPoint:
+    type: String
+    allowedPattern: '^[0-9]{8}T[0-9]{6}Z$'
+    interpolationType: ENV_VAR
+mainSteps:
+  - action: aws:runShellScript
+    name: deployProd
+    inputs:
+      timeoutSeconds: '900'
+      runCommand:
+        - 'exec bash /opt/nucleus/nucleus_be/deploy/release-aws.sh prod "$SSM_ApiDigest" "$SSM_WebDigest" "$SSM_RecoveryPoint"'

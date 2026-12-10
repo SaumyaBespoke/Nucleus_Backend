@@ -23,7 +23,8 @@ junit*.xml
 
 # Tests and developer tooling (not needed at run time)
 tests
-scripts
+scripts/*
+!scripts/create_first_admin.py
 create_database.py
 compose.dev.yml
 compose*.yml

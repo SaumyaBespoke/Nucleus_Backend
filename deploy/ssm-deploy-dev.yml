@@ -1,0 +1,18 @@
+schemaVersion: '2.2'
+description: Deploy a scanned Nucleus release to Dev.
+parameters:
+  ApiDigest:
+    type: String
+    allowedPattern: '^sha256:[0-9a-f]{64}$'
+    interpolationType: ENV_VAR
+  WebDigest:
+    type: String
+    allowedPattern: '^sha256:[0-9a-f]{64}$'
+    interpolationType: ENV_VAR
+mainSteps:
+  - action: aws:runShellScript
+    name: deployDev
+    inputs:
+      timeoutSeconds: '900'
+      runCommand:
+        - 'exec bash /opt/nucleus/nucleus_be/deploy/release-aws.sh dev "$SSM_ApiDigest" "$SSM_WebDigest"'

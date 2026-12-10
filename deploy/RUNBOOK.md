@@ -50,16 +50,16 @@ Fill them in (generation commands are in the files): `PUBLIC_URL`, `SITE_ADDRESS
 in `deploy/secrets/`, see its README). Keep a copy of all secrets in the team's secret store.
 The frontend checkout is not needed when using published images.
 
-**Images from GHCR** (read-only token; see DEPLOYMENT.md, "Pulling images on the server"):
+**Published images.** Sign in to the registry using its approved read-only credentials.
+For the shared EC2 layout and Amazon ECR, follow [AWS.md](AWS.md).
 
 ```bash
-docker login ghcr.io -u <github-user>           # token with read:packages only
+docker login <registry>
 ```
 
-In `deploy/.env`: `API_IMAGE=ghcr.io/bespoketechnology-co/nucleus-api`, `API_VERSION=vX.Y.Z`,
-`WEB_IMAGE=ghcr.io/bespoketechnology-co/nucleus-web`, `WEB_VERSION=vX.Y.Z`. The web image must
-have been built with this deployment's `NEXT_PUBLIC_API_URL` (the frontend repository
-variable); otherwise sign-in calls the wrong address.
+In `deploy/.env`, set `API_IMAGE` and `WEB_IMAGE` to the registry repositories, and
+`API_VERSION` and `WEB_VERSION` to the release tags. The web image must have been
+built with this deployment's `NEXT_PUBLIC_API_URL`.
 
 **Start:**
 

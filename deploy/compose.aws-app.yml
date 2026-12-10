@@ -1,0 +1,72 @@
+name: nucleus-${TARGET:?set TARGET}
+
+x-api: &api
+  image: ${API_REF:?set API_REF}
+  env_file: ${NUCLEUS_CONFIG_DIR:?set NUCLEUS_CONFIG_DIR}/${TARGET}/api.env
+  environment:
+    APP_ENV: production
+    CORS_ALLOW_ORIGINS: ${PUBLIC_URL:?set PUBLIC_URL}
+    FILE_STORAGE_ROOT: /var/lib/nucleus/files
+    FORWARDED_ALLOW_IPS: ${CADDY_IP:?set CADDY_IP}
+    WEB_CONCURRENCY: "1"
+
+services:
+  migrate:
+    <<: *api
+    networks: [data]
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true
+
+  api:
+    <<: *api
+    restart: unless-stopped
+    stop_grace_period: 90s
+    networks:
+      data: {}
+      edge:
+        aliases: ["${TARGET}-api"]
+    volumes:
+      - files:/var/lib/nucleus/files
+      - ${NUCLEUS_CONFIG_DIR}/${TARGET}/credentials:/run/nucleus-secrets:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  scheduler:
+    <<: *api
+    restart: unless-stopped
+    stop_grace_period: 60s
+    networks: [data]
+    command: ["python", "-m", "workers.scheduler"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    image: ${WEB_REF:?set WEB_REF}
+    env_file: ${NUCLEUS_CONFIG_DIR}/${TARGET}/web.env
+    environment:
+      NEXTAUTH_URL: ${PUBLIC_URL}
+      API_INTERNAL_URL: http://api:8000
+    restart: unless-stopped
+    stop_grace_period: 30s
+    networks:
+      edge:
+        aliases: ["${TARGET}-web"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  data:
+    external: true
+    name: nucleus-${TARGET}-data
+  edge:
+    external: true
+    name: nucleus-${TARGET}-edge
+
+volumes:
+  files:

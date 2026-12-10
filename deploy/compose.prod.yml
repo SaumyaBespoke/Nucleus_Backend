@@ -10,7 +10,7 @@
 #   docker compose -f deploy/compose.prod.yml build
 #   docker compose -f deploy/compose.prod.yml up -d
 #
-# Published images (GHCR) instead of local builds: set API_IMAGE/API_VERSION and
+# Published images instead of local builds: set API_IMAGE/API_VERSION and
 # WEB_IMAGE/WEB_VERSION in deploy/.env, then `pull` and `up -d --no-build`.
 #
 # Never use `down -v`: it deletes the database and uploaded files.
@@ -149,6 +149,7 @@ services:
       - "${CADDY_BIND:-0.0.0.0}:${CADDY_HTTPS_PORT:-443}:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./routes.caddy:/etc/caddy/routes.caddy:ro
       - caddy_data:/data        # certificates and ACME account
       - caddy_config:/config
     networks:

@@ -1,0 +1,33 @@
+{
+	email {$ACME_EMAIL}
+	grace_period 75s
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 2m
+			idle 2m
+		}
+	}
+}
+
+import /etc/caddy/routes.caddy
+
+{$DEV_HOSTNAME} {
+	@testers remote_ip {$DEV_ALLOWED_CIDRS}
+	handle @testers {
+		import nucleus_routes dev-api:8000 dev-web:3000
+	}
+	handle {
+		respond 403
+	}
+}
+
+{$PROD_HOSTNAME} {
+	@audience remote_ip {$PROD_ALLOWED_CIDRS}
+	handle @audience {
+		import nucleus_routes prod-api:8000 prod-web:3000
+	}
+	handle {
+		respond 403
+	}
+}
