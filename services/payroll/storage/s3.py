@@ -29,9 +29,12 @@ class S3PayslipDocumentStore:
 
         try:
             client = boto3.client("s3", region_name=os.getenv("PAYSLIP_S3_REGION") or None)
-            return getattr(client, operation)(Bucket=bucket, Key=stored.s3_object_key)
+            params = {"Bucket": bucket, "Key": stored.s3_object_key}
+            if stored.s3_version_id:
+                params["VersionId"] = stored.s3_version_id
+            return getattr(client, operation)(**params)
         except ClientError as exc:
-            if exc.response["Error"]["Code"] in {"NoSuchKey", "NotFound", "404"}:
+            if exc.response["Error"]["Code"] in {"NoSuchKey", "NoSuchVersion", "NotFound", "404"}:
                 return None
             raise PayslipDocumentStorageError("Payslip PDF storage is temporarily unavailable") from exc
         except BotoCoreError as exc:
@@ -64,6 +67,7 @@ class S3PayslipDocumentStore:
                 Params={
                     "Bucket": bucket,
                     "Key": stored.s3_object_key,
+                    **({"VersionId": stored.s3_version_id} if stored.s3_version_id else {}),
                     "ResponseContentType": "application/pdf",
                     "ResponseContentDisposition": f'inline; filename="{filename}"',
                 },

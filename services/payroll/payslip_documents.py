@@ -26,7 +26,9 @@ def stored_ref_from_payslip(payslip) -> StoredPayslipDocument | None:
     if provider == PROVIDER_GOOGLE_DRIVE and drive_id and key is None:
         return StoredPayslipDocument(provider=provider, drive_file_id=drive_id)
     if provider == PROVIDER_S3 and key and key.strip() and not drive_id:
-        return StoredPayslipDocument(provider=provider, s3_object_key=key)
+        return StoredPayslipDocument(
+            provider=provider, s3_object_key=key, s3_version_id=getattr(payslip, "payslip_s3_version_id", None)
+        )
     return None
 
 
