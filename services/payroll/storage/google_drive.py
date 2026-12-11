@@ -1,6 +1,8 @@
 """Read payslip PDFs by file ID from private Google Drive storage."""
 
 import io
+import re
+from hashlib import sha256
 
 from services.payroll.storage.config import drive_credentials_path, drive_folder_id
 from services.payroll.storage.types import (
@@ -35,7 +37,10 @@ class GoogleDrivePayslipDocumentStore:
         if not stored.drive_file_id:
             raise PayslipDocumentStorageError("Payslip PDF is unavailable")
         try:
-            content = self._gateway.download_pdf(stored.drive_file_id)
+            if stored.drive_sha256:
+                content = self._gateway.download_registered_pdf(stored.drive_file_id, stored.drive_sha256)
+            else:
+                content = self._gateway.download_pdf(stored.drive_file_id)
         except PayslipDocumentStorageError:
             raise
         except Exception as exc:
@@ -85,22 +90,78 @@ class GoogleDrivePayslipGateway:
             return False
         return (metadata.get("mimeType") or "") == _PDF_MIME
 
-    def download_pdf(self, file_id: str) -> bytes:
+    def _file_metadata(self, file_id: str) -> dict:
+        return self._client.files().get(
+            fileId=file_id, supportsAllDrives=True,
+            fields="parents,sha256Checksum,size,mimeType,trashed,properties,capabilities(canDownload)",
+        ).execute()
+
+    def verify_payroll_document(self, file_id: str, expected: dict[str, str]) -> str | None:
+        try:
+            file = self._file_metadata(file_id)
+            checksum = file.get("sha256Checksum") or ""
+            if (
+                not self._is_downloadable_in_payroll_folder(file)
+                or file.get("mimeType") != _PDF_MIME
+                or not 0 < int(file.get("size") or 0) <= 20 * 1024 * 1024
+                or not re.fullmatch(r"[a-fA-F0-9]{64}", checksum)
+                or any((file.get("properties") or {}).get(key) != value for key, value in expected.items())
+            ):
+                return None
+            return checksum.lower()
+        except PayslipDocumentStorageError:
+            raise
+        except Exception as exc:
+            if getattr(getattr(exc, "resp", None), "status", None) == 404:
+                return None
+            raise PayslipDocumentStorageError("Payslip PDF storage is temporarily unavailable") from exc
+
+    @staticmethod
+    def _is_downloadable_in_payroll_folder(file: dict) -> bool:
+        return (
+            file.get("trashed") is not True
+            and file.get("capabilities", {}).get("canDownload") is True
+            and drive_folder_id() in (file.get("parents") or [])
+        )
+
+    def download_registered_pdf(self, file_id: str, expected_checksum: str) -> bytes:
+        try:
+            if not self._is_downloadable_in_payroll_folder(self._file_metadata(file_id)):
+                raise PayslipDocumentStorageError("Payslip PDF is unavailable")
+            request = self._client.files().get_media(fileId=file_id, supportsAllDrives=True)
+            content = self._download(request)
+            if sha256(content).hexdigest() != expected_checksum:
+                raise PayslipDocumentStorageError("Payslip PDF is unavailable")
+            return content
+        except PayslipDocumentStorageError:
+            raise
+        except Exception as exc:
+            if getattr(getattr(exc, "resp", None), "status", None) == 404:
+                raise PayslipDocumentStorageError("Payslip PDF is unavailable") from exc
+            raise PayslipDocumentStorageError("Payslip PDF storage is temporarily unavailable") from exc
+
+    @staticmethod
+    def _download(request) -> bytes:
         from googleapiclient.http import MediaIoBaseDownload
 
+        buffer = io.BytesIO()
+        downloader = MediaIoBaseDownload(buffer, request)
+        finished = False
+        while not finished:
+            _, finished = downloader.next_chunk()
+            if buffer.tell() > 20 * 1024 * 1024:
+                raise PayslipDocumentStorageError("Payslip PDF is unavailable")
+        return buffer.getvalue()
+
+    def download_pdf(self, file_id: str) -> bytes:
         if not self.file_exists(file_id):
             raise PayslipDocumentStorageError("Payslip PDF is unavailable")
         try:
             request = self._client.files().get_media(fileId=file_id, supportsAllDrives=True)
-            buffer = io.BytesIO()
-            downloader = MediaIoBaseDownload(buffer, request)
-            finished = False
-            while not finished:
-                _, finished = downloader.next_chunk()
+            return self._download(request)
         except PayslipDocumentStorageError:
             raise
         except Exception as exc:
             raise PayslipDocumentStorageError(
                 "Payslip PDF storage is temporarily unavailable"
             ) from exc
-        return buffer.getvalue()

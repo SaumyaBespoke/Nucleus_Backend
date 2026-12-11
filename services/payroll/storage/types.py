@@ -26,6 +26,7 @@ class StoredPayslipDocument:
     drive_file_id: Optional[str] = None
     s3_object_key: Optional[str] = None
     s3_version_id: Optional[str] = None
+    drive_sha256: Optional[str] = None
 
 
 @dataclass(frozen=True)

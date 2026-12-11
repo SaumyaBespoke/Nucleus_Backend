@@ -1,6 +1,7 @@
 """Exercise payroll registration on a migrated, disposable PostgreSQL test database."""
 
 import os
+from hashlib import sha256
 from uuid import uuid4
 
 from sqlalchemy.engine import make_url
@@ -13,7 +14,7 @@ if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "nucleus
     raise SystemExit("Set DATABASE_URL to a disposable local nucleus_payroll_ingest_test database.")
 
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -26,7 +27,9 @@ from models.payroll.payslips import nc_payslip
 from models.user import nc_user
 from services.payroll.own_payslips import resolve_own_published_payslip
 from services.payroll.payslip_documents import stored_ref_from_payslip
+from services.payroll.storage.google_drive import GoogleDrivePayslipDocumentStore, GoogleDrivePayslipGateway
 from services.payroll.storage.s3 import S3PayslipDocumentStore
+from services.payroll.storage.types import PayslipDocumentStorageError
 
 ROUTE = "/api/1.0/integrations/payroll/payslip-metadata"
 TOKEN = "test-payroll-integration-token-at-least-32-characters"
@@ -106,7 +109,69 @@ def main() -> None:
             else:
                 raise AssertionError("A different employee could resolve the payslip")
 
-    print("Passed: authentication, validation, concurrent retries, conflicts, ownership, and S3 version pinning")
+        drive_id = uuid4().hex
+        drive_external_id = uuid4().hex
+        drive_payload = {
+            "employee_code": employee_code,
+            "pay_period": "2026-11",
+            "external_payslip_id": drive_external_id,
+            "storage_provider": "google_drive",
+            "drive_file_id": drive_id,
+        }
+        pdf = b"%PDF-1.7 synthetic content"
+        checksum = sha256(pdf).hexdigest()
+        drive = Mock()
+        drive_metadata = drive.files.return_value.get.return_value
+        file_details = {
+            "parents": ["test-payroll-folder"],
+            "mimeType": "application/pdf",
+            "capabilities": {"canDownload": True},
+            "sha256Checksum": checksum,
+            "size": str(len(pdf)),
+            "properties": {
+                "employee-code": str(employee_code),
+                "pay-period": "2026-11",
+                "external-payslip-id": drive_external_id,
+            },
+        }
+        gateway = GoogleDrivePayslipGateway(drive)
+        with patch.dict(os.environ, {"PAYSLIP_GOOGLE_DRIVE_FOLDER_ID": "test-payroll-folder"}), patch(
+            "endpoints.payroll.payslip_metadata.drive_gateway_from_environment", return_value=gateway,
+        ):
+            drive_metadata.execute.return_value = {**file_details, "parents": ["other-folder"]}
+            assert client.post(ROUTE, headers=AUTH, json=drive_payload).status_code == 422
+            drive_metadata.execute.return_value = {**file_details, "properties": {}}
+            assert client.post(ROUTE, headers=AUTH, json=drive_payload).status_code == 422
+            drive_metadata.execute.return_value = file_details
+            registered = client.post(ROUTE, headers=AUTH, json=drive_payload)
+            assert registered.status_code == 201, registered.text
+            retry = client.post(ROUTE, headers=AUTH, json=drive_payload)
+            assert retry.status_code == 200 and retry.json()["payslip_code"] == registered.json()["payslip_code"]
+            assert client.post(ROUTE, headers=AUTH, json={
+                **drive_payload, "employee_code": other_code, "external_payslip_id": uuid4().hex,
+            }).status_code == 409
+            with SessionLocal() as session:
+                row = resolve_own_published_payslip(session, owner, pay_period="2026-11")
+                ref = stored_ref_from_payslip(row)
+                assert ref is not None and ref.drive_file_id == drive_id and ref.drive_sha256 == checksum
+                storage = GoogleDrivePayslipDocumentStore(gateway)
+                with patch.object(gateway, "_download", return_value=pdf):
+                    assert storage.resolve(ref, filename="synthetic.pdf").content == pdf
+                with patch.object(gateway, "_download", return_value=b"%PDF-1.7 replaced"):
+                    try:
+                        storage.resolve(ref, filename="synthetic.pdf")
+                    except PayslipDocumentStorageError:
+                        pass
+                    else:
+                        raise AssertionError("A replaced Drive file could be downloaded")
+                try:
+                    resolve_own_published_payslip(session, other, payslip_code=row.payslip_code)
+                except HTTPException as exc:
+                    assert exc.status_code == 404
+                else:
+                    raise AssertionError("A different employee could resolve the Drive payslip")
+
+    print("Passed: S3 and Drive registration, authentication, validation, retries, ownership, and file integrity")
 
 
 if __name__ == "__main__":

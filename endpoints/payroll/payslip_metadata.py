@@ -3,13 +3,14 @@
 import os
 from datetime import datetime, timezone
 from secrets import compare_digest
+from typing import Literal
 from uuid import UUID
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -18,7 +19,8 @@ from database import get_db
 from models.employeeDetails import nc_EmployeeDetails
 from models.payroll.payslips import nc_payslip
 from models.user import nc_user
-from services.payroll.storage.types import PROVIDER_S3
+from services.payroll.storage.google_drive import drive_gateway_from_environment
+from services.payroll.storage.types import PROVIDER_GOOGLE_DRIVE, PROVIDER_S3, PayslipDocumentStorageError
 
 router = APIRouter()
 payroll_bearer = HTTPBearer(auto_error=False)
@@ -29,7 +31,26 @@ class PayslipMetadata(BaseModel):
     employee_code: int = Field(gt=0, le=2147483647)
     pay_period: str = Field(pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$")
     external_payslip_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
-    s3_version_id: str = Field(min_length=1, max_length=1024, pattern=r"^[!-~]+$")
+    storage_provider: Literal["s3", "google_drive"] = "s3"
+    s3_version_id: str | None = Field(default=None, min_length=1, max_length=1024, pattern=r"^[!-~]+$")
+    drive_file_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+
+    @model_validator(mode="after")
+    def validate_storage_reference(self):
+        if self.storage_provider == PROVIDER_S3:
+            if self.s3_version_id in (None, "null") or self.drive_file_id:
+                raise ValueError("S3 requires only a non-null S3 version ID")
+        elif self.s3_version_id or not self.drive_file_id:
+            raise ValueError("Google Drive requires only a Drive file ID")
+        return self
+
+    @property
+    def ownership_metadata(self) -> dict[str, str]:
+        return {
+            "employee-code": str(self.employee_code),
+            "pay-period": self.pay_period,
+            "external-payslip-id": self.external_payslip_id,
+        }
 
     @property
     def object_key(self) -> str:
@@ -56,8 +77,6 @@ def verify_s3_document(payload: PayslipMetadata) -> None:
     bucket = os.getenv("PAYSLIP_S3_BUCKET", "").strip()
     if not bucket:
         raise HTTPException(503, "Payslip storage is unavailable")
-    if payload.s3_version_id == "null":
-        raise HTTPException(422, "A versioned S3 object is required")
     try:
         client = boto3.client("s3", region_name=os.getenv("PAYSLIP_S3_REGION") or None)
         document = client.head_object(
@@ -75,20 +94,31 @@ def verify_s3_document(payload: PayslipMetadata) -> None:
         document.get("VersionId") != payload.s3_version_id
         or document.get("ContentType") != "application/pdf"
         or not 0 < document.get("ContentLength", 0) <= 20 * 1024 * 1024
-        or metadata.get("employee-code") != str(payload.employee_code)
-        or metadata.get("pay-period") != payload.pay_period
-        or metadata.get("external-payslip-id") != payload.external_payslip_id
+        or any(metadata.get(key) != value for key, value in payload.ownership_metadata.items())
     ):
         raise HTTPException(422, "S3 document metadata does not match the payslip")
+
+
+def verify_drive_document(payload: PayslipMetadata) -> str:
+    try:
+        checksum = drive_gateway_from_environment().verify_payroll_document(
+            payload.drive_file_id, payload.ownership_metadata
+        )
+    except PayslipDocumentStorageError as exc:
+        raise HTTPException(503, "Payslip storage is unavailable") from exc
+    if checksum is None:
+        raise HTTPException(422, "Drive document metadata does not match the payslip")
+    return checksum
 
 
 def existing_result(row: nc_payslip, payload: PayslipMetadata, owner: UUID) -> RegisteredPayslip:
     if (
         row.job_code != owner
         or row.pay_period != payload.pay_period
-        or row.payslip_storage_provider != PROVIDER_S3
-        or row.payslip_s3_object_key != payload.object_key
+        or row.payslip_storage_provider != payload.storage_provider
+        or row.payslip_s3_object_key != (payload.object_key if payload.storage_provider == PROVIDER_S3 else None)
         or row.payslip_s3_version_id != payload.s3_version_id
+        or row.payslip_drive_file_id != payload.drive_file_id
     ):
         raise HTTPException(409, "External payslip ID is already registered with different metadata")
     return RegisteredPayslip(payslip_code=row.payslip_code, pay_period=row.pay_period, created=False)
@@ -131,12 +161,22 @@ def register_payslip_metadata(
     ) is not None:
         raise HTTPException(409, "A payslip already exists for this employee and period")
 
-    verify_s3_document(payload)
+    drive_checksum = None
+    if payload.storage_provider == PROVIDER_GOOGLE_DRIVE:
+        if db.scalar(select(nc_payslip.payslip_code).where(
+            nc_payslip.payslip_drive_file_id == payload.drive_file_id
+        ).limit(1)) is not None:
+            raise HTTPException(409, "Drive document is already registered")
+        drive_checksum = verify_drive_document(payload)
+    else:
+        verify_s3_document(payload)
     row = nc_payslip(
         job_code=owner,
         payslip_name=f"payslip-{payload.pay_period}.pdf",
-        payslip_storage_provider=PROVIDER_S3,
-        payslip_s3_object_key=payload.object_key,
+        payslip_storage_provider=payload.storage_provider,
+        payslip_s3_object_key=payload.object_key if payload.storage_provider == PROVIDER_S3 else None,
+        payslip_drive_file_id=payload.drive_file_id,
+        payslip_drive_sha256=drive_checksum,
         payslip_s3_version_id=payload.s3_version_id,
         external_payslip_id=payload.external_payslip_id,
         pay_period=payload.pay_period,
@@ -152,9 +192,14 @@ def register_payslip_metadata(
     except IntegrityError:
         db.rollback()
         winner = db.scalar(by_external_id)
-        if winner is None:
-            raise
-        return existing_result(winner, payload, owner)
+        if winner is not None:
+            return existing_result(winner, payload, owner)
+        if payload.drive_file_id and db.scalar(select(nc_payslip.payslip_code).where(
+            nc_payslip.payslip_drive_sha256.is_not(None),
+            nc_payslip.payslip_drive_file_id == payload.drive_file_id,
+        ).limit(1)) is not None:
+            raise HTTPException(409, "Drive document is already registered")
+        raise
 
     response.status_code = 201
     return result
