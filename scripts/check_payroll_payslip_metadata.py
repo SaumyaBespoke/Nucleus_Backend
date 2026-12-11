@@ -121,9 +121,8 @@ def main() -> None:
         pdf = b"%PDF-1.7 synthetic content"
         checksum = sha256(pdf).hexdigest()
         drive = Mock()
-        drive_metadata = drive.files.return_value.get.return_value
         file_details = {
-            "parents": ["test-payroll-folder"],
+            "parents": ["month-folder"],
             "mimeType": "application/pdf",
             "capabilities": {"canDownload": True},
             "sha256Checksum": checksum,
@@ -134,15 +133,38 @@ def main() -> None:
                 "external-payslip-id": drive_external_id,
             },
         }
+        drive_folders = {
+            "month-folder": {
+                "name": "2026-11", "parents": ["employee-folder"],
+                "mimeType": "application/vnd.google-apps.folder",
+            },
+            "employee-folder": {
+                "name": str(employee_code), "parents": ["test-payroll-folder"],
+                "mimeType": "application/vnd.google-apps.folder",
+            },
+        }
+        metadata_by_id = {drive_id: file_details, **drive_folders}
+        drive.files.return_value.get.side_effect = lambda *, fileId, **_: Mock(
+            execute=Mock(return_value=metadata_by_id[fileId])
+        )
         gateway = GoogleDrivePayslipGateway(drive)
         with patch.dict(os.environ, {"PAYSLIP_GOOGLE_DRIVE_FOLDER_ID": "test-payroll-folder"}), patch(
             "endpoints.payroll.payslip_metadata.drive_gateway_from_environment", return_value=gateway,
         ):
-            drive_metadata.execute.return_value = {**file_details, "parents": ["other-folder"]}
+            for folder_id, invalid in (
+                ("month-folder", {"name": "2026-10"}),
+                ("employee-folder", {"name": str(other_code)}),
+                ("employee-folder", {"parents": ["other-root"]}),
+            ):
+                original = metadata_by_id[folder_id]
+                metadata_by_id[folder_id] = {**original, **invalid}
+                assert client.post(ROUTE, headers=AUTH, json=drive_payload).status_code == 422
+                metadata_by_id[folder_id] = original
+            metadata_by_id[drive_id] = {**file_details, "parents": ["test-payroll-folder"]}
             assert client.post(ROUTE, headers=AUTH, json=drive_payload).status_code == 422
-            drive_metadata.execute.return_value = {**file_details, "properties": {}}
+            metadata_by_id[drive_id] = {**file_details, "properties": {}}
             assert client.post(ROUTE, headers=AUTH, json=drive_payload).status_code == 422
-            drive_metadata.execute.return_value = file_details
+            metadata_by_id[drive_id] = file_details
             registered = client.post(ROUTE, headers=AUTH, json=drive_payload)
             assert registered.status_code == 201, registered.text
             retry = client.post(ROUTE, headers=AUTH, json=drive_payload)

@@ -14,6 +14,7 @@ from services.payroll.storage.types import (
 )
 
 _PDF_MIME = "application/pdf"
+_FOLDER_MIME = "application/vnd.google-apps.folder"
 _READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 
 
@@ -101,7 +102,8 @@ class GoogleDrivePayslipGateway:
             file = self._file_metadata(file_id)
             checksum = file.get("sha256Checksum") or ""
             if (
-                not self._is_downloadable_in_payroll_folder(file)
+                not self._is_downloadable(file)
+                or not self._matches_payroll_path(file, expected)
                 or file.get("mimeType") != _PDF_MIME
                 or not 0 < int(file.get("size") or 0) <= 20 * 1024 * 1024
                 or not re.fullmatch(r"[a-fA-F0-9]{64}", checksum)
@@ -117,16 +119,46 @@ class GoogleDrivePayslipGateway:
             raise PayslipDocumentStorageError("Payslip PDF storage is temporarily unavailable") from exc
 
     @staticmethod
-    def _is_downloadable_in_payroll_folder(file: dict) -> bool:
+    def _is_downloadable(file: dict) -> bool:
+        return file.get("trashed") is not True and file.get("capabilities", {}).get("canDownload") is True
+
+    def _read_folder(self, folder_id: str) -> dict:
+        return self._client.files().get(
+            fileId=folder_id, supportsAllDrives=True, fields="name,parents,mimeType,trashed"
+        ).execute()
+
+    @staticmethod
+    def _folder_matches(folder: dict, name: str | None) -> bool:
         return (
-            file.get("trashed") is not True
-            and file.get("capabilities", {}).get("canDownload") is True
-            and drive_folder_id() in (file.get("parents") or [])
+            bool(name)
+            and folder.get("name") == name
+            and folder.get("mimeType") == _FOLDER_MIME
+            and folder.get("trashed") is not True
+        )
+
+    def _matches_payroll_path(self, file: dict, expected: dict[str, str]) -> bool:
+        parents = file.get("parents") or []
+        root = drive_folder_id()
+        if len(parents) != 1 or parents[0] == root:
+            return False
+        month = self._read_folder(parents[0])
+        month_parents = month.get("parents") or []
+        if not self._folder_matches(month, expected.get("pay-period")) or len(month_parents) != 1:
+            return False
+        employee = self._read_folder(month_parents[0])
+        return (
+            self._folder_matches(employee, expected.get("employee-code"))
+            and employee.get("parents") == [root]
         )
 
     def download_registered_pdf(self, file_id: str, expected_checksum: str) -> bytes:
         try:
-            if not self._is_downloadable_in_payroll_folder(self._file_metadata(file_id)):
+            file = self._file_metadata(file_id)
+            # Existing registrations may predate the employee/month folder layout.
+            inside_root = file.get("parents") == [drive_folder_id()]
+            if not self._is_downloadable(file) or not (
+                inside_root or self._matches_payroll_path(file, file.get("properties") or {})
+            ):
                 raise PayslipDocumentStorageError("Payslip PDF is unavailable")
             request = self._client.files().get_media(fileId=file_id, supportsAllDrives=True)
             content = self._download(request)
