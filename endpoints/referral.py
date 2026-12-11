@@ -13,7 +13,6 @@ from schemas.referral import jobDetails, job_id
 from services.uploads import DOCUMENT_MAX_BYTES, RESUMES_FOLDER, discard_file, read_upload, save_recruitment_pdf
 import security
 from error_handling import internal_error
-from pypdf import PdfReader
 
 
 
