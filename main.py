@@ -33,7 +33,7 @@ from endpoints import (
 )
 from endpoints import health
 from endpoints.ai import assistant as nucleus_assistant
-from endpoints.payroll import employee_payslips
+from endpoints.payroll import employee_payslips, payslip_metadata
 import app_settings
 from error_handling import register_exception_handlers
 
@@ -95,6 +95,7 @@ app.include_router(job_posting.router, prefix="/api/1.0", tags=["jobPosting"])
 app.include_router(user.router, prefix="/api/1.0", tags=["users"])
 app.include_router(bankDetails.router, prefix="/api/1.0", tags=["bankDetails"])
 app.include_router(employee_payslips.router, prefix="/api/1.0", tags=["payslip"])
+app.include_router(payslip_metadata.router, prefix="/api/1.0", tags=["payroll integration"])
 app.include_router(nucleus_assistant.router, prefix="/api/1.0", tags=["nucleusAi"])
 app.include_router(client.router, prefix="/api/1.0", tags=["clients"])
 app.include_router(project.router, prefix="/api/1.0", tags=["projects"])

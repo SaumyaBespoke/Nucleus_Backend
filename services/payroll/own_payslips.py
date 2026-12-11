@@ -32,8 +32,10 @@ def _own_published_query(db: Session, member_id, pay_period: str | None = None):
         nc_payslip.payslip_name,
         nc_payslip.payslip_storage_provider,
         nc_payslip.payslip_drive_file_id,
+        nc_payslip.payslip_drive_sha256,
         nc_payslip.payslip_file_path,
         nc_payslip.payslip_s3_object_key,
+        nc_payslip.payslip_s3_version_id,
     )).filter(
         nc_payslip.job_code == member,
         nc_payslip.lifecycle_status == "published",

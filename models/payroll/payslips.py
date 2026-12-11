@@ -1,6 +1,6 @@
-from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.sql import func
+from sqlalchemy.sql import func, text
 from database import Base
 import uuid
 
@@ -10,6 +10,11 @@ import uuid
 class nc_payslip(Base):
     __tablename__ = "nc_payslip"
     __table_args__ = (
+        UniqueConstraint("external_payslip_id", name="uq_nc_payslip_external_id"),
+        Index(
+            "uq_nc_payslip_registered_drive_file", "payslip_drive_file_id",
+            unique=True, postgresql_where=text("payslip_drive_sha256 IS NOT NULL"),
+        ),
         CheckConstraint(
             "lifecycle_status IN ('draft', 'reviewed', 'rejected', 'published')",
             name="ck_payslip_lifecycle_status",
@@ -53,7 +58,10 @@ class nc_payslip(Base):
     # deploying this model mapping to a live database.
     payslip_storage_provider = Column(String(20), nullable=True)
     payslip_drive_file_id = Column(String(128), nullable=True)
+    payslip_drive_sha256 = Column(String(64), nullable=True)
     payslip_s3_object_key = Column(String(1024), nullable=True)
+    payslip_s3_version_id = Column(String(1024), nullable=True)
+    external_payslip_id = Column(String(100), nullable=True)
     pay_period = Column(String(7), nullable=True)  # YYYY-MM
     lifecycle_status = Column(String(20), nullable=False, default="draft")
     version = Column(Integer, nullable=False, default=1)
