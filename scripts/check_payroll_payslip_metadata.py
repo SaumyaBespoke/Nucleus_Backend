@@ -1,17 +1,34 @@
-"""Exercise payroll registration on a migrated, disposable PostgreSQL test database."""
+"""Exercise payroll registration on local PostgreSQL with simulated cloud storage."""
 
+import argparse
 import os
 from hashlib import sha256
+from secrets import randbelow
 from uuid import uuid4
 
+from dotenv import load_dotenv
 from sqlalchemy.engine import make_url
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument(
+    "--local-nucleus", action="store_true",
+    help="Use local nucleus with synthetic records inside a transaction that is rolled back",
+)
+args = parser.parse_args()
+database_name = "nucleus" if args.local_nucleus else "nucleus_payroll_ingest_test"
+if args.local_nucleus:
+    load_dotenv()
 database_url = os.environ.get("DATABASE_URL")
 if not database_url:
-    raise SystemExit("Set DATABASE_URL to the disposable PostgreSQL test database.")
+    raise SystemExit(f"Set DATABASE_URL to the local {database_name} PostgreSQL database.")
 url = make_url(database_url)
-if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "nucleus_payroll_ingest_test":
-    raise SystemExit("Set DATABASE_URL to a disposable local nucleus_payroll_ingest_test database.")
+if (
+    url.get_backend_name() != "postgresql"
+    or url.host not in {"localhost", "127.0.0.1", "::1"}
+    or url.database != database_name
+    or url.query
+):
+    raise SystemExit(f"Set DATABASE_URL to the local {database_name} PostgreSQL database.")
 
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
@@ -19,8 +36,9 @@ from unittest.mock import Mock, patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy.orm import sessionmaker
 
-from database import SessionLocal
+from database import SessionLocal, engine, get_db
 from main import app
 from models.employeeDetails import nc_EmployeeDetails
 from models.payroll.payslips import nc_payslip
@@ -36,14 +54,24 @@ TOKEN = "test-payroll-integration-token-at-least-32-characters"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
-def main() -> None:
-    with SessionLocal.begin() as session:
-        if session.scalar(select(func.current_database())) != "nucleus_payroll_ingest_test":
+def run_checks(sessions) -> tuple:
+    with sessions.begin() as session:
+        if session.scalar(select(func.current_database())) != database_name:
             raise SystemExit("Unexpected connected database.")
         people = [nc_user(firstName="Payroll", lastName=name) for name in ("Owner", "Other")]
+        if args.local_nucleus:
+            # PostgreSQL sequences do not roll back with the transaction.
+            for person in people:
+                person.user_code = 1_500_000_000 + randbelow(600_000_000)
         session.add_all(people)
         session.flush()
         employees = [nc_EmployeeDetails(user_id=person.user_id) for person in people]
+        if args.local_nucleus:
+            codes = set()
+            while len(codes) < len(employees):
+                codes.add(1_500_000_000 + randbelow(600_000_000))
+            for employee, code in zip(employees, codes):
+                employee.employee_code = code
         session.add_all(employees)
         session.flush()
         employee_code, other_code = (employee.employee_code for employee in employees)
@@ -82,8 +110,12 @@ def main() -> None:
         assert client.post(ROUTE, headers=AUTH, json={**payload, "s3_version_id": "null"}).status_code == 422
         assert client.post(ROUTE, headers=AUTH, json=payload).status_code == 422
         s3.head_object.return_value = expected_head
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda _: client.post(ROUTE, headers=AUTH, json=payload), range(2)))
+        if args.local_nucleus:
+            # The local run shares one PostgreSQL connection and sends requests sequentially.
+            results = [client.post(ROUTE, headers=AUTH, json=payload) for _ in range(2)]
+        else:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda _: client.post(ROUTE, headers=AUTH, json=payload), range(2)))
         assert sorted(response.status_code for response in results) == [200, 201], [
             (response.status_code, response.text) for response in results
         ]
@@ -93,7 +125,7 @@ def main() -> None:
         assert client.post(ROUTE, headers=AUTH, json={**payload, "external_payslip_id": uuid4().hex}).status_code == 409
         s3.head_object.assert_called_with(Bucket="synthetic-test-bucket", Key=key, VersionId="synthetic-version")
 
-        with SessionLocal() as session:
+        with sessions() as session:
             assert session.scalar(select(func.count()).select_from(nc_payslip).where(
                 nc_payslip.external_payslip_id == external_id
             )) == 1
@@ -172,7 +204,7 @@ def main() -> None:
             assert client.post(ROUTE, headers=AUTH, json={
                 **drive_payload, "employee_code": other_code, "external_payslip_id": uuid4().hex,
             }).status_code == 409
-            with SessionLocal() as session:
+            with sessions() as session:
                 row = resolve_own_published_payslip(session, owner, pay_period="2026-11")
                 ref = stored_ref_from_payslip(row)
                 assert ref is not None and ref.drive_file_id == drive_id and ref.drive_sha256 == checksum
@@ -194,6 +226,39 @@ def main() -> None:
                     raise AssertionError("A different employee could resolve the Drive payslip")
 
     print("Passed: S3 and Drive registration, authentication, validation, retries, ownership, and file integrity")
+    return owner, other
+
+
+def main() -> None:
+    if not args.local_nucleus:
+        run_checks(SessionLocal)
+        return
+
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        sessions = sessionmaker(bind=connection, join_transaction_mode="create_savepoint")
+
+        def test_db():
+            with sessions() as session:
+                yield session
+
+        app.dependency_overrides[get_db] = test_db
+        try:
+            test_users = run_checks(sessions)
+        finally:
+            app.dependency_overrides.pop(get_db)
+            transaction.rollback()
+
+    with SessionLocal() as session:
+        for model, owner_column in (
+            (nc_user, nc_user.user_id),
+            (nc_EmployeeDetails, nc_EmployeeDetails.user_id),
+            (nc_payslip, nc_payslip.job_code),
+        ):
+            assert session.scalar(
+                select(func.count()).select_from(model).where(owner_column.in_(test_users))
+            ) == 0, f"Synthetic rows remain in {model.__tablename__}"
+    print("Local nucleus transaction rolled back. No synthetic employee or payslip records remain.")
 
 
 if __name__ == "__main__":
