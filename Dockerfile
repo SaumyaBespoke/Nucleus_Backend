@@ -21,9 +21,15 @@ ENV PATH="/opt/venv/bin:$PATH"
 # Only requirements.txt first, so the dependency layer is reused when only code changes.
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
+RUN python -m pip uninstall --yes pip
 
 # --- runtime stage --------------------------------------------------------------------------
 FROM ${PYTHON_IMAGE} AS runtime
+
+RUN apt-get update \
+    && apt-get upgrade -y --with-new-pkgs \
+    && rm -rf /var/lib/apt/lists/* \
+    && /usr/local/bin/python -m pip uninstall --yes pip
 
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \

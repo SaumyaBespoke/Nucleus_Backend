@@ -18,6 +18,15 @@ env_dir="$NUCLEUS_CONFIG_DIR/$TARGET"
 infra=(docker compose -p nucleus-shared --env-file "$NUCLEUS_CONFIG_DIR/shared.env" -f "$deploy_dir/compose.aws-shared.yml")
 app=(docker compose -p "nucleus-$TARGET" --env-file "$env_dir/stack.env" --env-file "$env_dir/release.env" -f "$deploy_dir/compose.aws-app.yml")
 
+report_backup() {
+    if [[ "${NUCLEUS_CLOUDWATCH_LOGS:-false}" == true ]]; then
+        aws cloudwatch put-metric-data --namespace Nucleus/Backup \
+            --metric-name Success --dimensions "Environment=$TARGET" --value "$1" \
+            || echo "Could not publish the backup metric." >&2
+    fi
+}
+trap 'result=$?; report_backup "$((result == 0))"; exit "$result"' EXIT
+
 exec 9>"$NUCLEUS_CONFIG_DIR/release.lock"
 flock -n 9 || { echo "Another Nucleus deployment or backup is in progress." >&2; exit 1; }
 if [[ -e "$env_dir/pending.env" ]]; then
@@ -28,11 +37,19 @@ fi
 bundle="$(mktemp -d)"
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 stopped=()
+uploaded=false
 cleanup() {
-    if (( ${#stopped[@]} )); then "${app[@]}" start "${stopped[@]}"; fi
-    if [[ -f "$bundle/SHA256SUMS" ]]; then
+    local result=$?
+    if (( ${#stopped[@]} )); then "${app[@]}" start "${stopped[@]}" || result=1; fi
+    if [[ "$uploaded" == true ]]; then
+        rm -f -- "$bundle/database.dump" "$bundle/uploads.tgz" "$bundle/SHA256SUMS" "$bundle/uploads.contents" || result=1
+        if [[ -d "$bundle/empty" ]]; then rmdir -- "$bundle/empty" || result=1; fi
+        rmdir -- "$bundle" || result=1
+    else
         printf 'Local backup retained at %s\n' "$bundle"
     fi
+    report_backup "$((result == 0))"
+    exit "$result"
 }
 trap cleanup EXIT
 
@@ -71,4 +88,5 @@ fi
 for file in database.dump uploads.tgz SHA256SUMS; do
     aws s3 cp "$bundle/$file" "$destination/$file" --only-show-errors
 done
+uploaded=true
 printf 'Backup uploaded: %s\nRecovery timestamp: %s\n' "$destination" "$timestamp"

@@ -1,0 +1,12 @@
+x-cloudwatch: &cloudwatch
+  driver: awslogs
+  options:
+    awslogs-region: ${AWS_REGION:?set AWS_REGION}
+    awslogs-group: /nucleus/shared
+    mode: non-blocking
+
+services:
+  postgres:
+    logging: *cloudwatch
+  caddy:
+    logging: *cloudwatch

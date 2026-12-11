@@ -364,11 +364,16 @@ The application only reads `DATABASE_URL`; no code refers to the `postgres` cont
 2. Stop writers: `docker compose -f deploy/compose.prod.yml stop api scheduler`.
 3. Back up the container database with `pg_dump -Fc` (above) and restore it into RDS with
    `pg_restore --no-owner -d <rds-url>`.
-4. In `deploy/.env`: set `DATABASE_URL` to the RDS URL and remove `db` from
-   `COMPOSE_PROFILES`. In `deploy/api.env`: `DB_SSLMODE=require` (or `verify-full` with the
-   RDS CA bundle in `deploy/secrets/` and `DB_SSLROOTCERT`).
+4. In `deploy/.env`: set `DATABASE_URL` to the RDS endpoint and set
+   `COMPOSE_PROFILES=`. Docker Compose does not need `POSTGRES_PASSWORD` in this mode.
+   Put the AWS RDS CA bundle in `deploy/secrets/rds-ca.pem`, readable by container
+   UID 10001. Set `DB_SSLMODE=verify-full` and
+   `DB_SSLROOTCERT=/run/nucleus-secrets/rds-ca.pem` in `deploy/api.env`.
+   API, migrate and scheduler mount the same directory read-only.
 5. `docker compose -f deploy/compose.prod.yml up -d --wait`, check `/readyz` and sign-in.
    Keep the `nucleus_pgdata` volume until RDS has run correctly for a while.
+
+For RDS backup and recovery use [the RDS procedure](deploy/BACKUP_AND_RESTORE.md#aws-rds).
 
 ### Scheduled jobs (`scheduler` service)
 

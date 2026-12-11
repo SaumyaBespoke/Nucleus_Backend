@@ -1,7 +1,8 @@
 # FastAPI and ASGI server
-fastapi==0.115.0
+fastapi==0.167.0
+starlette==1.10.0
 uvicorn[standard]==0.32.0
-python-multipart==0.0.12
+python-multipart==0.0.34
 
 # Database
 sqlalchemy==2.0.36
@@ -9,15 +10,15 @@ alembic==1.20.1
 psycopg2-binary==2.9.10
 
 # Authentication & Security
-pyjwt==2.9.0
+pyjwt==2.15.1
 passlib[bcrypt]==1.7.4
-cryptography==43.0.1
+cryptography==51.0.1
 
 # Data Validation
 pydantic[email]==2.9.2
 
 # Utilities
-python-dotenv==1.0.1
+python-dotenv==1.2.4
 
 # Unified AI assistant (LangGraph + provider adapters)
 langchain-core
@@ -27,14 +28,14 @@ langchain-anthropic
 langchain-google-genai
 
 # Testing
-pytest==8.3.5
+pytest==9.2.0
 httpx==0.28.1
 # Synthetic policy PDF fixtures only (not used by runtime extraction).
 reportlab==4.4.0
 
 # Leave policy documents and Google Drive retrieval
-PyPDF2==3.0.1
-pdfplumber==0.11.7
+pypdf==7.3.1
+pdfplumber==0.11.11
 google-api-python-client==2.202.0
 google-auth==2.62.2
 

@@ -33,6 +33,9 @@ env_dir="$NUCLEUS_CONFIG_DIR/$TARGET"
 stack_file="$env_dir/stack.env"
 unset PUBLIC_URL
 app=(docker compose -p "nucleus-$TARGET" --env-file "$stack_file" -f "$deploy_dir/compose.aws-app.yml")
+if [[ "${NUCLEUS_CLOUDWATCH_LOGS:-false}" == true ]]; then
+    app+=(-f "$deploy_dir/compose.aws-app-logs.yml")
+fi
 
 # Both environments share one host. Serialize migrations and service replacement.
 exec 9>"$NUCLEUS_CONFIG_DIR/release.lock"
@@ -42,10 +45,15 @@ flock -n 9 || fail "Another Nucleus deployment or backup is in progress."
 if [[ "$TARGET" == prod ]]; then
     [[ "$recovery_point" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "A verified Prod backup timestamp is required."
     : "${BACKUP_BUCKET:?set BACKUP_BUCKET in aws.env}"
-    for object in database.dump uploads.tgz SHA256SUMS; do
+    for object in database.dump uploads.tgz; do
         aws s3api head-object --bucket "$BACKUP_BUCKET" \
             --key "prod/$recovery_point/$object" >/dev/null
     done
+    backup="s3://$BACKUP_BUCKET/prod/$recovery_point"
+    manifest_hash="$(aws s3 cp "$backup/SHA256SUMS" - --only-show-errors | sha256sum | cut -d ' ' -f 1)"
+    proof="$(aws s3 cp "$backup/RESTORE_OK" - --only-show-errors)"
+    grep -Fxq "manifest_sha256=$manifest_hash" <<< "$proof" \
+        || fail "The restore proof does not match the selected backup."
 fi
 
 export DOCKER_CONFIG

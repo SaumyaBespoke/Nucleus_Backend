@@ -445,7 +445,7 @@ def _user(session, *, access_level: int = 1) -> nc_user:
 
 def _assert_api(engine: Engine) -> None:
     future_leave_date = MONDAY
-    paths = {getattr(route, "path", "") for route in app.routes}
+    paths = app.openapi()["paths"]
     assert "/api/1.0/leaves/balances" in paths
     assert "/api/1.0/leaves/requests" in paths
     assert "/api/1.0/leaves/approvals" in paths

@@ -45,7 +45,9 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-nucleus}
       POSTGRES_USER: ${POSTGRES_USER:-nucleus}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      # Compose interpolates disabled profiles too. The Postgres entrypoint
+      # requires a password when initialising a local data volume.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks: [data]          # internal network only; no published port
@@ -64,6 +66,8 @@ services:
     command: ["python", "-m", "alembic", "upgrade", "head"]
     env_file: *backend-env-file
     environment: *backend-environment
+    volumes:
+      - ./secrets:/run/nucleus-secrets:ro
     networks: [data, edge]    # edge only for a remote (RDS) database
     depends_on:
       postgres:
@@ -103,6 +107,8 @@ services:
     restart: unless-stopped
     env_file: *backend-env-file
     environment: *backend-environment
+    volumes:
+      - ./secrets:/run/nucleus-secrets:ro
     networks: [data, edge]    # edge only for a remote (RDS) database
     depends_on:
       migrate:

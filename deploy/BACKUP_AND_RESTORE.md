@@ -1,5 +1,31 @@
 # Nucleus backup and restore
 
+## AWS RDS
+
+This section applies when the single-environment Compose stack uses a remote
+RDS database. The commands for the bundled Postgres container below use a
+different database endpoint. The shared EC2 architecture uses
+[its own backup and restore drill](AWS.md#backup-and-recovery).
+
+1. Enable RDS automated backups and set the approved retention. Before a release
+   that changes the schema, pause the API, scheduler and any external writers.
+   Create an RDS snapshot and record its identifier and the database revision.
+2. Archive the existing uploads volume during the same maintenance window.
+   Retain the upload archive and checksum in private S3 with the snapshot
+   identifier and release digests. Preserve the referenced S3 document versions
+   and the application's data-encryption key. Resume writers after the snapshot
+   and uploads archive are complete.
+3. For a drill, restore the snapshot to a new private RDS instance. Give it a
+   separate EC2 test client or security group. Restore uploads into a scratch
+   volume and configure a test app with the restored endpoint and the AWS CA
+   bundle using verify-full. Keep the scheduler and external publishers disabled.
+4. Verify the Alembic revision, sign-in and an uploaded document before recording
+   the recovery result. For a rollback that requires data recovery, use the
+   matched snapshot and upload archive instead of downgrading a destructive
+   migration. Keep the original database available until the recovery is verified.
+
+[AWS RDS backup and restore](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_CommonTasks.BackupRestore.html)
+
 Applies to the production Docker Compose stack (`deploy/compose.prod.yml`) with PostgreSQL in a
 container. Run commands from the backend repository root on the server (Linux, bash) unless a
 PowerShell section says otherwise. `DC` below means:

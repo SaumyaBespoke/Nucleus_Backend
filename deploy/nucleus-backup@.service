@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up the Nucleus %i database and uploads
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/nucleus/nucleus_be
+ExecStart=/usr/bin/bash /opt/nucleus/nucleus_be/deploy/backup-aws.sh %i

@@ -1,0 +1,16 @@
+x-cloudwatch: &cloudwatch
+  driver: awslogs
+  options:
+    awslogs-region: ${AWS_REGION:?set AWS_REGION}
+    awslogs-group: /nucleus/${TARGET}
+    mode: non-blocking
+
+services:
+  api:
+    logging: *cloudwatch
+  web:
+    logging: *cloudwatch
+  migrate:
+    logging: *cloudwatch
+  scheduler:
+    logging: *cloudwatch

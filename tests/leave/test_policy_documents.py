@@ -9,8 +9,8 @@ import itertools
 import zipfile
 
 import pytest
-from PyPDF2 import PdfReader, PdfWriter
-from PyPDF2.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 from sqlalchemy import text
 
 from models.employeeDetails import nc_EmployeeDetails

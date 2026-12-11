@@ -173,6 +173,7 @@ jobs:
           context: .
           file: Dockerfile
           platforms: ${{ env.IMAGE_PLATFORM }}
+          no-cache-filters: runtime
           push: true
           tags: ${{ steps.image.outputs.tag }}
           labels: |

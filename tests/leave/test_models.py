@@ -510,7 +510,7 @@ def test_leave_api_registers_the_new_leave_models():
                 "assert 'leave_balance_code' not in nc_leave_balance.__table__.c\n"
                 "assert 'approvedBy' not in nc_leave_request.__table__.c\n"
                 "assert 'models.leaves' not in sys.modules\n"
-                "paths = {getattr(route, 'path', '') for route in main.app.routes}\n"
+                "paths = main.app.openapi()['paths']\n"
                 "assert '/api/1.0/leaves/balances' in paths\n"
                 "assert '/api/1.0/createLeaves' not in paths\n"
             ),

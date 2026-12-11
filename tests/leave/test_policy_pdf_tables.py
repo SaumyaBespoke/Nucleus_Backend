@@ -54,8 +54,8 @@ def _table_pdf(*, body: str, rows: list[list[str]], page_size=(400, 300)) -> byt
 
 def _plain_pdf(text: str) -> bytes:
     """Minimal single-line PDF compatible with existing extraction tests."""
-    from PyPDF2 import PdfWriter
-    from PyPDF2.generic import DecodedStreamObject, DictionaryObject, NameObject
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
     writer = PdfWriter()
     writer.add_blank_page(width=300, height=144)

@@ -446,7 +446,7 @@ def _visible(items: list[PolicyFile]) -> list[PolicyFile]:
 
 
 def _pdf_extraction(content: bytes) -> PassageExtraction:
-    """Layout-aware PDF extraction with PyPDF2 fallback when tables fail."""
+    """Layout-aware PDF extraction with pypdf fallback when tables fail."""
 
     try:
         return _pdf_extraction_pdfplumber(content)
@@ -456,9 +456,9 @@ def _pdf_extraction(content: bytes) -> PassageExtraction:
         # Missing PDF libraries overall — surface as unavailable.
         raise
     except Exception:
-        # Table/layout path failed: keep readable text via PyPDF2 and warn callers.
+        # Table/layout path failed: keep readable text via pypdf and warn callers.
         return PassageExtraction(
-            passages=_pdf_passages_pypdf2(content),
+            passages=_pdf_passages_pypdf(content),
             structure_uncertain=True,
         )
 
@@ -467,9 +467,9 @@ def _pdf_extraction_pdfplumber(content: bytes) -> PassageExtraction:
     try:
         import pdfplumber
     except ImportError:
-        # Prefer PyPDF2 fallback over hard failure when pdfplumber is absent.
+        # Prefer pypdf fallback over hard failure when pdfplumber is absent.
         return PassageExtraction(
-            passages=_pdf_passages_pypdf2(content),
+            passages=_pdf_passages_pypdf(content),
             structure_uncertain=True,
         )
     passages: list[PolicyPassage] = []
@@ -513,7 +513,7 @@ def _pdf_extraction_pdfplumber(content: bytes) -> PassageExtraction:
     if not passages:
         # Empty layout result — fall back rather than claiming structured success.
         return PassageExtraction(
-            passages=_pdf_passages_pypdf2(content),
+            passages=_pdf_passages_pypdf(content),
             structure_uncertain=True,
         )
     return PassageExtraction(passages=passages, structure_uncertain=False)
@@ -557,9 +557,9 @@ def _table_rows_to_markdown(rows) -> str:
     return "\n".join(lines)
 
 
-def _pdf_passages_pypdf2(content: bytes) -> list[PolicyPassage]:
+def _pdf_passages_pypdf(content: bytes) -> list[PolicyPassage]:
     try:
-        from PyPDF2 import PdfReader
+        from pypdf import PdfReader
     except ImportError as exc:
         raise PolicyDocumentUnavailable("PDF extraction is not installed") from exc
     try:

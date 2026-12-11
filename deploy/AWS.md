@@ -132,17 +132,51 @@ policy, payslips and notifications before releasing access.
   The deployment stops the selected app stack during migration. Schedule Prod
   downtime accordingly and pause external Prod writers during the cutover.
 
+## Verify staging and approve data
+
+Use a fresh database by default. Before writing company data, confirm the target
+hostname and database, provision its Super Admin, and agree with HR which
+accounts and documents can be used in Dev. Keep real payroll data in Prod unless
+a staging copy is explicitly approved.
+
+| Check | Evidence to record |
+| --- | --- |
+| Deployment | Record the API and web digests, schema revision, and successful readiness and HTTPS sign-in checks |
+| Sign-in | Validate the matched frontend origin, Google callback and ID-token audience. Test the approved roles and a denied access case |
+| HR | Confirm the approved holiday calendar and policy version. Verify policy Chat against a known answer and complete a leave approval |
+| Payroll | Publish a test record through the approved publisher. Verify the PDF opens only for its intended employee |
+| Scheduler | Confirm notifications. Set the HR-approved leave accrual start period before enabling accrual |
+| Recovery | Restore both a database dump and employee uploads in isolation. Record the recovery timestamp and verify the alerts |
+
+For a cutover from existing data, restore the approved source into a scratch
+database, capture row counts and rehearse the exact release migrations. Migration
+20261207_30 drops retired payroll data and normalises legacy Payroll Admin roles.
+Keep a verified pre-upgrade backup and have the data owner review those changes
+before migrating any populated target.
+
 ## Backup and recovery
 
 Pause external database writers for the chosen environment, then run
 bash deploy/backup-aws.sh prod (or dev). It pauses that stack's API and scheduler
 while capturing the database and uploads. It prints an S3 recovery timestamp
-after uploading the checksums. Rehearse a restore into an isolated database and
-volume and use that verified timestamp for the Prod rollout. A fresh Prod DB
-can be backed up before its first migration. Do not run the demo seeds in Prod.
+after uploading the checksums. Give the operator an S3 role with access to the
+environment's backup prefix and run:
+
+~~~bash
+bash deploy/restore-aws-drill.sh prod RECOVERY_TIMESTAMP
+~~~
+
+The drill verifies the checksums, restores the database and uploads in isolated
+Docker storage and writes RESTORE_OK beside the backup. Prod deployment checks
+for this marker. A fresh Prod DB can be backed up and drilled before its first
+migration. For an operational drill with existing data, also restore a controlled
+copy into an isolated application stack and verify sign-in and document access.
+Do not run the demo seeds in Prod.
 
 release.env records a successful pair, previous.env records the prior pair, and
 pending.env records a deployment that has not completed verification. Diagnose
 a failed migration or smoke test before clearing the pending state. Avoid blindly
 redeploying older images after a schema change. If the older release is incompatible,
 restore its matching backup before redeploying.
+
+See [AWS monitoring](AWS_MONITORING.md) for logs, alerts and scheduled backups.
